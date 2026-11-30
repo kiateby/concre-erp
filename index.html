@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261125250000';
+var APP_BUILD='20261130100000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -4037,6 +4037,7 @@ function buildAdminTabs(){
     {id:'importaciones', label:'🚢 Importaciones',   extra:'try{initImportaciones();}catch(e){console.error(e);}', superadmin_only:true},
     {id:'facturacion',   label:'🧾 Facturación',     extra:'try{initFacturacion();}catch(e){console.error(e);}', optIn:true},
     {id:'losas',         label:'📐 Diseño de losas', extra:'try{initLosas("losas-root-admin");}catch(e){console.error(e);}', optIn:true},
+    {id:'planos',        label:'📑 Lectura de planos', extra:'try{initPlanos("planos-root-admin");}catch(e){console.error(e);}', optIn:true},
   ];
   // Filter tabs based on admin permissions (superadmin sees all)
   var allowedBtns=btns.filter(function(b){
@@ -4080,6 +4081,7 @@ function buildUserTabs(){
     {id:'cxc',        label:'💰 Cuentas por cobrar', optIn:true}, // oculta por defecto — solo lectura para quien la reciba
     {id:'facturacion',label:'🧾 Facturación', optIn:true}, // oculta por defecto — el superadmin la habilita y elige qué menús ve
     {id:'losas',     label:'📐 Diseño de losas', optIn:true}, // oculta por defecto — el superadmin la habilita (cada usuario ve solo sus proyectos)
+    {id:'planos',    label:'📑 Lectura de planos', optIn:true}, // oculta por defecto — el superadmin la habilita (cada usuario ve solo sus análisis)
   ];
   var visible=allTabs.filter(function(t){
     if(t.optIn) return perms[t.id]===true; // oculta por defecto — solo visible si superadmin la activó explícitamente
@@ -4119,6 +4121,8 @@ function switchUserTab(tab, btn){
     if(fam) fam.style.display='none';
     var lsu=document.getElementById('losasUserModule');
     if(lsu) lsu.style.display='none';
+    var plu=document.getElementById('planosUserModule');
+    if(plu) plu.style.display='none';
     if(um) um.style.display='none';
     if(vm) vm.style.display='none';
     if(fm) fm.style.display='none';
@@ -4188,9 +4192,1039 @@ function switchUserTab(tab, btn){
         if(lrt && lrt.parentNode!==lsu2) lsu2.appendChild(lrt);
       }
       try{ initLosas('losas-root-admin'); }catch(e2){ console.error('initLosas error:',e2); }
+    } else if(tab==='planos'){
+      var plu2=document.getElementById('planosUserModule');
+      if(!plu2 && cxm && cxm.parentNode){
+        plu2=document.createElement('div');
+        plu2.id='planosUserModule';
+        cxm.parentNode.insertBefore(plu2, cxm.nextSibling);
+      }
+      if(plu2){
+        plu2.style.cssText='display:block;flex:1;min-height:calc(100vh - 60px);width:100%';
+        var prt=document.getElementById('planos-root-admin');
+        if(prt && prt.parentNode!==plu2) plu2.appendChild(prt);
+      }
+      try{ initPlanos('planos-root-admin'); }catch(e2){ console.error('initPlanos error:',e2); }
     }
   }catch(e){ console.error('switchUserTab error:',e); toast('Error al cambiar pestaña: '+e.message); }
 }
+
+/* PLANOS:MOTOR */
+// ═══════════════════════════════════════════════════════════════════════════
+//  CONCRE · Lectura de planos — MOTOR (sin pantalla)
+//
+//  Recibe lo que la IA LEYÓ de cada lámina (texto y cotas tal como están
+//  escritas) y hace TODO lo demás con código: sumar cotas, comparar contra el
+//  rótulo y contra la geometría del PDF, juntar las láminas que hablan de la
+//  misma losa, detectar diferencias y calcular cantidades.
+//  La IA nunca suma ni asume: si un dato no está en los planos, no entra en
+//  ninguna cantidad y se lista en «No indicado en planos».
+// ═══════════════════════════════════════════════════════════════════════════
+var PLM = (function () {
+  'use strict';
+  var TOL_AREA = 0.02;      // dos áreas que difieren menos de 2 % «coinciden»
+  var TOL_GEO = 0.25;       // un polígono del PDF solo se compara si está a ±25 % del área leída
+  var PT_MM = 25.4 / 72;    // 1 punto del PDF en milímetros
+
+  function norm(s) { return String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
+  function num(v) {
+    if (v == null || v === '' || typeof v === 'boolean') return null;
+    var n = typeof v === 'number' ? v : parseFloat(String(v).replace(/\s/g, '').replace(',', '.'));
+    return isFinite(n) ? n : null;
+  }
+  function V(x) { return (x && typeof x === 'object' && !Array.isArray(x) && 'v' in x) ? x.v : x; }
+  function C(x) { return (x && typeof x === 'object' && !Array.isArray(x) && x.cita) ? String(x.cita) : ''; }
+  function sum(a) { var t = 0; for (var i = 0; i < a.length; i++) t += a[i]; return t; }
+  function fx(n, d) {
+    if (n == null || !isFinite(n)) return '—';
+    d = d == null ? 2 : d;
+    var s = Math.abs(n).toFixed(d), p = s.split('.'), ent = p[0].replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    return (n < 0 ? '-' : '') + ent + (p[1] ? ',' + p[1] : '');
+  }
+  function listaOp(a) { return a.length > 1 ? '(' + a.map(function (x) { return fx(x, 2); }).join(' + ') + ')' : fx(a[0], 2); }
+
+  // ── suma de cotas: (Σ x) × (Σ y) por cada rectángulo, y se suman los rectángulos ──
+  function areaRects(rects) {
+    var tot = 0, ops = [], ok = false;
+    (rects || []).forEach(function (r) {
+      if (!r) return;
+      var xs = (r.x_m || []).map(num).filter(function (n) { return n != null && n > 0; });
+      var ys = (r.y_m || []).map(num).filter(function (n) { return n != null && n > 0; });
+      if (!xs.length || !ys.length) return;
+      var a = sum(xs) * sum(ys); tot += a; ok = true;
+      ops.push(listaOp(xs) + ' × ' + listaOp(ys) + ' = ' + fx(a, 2) + ' m²');
+    });
+    if (!ok) return null;
+    return { valor: tot, op: ops.join(' + ') + (ops.length > 1 ? ' = ' + fx(tot, 2) + ' m²' : '') };
+  }
+  function largoTramos(t) {
+    var a = (t || []).map(num).filter(function (n) { return n != null && n > 0; });
+    if (!a.length) return null;
+    return { valor: sum(a), op: listaOp(a) + ' = ' + fx(sum(a), 2) + ' ml' };
+  }
+
+  // ── escala 1:N y geometría del PDF ──
+  function escalaNum(s) { var m = String(s || '').match(/1\s*[:\/]\s*(\d{1,4})/); return m ? parseInt(m[1], 10) : null; }
+  function m2DePt2(area_pt2, escala) { var k = PT_MM * escala / 1000; return area_pt2 * k * k; }
+  // Busca, entre los polígonos cerrados del PDF, el que más se parece al área leída.
+  function geometria(areaRef, geo, escalasIA) {
+    if (!areaRef || !geo || !geo.polis || !geo.polis.length) return null;
+    var esc = {};
+    (geo.escalas || []).forEach(function (e) { e = num(e); if (e) esc[e] = 1; });
+    (escalasIA || []).forEach(function (e) { e = escalaNum(e); if (e) esc[e] = 1; });
+    var lista = Object.keys(esc).map(Number);
+    if (!lista.length) return null;
+    var mejor = null;
+    geo.polis.forEach(function (p) {
+      lista.forEach(function (e) {
+        var m2 = m2DePt2(p, e), err = Math.abs(m2 - areaRef) / areaRef;
+        if (!mejor || err < mejor.err) mejor = { m2: m2, err: err, escala: e };
+      });
+    });
+    return mejor && mejor.err <= TOL_GEO ? mejor : null;
+  }
+
+  // ── agrupar valores iguales (o casi) ──
+  function grupos(obs, tolRel) {
+    var g = [];
+    obs.forEach(function (o) {
+      var hit = null;
+      for (var i = 0; i < g.length && !hit; i++) {
+        var a = g[i].valor, b = o.valor;
+        if (typeof a === 'number' && typeof b === 'number') {
+          var d = Math.max(Math.abs(a), Math.abs(b));
+          if (d === 0 || Math.abs(a - b) / d <= (tolRel || 0.0001)) hit = g[i];
+        } else if (norm(a) === norm(b)) hit = g[i];
+      }
+      if (hit) hit.items.push(o); else g.push({ valor: o.valor, items: [o] });
+    });
+    return g;
+  }
+  var PRIO = { cotas: 0, rotulo: 1, geometria: 2 };
+  function repr(items) {   // valor representativo del grupo: el de la fuente más confiable
+    var s = items.slice().sort(function (a, b) { return (PRIO[a.metodo] == null ? 9 : PRIO[a.metodo]) - (PRIO[b.metodo] == null ? 9 : PRIO[b.metodo]); });
+    return s[0];
+  }
+
+  function fuenteTxt(o) {
+    return (o.lamina || '') + (o.cita ? ' — «' + o.cita + '»' : '') + (o.op ? ' — ' + o.op : '');
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  function consolidar(paginas, decisiones) {
+    decisiones = decisiones || {};
+    var losas = [], juntasObs = [], dovelasObs = [], notas = [], omitidas = [], errores = [], leidas = 0;
+    var discrepancias = [];
+
+    function etiquetaLamina(p) {
+      var t = p.datos && p.datos.lamina && p.datos.lamina.titulo ? ' («' + p.datos.lamina.titulo + '»)' : '';
+      return (p.archivoNombre || 'Archivo') + ' · lám. ' + p.pagina + t;
+    }
+    function buscarLosa(nombre, nivel, ejes) {
+      var n = norm(nombre), nv = norm(nivel), ej = norm(ejes);
+      for (var i = 0; i < losas.length; i++) {
+        var L = losas[i], nvOk = !nv || !L.nivelN || nv === L.nivelN;
+        if (!nvOk) continue;
+        if (n && L.nombreN && n === L.nombreN) return L;
+        if (!n && ej && L.ejesN && ej === L.ejesN) return L;
+        if (n && !L.nombreN && ej && L.ejesN && ej === L.ejesN) return L;
+      }
+      return null;
+    }
+    function nuevaLosa(nombre, nivel, ejes, ubic) {
+      var L = { id: 'L' + (losas.length + 1), nombre: nombre || '', nivel: nivel || '', ejes: ejes || '', ubicacion: ubic || '',
+        nombreN: norm(nombre), nivelN: norm(nivel), ejesN: norm(ejes), obs: {}, acabados: [], laminas: [], refDet: [] };
+      losas.push(L); return L;
+    }
+    function obs(L, campo, o) { (L.obs[campo] = L.obs[campo] || []).push(o); }
+
+    paginas.forEach(function (p) {
+      if (p.estado === 'omitida') { omitidas.push({ archivo: p.archivoNombre, pagina: p.pagina }); return; }
+      if (p.estado === 'error') { errores.push({ archivo: p.archivoNombre, pagina: p.pagina, error: p.error || '' }); return; }
+      if (p.estado !== 'ok' || !p.datos) return;
+      leidas++;
+      var d = p.datos, lam = etiquetaLamina(p), escIA = (d.lamina && d.lamina.escalas) || [];
+      (d.losas || []).forEach(function (s) {
+        if (!s) return;
+        var L = buscarLosa(s.nombre, s.nivel, s.ejes);
+        if (!L) L = nuevaLosa(s.nombre || ('Losa sin nombre (' + lam + ')'), s.nivel, s.ejes, s.ubicacion);
+        else {
+          if (!L.nivel && s.nivel) { L.nivel = s.nivel; L.nivelN = norm(s.nivel); }
+          if (!L.ejes && s.ejes) { L.ejes = s.ejes; L.ejesN = norm(s.ejes); }
+          if (!L.ubicacion && s.ubicacion) L.ubicacion = s.ubicacion;
+        }
+        L.laminas.push(lam);
+        var e = num(V(s.espesor_cm)); if (e != null && e > 0) obs(L, 'espesor', { valor: e, lamina: lam, cita: C(s.espesor_cm) });
+        // área por las tres vías
+        var ac = areaRects(s.rectangulos), ar = num(V(s.area_declarada_m2));
+        if (ac) obs(L, 'area', { valor: ac.valor, metodo: 'cotas', lamina: lam, op: ac.op, cita: (s.rectangulos || []).map(function (r) { return r && r.cita; }).filter(Boolean).join(' / ') });
+        if (ar != null && ar > 0) obs(L, 'area', { valor: ar, metodo: 'rotulo', lamina: lam, cita: C(s.area_declarada_m2) });
+        var ref = ac ? ac.valor : (ar != null && ar > 0 ? ar : null);
+        var g = geometria(ref, p.geo, escIA);
+        if (g) obs(L, 'area', { valor: g.m2, metodo: 'geometria', lamina: lam, op: 'polígono del PDF a escala 1:' + g.escala + ' = ' + fx(g.m2, 2) + ' m²' });
+        var ff = num(V(s.ff)), fl = num(V(s.fl));
+        if (ff != null) obs(L, 'ff', { valor: ff, lamina: lam, cita: C(s.ff) });
+        if (fl != null) obs(L, 'fl', { valor: fl, lamina: lam, cita: C(s.fl) });
+        if (s.tipo_piso && V(s.tipo_piso)) obs(L, 'tipo_piso', { valor: String(V(s.tipo_piso)), lamina: lam, cita: C(s.tipo_piso) });
+        var cur = s.curador && V(s.curador) ? (V(s.curador).descripcion || V(s.curador)) : null;
+        if (cur && typeof cur === 'string') obs(L, 'curador', { valor: cur, lamina: lam, cita: C(s.curador) });
+        var sel = s.sello && V(s.sello) ? (V(s.sello).descripcion || V(s.sello)) : null;
+        if (sel && typeof sel === 'string') obs(L, 'sello', { valor: sel, lamina: lam, cita: C(s.sello) });
+        var rf = s.refuerzo;
+        if (rf && typeof rf === 'object') {
+          var rt = rf.tipo && rf.tipo !== 'null' ? String(rf.tipo) : null;
+          if (rt) obs(L, 'refuerzo_tipo', { valor: rt, lamina: lam, cita: rf.cita || '' });
+          var dos = num(rf.dosis_kg_m3); if (dos != null && dos > 0) obs(L, 'refuerzo_dosis', { valor: dos, lamina: lam, cita: rf.cita || '' });
+          if (rf.descripcion) L.refDet.push({ txt: String(rf.descripcion), lamina: lam });
+        }
+        (s.acabados || []).forEach(function (a) {
+          if (!a || !a.tipo) return;
+          var k = norm(a.tipo) + '|' + norm(a.descripcion);
+          var ex = L.acabados.filter(function (x) { return x.k === k; })[0];
+          var am2 = num(a.area_m2);
+          if (ex) { ex.laminas.push(lam); if (ex.area == null && am2 != null) ex.area = am2; }
+          else L.acabados.push({ k: k, tipo: String(a.tipo), descripcion: a.descripcion || '', area: am2, cita: a.cita || '', laminas: [lam] });
+        });
+      });
+      (d.juntas || []).forEach(function (j) { if (j) juntasObs.push({ j: j, lamina: lam }); });
+      (d.dovelas || []).forEach(function (j) { if (j) dovelasObs.push({ j: j, lamina: lam }); });
+      (d.notas || []).forEach(function (n) { if (n && n.texto) notas.push({ tema: n.tema || '', texto: n.texto, cita: n.cita || '', lamina: lam }); });
+    });
+
+    // ── resolver un campo: un valor → listo; varios → discrepancia que el usuario elige ──
+    function resolver(idBase, campo, etiqueta, lista, tol, losaNombre, fmtV) {
+      var gs = grupos(lista || [], tol);
+      var out = { campo: campo, valor: null, estado: 'falta', fuentes: [], conf: null, discId: null };
+      if (!gs.length) return out;
+      if (gs.length === 1) {
+        var r = repr(gs[0].items);
+        out.valor = r.valor; out.estado = 'ok'; out.fuentes = gs[0].items;
+        var mets = {}; gs[0].items.forEach(function (i) { if (i.metodo) mets[i.metodo] = 1; });
+        out.conf = Object.keys(mets).length >= 2 ? 'verde' : 'gris';
+        out.metodos = Object.keys(mets);
+        out.op = r.op || '';
+        return out;
+      }
+      var id = idBase + '|' + campo;
+      var opciones = gs.map(function (g) {
+        var r = repr(g.items), mets = [];
+        g.items.forEach(function (i) { if (i.metodo && mets.indexOf(i.metodo) < 0) mets.push(i.metodo); });
+        return { valor: r.valor, txt: fmtV ? fmtV(r.valor) : String(r.valor), op: r.op || '', metodos: mets, fuentes: g.items };
+      });
+      var el = decisiones[id];
+      var disc = { id: id, losa: losaNombre, campo: campo, etiqueta: etiqueta, opciones: opciones, elegida: (typeof el === 'number' && opciones[el]) ? el : null };
+      discrepancias.push(disc);
+      out.discId = id; out.conf = 'rojo';
+      if (disc.elegida != null) { out.valor = opciones[disc.elegida].valor; out.estado = 'elegido'; out.fuentes = opciones[disc.elegida].fuentes; out.op = opciones[disc.elegida].op; out.metodos = opciones[disc.elegida].metodos; }
+      else { out.estado = 'pendiente'; }
+      return out;
+    }
+
+    // ── juntas: una por losa + tipo ──
+    var juntas = [];
+    function losaPorNombre(nombre) {
+      if (!nombre) return null;
+      var n = norm(nombre), c = losas.filter(function (L) { return L.nombreN === n; })[0];
+      return c || null;
+    }
+    juntasObs.forEach(function (o) {
+      var j = o.j, L = losaPorNombre(j.losa), idL = L ? L.id : 'GEN', tipo = norm(j.tipo) || 'otra';
+      var T = tipo.indexOf('constru') >= 0 ? 'construccion' : tipo.indexOf('contrac') >= 0 || tipo.indexOf('aserr') >= 0 || tipo.indexOf('corte') >= 0 ? 'contraccion' : tipo.indexOf('aisla') >= 0 || tipo.indexOf('expans') >= 0 ? 'aislamiento' : 'otra';
+      var key = idL + '|' + T, J = juntas.filter(function (x) { return x.key === key; })[0];
+      if (!J) { J = { key: key, losaId: idL, losa: L ? L.nombre : 'General (sin losa indicada)', tipo: T, obs: { ml: [], prof: [], ancho: [], sello: [] }, laminas: [] }; juntas.push(J); }
+      J.laminas.push(o.lamina);
+      var lt = largoTramos(j.tramos_m), dec = num(V(j.longitud_declarada_m));
+      if (lt) J.obs.ml.push({ valor: lt.valor, metodo: 'cotas', lamina: o.lamina, op: lt.op, cita: j.cita || '' });
+      if (dec != null && dec > 0) J.obs.ml.push({ valor: dec, metodo: 'rotulo', lamina: o.lamina, cita: C(j.longitud_declarada_m) || j.cita || '' });
+      var pr = num(V(j.profundidad_cm)); if (pr != null) J.obs.prof.push({ valor: pr, lamina: o.lamina, cita: C(j.profundidad_cm) || j.cita || '' });
+      var an = num(V(j.ancho_mm)); if (an != null) J.obs.ancho.push({ valor: an, lamina: o.lamina, cita: C(j.ancho_mm) || j.cita || '' });
+      if (j.sello && V(j.sello)) J.obs.sello.push({ valor: String(V(j.sello)), lamina: o.lamina, cita: C(j.sello) });
+    });
+
+    var TIPO_J = { contraccion: 'contracción (aserrada)', construccion: 'construcción', aislamiento: 'aislamiento', otra: 'otra' };
+    juntas.forEach(function (J) {
+      var base = 'J:' + J.key;
+      J.ml = resolver(base, 'ml', 'Longitud de la junta de ' + TIPO_J[J.tipo] + ' en «' + J.losa + '»', J.obs.ml, TOL_AREA, J.losa, function (v) { return fx(v, 2) + ' ml'; });
+      J.prof = resolver(base, 'prof', 'Profundidad de corte (junta de ' + TIPO_J[J.tipo] + ' en «' + J.losa + '»)', J.obs.prof, 0.0001, J.losa, function (v) { return fx(v, 1) + ' cm'; });
+      J.ancho = resolver(base, 'ancho', 'Ancho de junta (' + TIPO_J[J.tipo] + ' en «' + J.losa + '»)', J.obs.ancho, 0.0001, J.losa, function (v) { return fx(v, 1) + ' mm'; });
+      J.sello = resolver(base, 'sello', 'Sello de la junta (' + TIPO_J[J.tipo] + ' en «' + J.losa + '»)', J.obs.sello, 0, J.losa, function (v) { return String(v); });
+    });
+
+    // ── cada losa: resolver campos y calcular ──
+    losas.forEach(function (L) {
+      var nom = L.nombre;
+      L.esp = resolver(L.id, 'espesor', 'Espesor de «' + nom + '»', L.obs.espesor, 0.0001, nom, function (v) { return fx(v, 1) + ' cm'; });
+      L.area = resolver(L.id, 'area', 'Área de «' + nom + '»', L.obs.area, TOL_AREA, nom, function (v) { return fx(v, 2) + ' m²'; });
+      L.ff = resolver(L.id, 'ff', 'FF de «' + nom + '»', L.obs.ff, 0.0001, nom, function (v) { return 'FF ' + fx(v, 0); });
+      L.fl = resolver(L.id, 'fl', 'FL de «' + nom + '»', L.obs.fl, 0.0001, nom, function (v) { return 'FL ' + fx(v, 0); });
+      L.tipoPiso = resolver(L.id, 'tipo_piso', 'Tipo de piso de «' + nom + '»', L.obs.tipo_piso, 0, nom, String);
+      L.curador = resolver(L.id, 'curador', 'Curador de «' + nom + '»', L.obs.curador, 0, nom, String);
+      L.sello = resolver(L.id, 'sello', 'Sello de «' + nom + '»', L.obs.sello, 0, nom, String);
+      L.refTipo = resolver(L.id, 'refuerzo_tipo', 'Refuerzo de «' + nom + '»', L.obs.refuerzo_tipo, 0, nom, String);
+      L.refDosis = resolver(L.id, 'refuerzo_dosis', 'Dosis de fibra de «' + nom + '»', L.obs.refuerzo_dosis, 0.0001, nom, function (v) { return fx(v, 1) + ' kg/m³'; });
+      var a = L.area.valor, e = L.esp.valor;
+      L.vol = (a != null && e != null) ? { valor: a * e / 100, op: fx(a, 2) + ' m² × ' + fx(e, 1) + ' cm ÷ 100 = ' + fx(a * e / 100, 2) + ' m³' } : null;
+      var esFibra = L.refTipo.valor && norm(L.refTipo.valor).indexOf('fibra') >= 0;
+      L.fibra = (L.vol && esFibra && L.refDosis.valor != null) ? { valor: L.vol.valor * L.refDosis.valor, op: fx(L.vol.valor, 2) + ' m³ × ' + fx(L.refDosis.valor, 1) + ' kg/m³ = ' + fx(L.vol.valor * L.refDosis.valor, 2) + ' kg' } : null;
+      L.esFibra = !!esFibra;
+    });
+
+    // ── dovelas ──
+    var dovelas = [];
+    dovelasObs.forEach(function (o) {
+      var j = o.j, k = norm(j.tipo) + '|' + norm(j.diametro_mm) + '|' + norm(j.separacion_cm) + '|' + norm(j.aplica_a);
+      var ex = dovelas.filter(function (x) { return x.k === k; })[0];
+      if (ex) ex.laminas.push(o.lamina);
+      else dovelas.push({ k: k, tipo: j.tipo || '', diametro: num(j.diametro_mm), longitud: num(j.longitud_cm), sep: num(j.separacion_cm), aplica: String(j.aplica_a || 'no_claro'), juntas: j.juntas || '', cita: j.cita || '', laminas: [o.lamina] });
+    });
+    dovelas.forEach(function (D) {
+      D.cant = []; D.noClaro = false;
+      var ap = norm(D.aplica);
+      var objetivo = juntas.filter(function (J) {
+        if (J.ml.valor == null) return false;
+        if (ap.indexOf('todas') >= 0 && ap.indexOf('constru') >= 0) return J.tipo === 'construccion';
+        if (ap.indexOf('contrac') >= 0) return J.tipo === 'contraccion';
+        if (ap.indexOf('losa') === 0) { var nl = norm(D.aplica.replace(/^losa\s*:\s*/i, '')); return J.tipo === 'construccion' && norm(J.losa) === nl; }
+        return false;
+      });
+      var claro = ap.indexOf('todas') >= 0 || ap.indexOf('contrac') >= 0 || ap.indexOf('losa') === 0;
+      if (!claro) { D.noClaro = true; return; }
+      if (D.sep == null || D.sep <= 0) return;
+      objetivo.forEach(function (J) {
+        var n = Math.ceil(J.ml.valor / (D.sep / 100));
+        D.cant.push({ losa: J.losa, n: n, op: fx(J.ml.valor, 2) + ' ml ÷ ' + fx(D.sep / 100, 2) + ' m = ' + fx(J.ml.valor / (D.sep / 100), 2) + ' → ' + n + ' und (se redondea hacia arriba)', pendiente: J.ml.estado === 'pendiente' });
+      });
+    });
+
+    // ── lista para cotizar ──
+    var lista = [];
+    function fila(concepto, unidad, filas, nota) {
+      var t = 0, pend = false;
+      filas.forEach(function (f) { if (f.valor != null) t += f.valor; if (f.pendiente) pend = true; });
+      lista.push({ concepto: concepto, unidad: unidad, total: t, filas: filas, pendiente: pend, nota: nota || '' });
+    }
+    var fm3 = [], ffib = [], fcur = [], fpul = {}, fcorte = [], fsello = [];
+    losas.forEach(function (L) {
+      if (L.vol) fm3.push({ losa: L.nombre, valor: L.vol.valor, op: L.vol.op, fuente: L.laminas[0] || '', pendiente: false });
+      else if (L.esp.estado === 'pendiente' || L.area.estado === 'pendiente') fm3.push({ losa: L.nombre, valor: null, op: 'Falta elegir un valor en «Diferencias a elegir»', fuente: '', pendiente: true });
+      if (L.fibra) ffib.push({ losa: L.nombre, valor: L.fibra.valor, op: L.fibra.op, fuente: L.laminas[0] || '' });
+      if (L.curador.valor && L.area.valor != null) fcur.push({ losa: L.nombre, valor: L.area.valor, op: 'Curador indicado («' + L.curador.valor + '») · área de la losa ' + fx(L.area.valor, 2) + ' m²', fuente: (L.curador.fuentes[0] || {}).lamina || '' });
+      L.acabados.forEach(function (a) {
+        var m2 = a.area != null ? a.area : L.area.valor; if (m2 == null) return;
+        var t = norm(a.tipo); var kk = t.indexOf('pul') >= 0 ? 'Pulido' : t.indexOf('densif') >= 0 ? 'Densificado' : t.indexOf('final') >= 0 ? 'Acabado final' : ('Acabado: ' + a.tipo);
+        (fpul[kk] = fpul[kk] || []).push({ losa: L.nombre, valor: m2, op: (a.area != null ? 'Área indicada para el acabado' : 'Acabado indicado para toda la losa · ' + fx(m2, 2) + ' m²'), fuente: a.laminas[0] });
+      });
+    });
+    juntas.forEach(function (J) {
+      if (J.ml.valor == null) return;
+      var pend = J.ml.estado === 'pendiente';
+      if (J.tipo === 'contraccion') fcorte.push({ losa: J.losa, valor: J.ml.valor, op: J.ml.op || (fx(J.ml.valor, 2) + ' ml indicados'), fuente: (J.ml.fuentes[0] || {}).lamina || '', pendiente: pend });
+      if (J.tipo === 'contraccion' || J.tipo === 'construccion') {
+        var L = losas.filter(function (x) { return x.id === J.losaId; })[0];
+        if (J.sello.valor || (L && L.sello.valor)) fsello.push({ losa: J.losa + ' (' + TIPO_J[J.tipo] + ')', valor: J.ml.valor, op: 'Sello indicado · ' + fx(J.ml.valor, 2) + ' ml de junta', fuente: (J.ml.fuentes[0] || {}).lamina || '', pendiente: pend });
+      }
+    });
+    if (fm3.length) fila('Concreto', 'm³', fm3);
+    if (ffib.length) fila('Fibra', 'kg', ffib);
+    if (fcorte.length) fila('Corte de juntas de contracción', 'ml', fcorte);
+    if (fsello.length) fila('Sello de juntas', 'ml', fsello);
+    dovelas.forEach(function (D) {
+      if (!D.cant.length) return;
+      fila('Dovelas ' + (D.tipo || '') + (D.diametro ? ' Ø ' + fx(D.diametro, 0) + ' mm' : '') + (D.sep ? ' @ ' + fx(D.sep, 0) + ' cm' : ''), 'und',
+        D.cant.map(function (c) { return { losa: c.losa, valor: c.n, op: c.op, fuente: D.laminas[0], pendiente: c.pendiente }; }));
+    });
+    if (fcur.length) fila('Curador', 'm²', fcur);
+    Object.keys(fpul).forEach(function (k) { fila(k, 'm²', fpul[k]); });
+
+    // ── resumen y «no indicado» ──
+    var pisos = {}, m2Total = 0, parqueos = [];
+    losas.forEach(function (L) {
+      var nv = L.nivel || 'Sin nivel indicado', k = norm(nv);
+      var P = pisos[k] = pisos[k] || { nivel: nv, m2: 0, n: 0, pendientes: 0 };
+      P.n++;
+      if (L.area.valor != null) { P.m2 += L.area.valor; m2Total += L.area.valor; } else P.pendientes++;
+      var tp = norm(L.tipoPiso.valor), txt = norm(L.nombre + ' ' + L.ubicacion);
+      if (/parqueo|estacionamiento/.test(txt) || /adoqu/.test(tp)) parqueos.push({ losa: L.nombre, tipo: L.tipoPiso.valor || (/adoqu/.test(txt) ? 'adoquín' : 'No indicado'), m2: L.area.valor, nivel: nv });
+    });
+    var noInd = [];
+    losas.forEach(function (L) {
+      var f = [];
+      if (L.esp.estado === 'falta') f.push('Espesor de losa');
+      if (L.area.estado === 'falta') f.push('Área (ni cotas ni rótulo ni geometría legible)');
+      if (L.refTipo.estado === 'falta') f.push('Tipo de refuerzo (fibra, malla o varilla)');
+      if (L.esFibra && L.refDosis.estado === 'falta') f.push('Dosis de fibra');
+      if (L.ff.estado === 'falta' && L.fl.estado === 'falta') f.push('Planicidad (FF/FL)');
+      if (!L.acabados.length) f.push('Acabados (pulido, densificado, acabado final)');
+      if (L.curador.estado === 'falta') f.push('Curador');
+      if (L.sello.estado === 'falta' && !juntas.some(function (J) { return J.losaId === L.id && J.sello.valor; })) f.push('Sello de juntas');
+      if (!juntas.some(function (J) { return J.losaId === L.id; })) f.push('Juntas (tipo, longitud, profundidad de corte)');
+      if (f.length) noInd.push({ losa: L.nombre, nivel: L.nivel, datos: f });
+    });
+    dovelas.forEach(function (D) {
+      if (D.noClaro) noInd.push({ losa: 'General', nivel: '', datos: ['Dovelas ' + (D.tipo || '') + ': los planos no dicen en qué juntas van (no se cuentan)'] });
+      else if (D.sep == null || D.sep <= 0) noInd.push({ losa: 'General', nivel: '', datos: ['Dovelas ' + (D.tipo || '') + ': falta la separación (no se cuentan)'] });
+    });
+    juntas.forEach(function (J) {
+      if (J.tipo === 'contraccion' && J.ml.estado === 'falta') noInd.push({ losa: J.losa, nivel: '', datos: ['Longitud de la junta de contracción (no hay cotas ni rótulo)'] });
+    });
+
+    var pendientes = discrepancias.filter(function (d) { return d.elegida == null; }).length;
+    return {
+      losas: losas, juntas: juntas, dovelas: dovelas, discrepancias: discrepancias, lista: lista, noIndicado: noInd, notas: notas,
+      resumen: { pisos: Object.keys(pisos).map(function (k) { return pisos[k]; }), m2Total: m2Total, parqueos: parqueos, leidas: leidas, omitidas: omitidas, errores: errores, pendientes: pendientes }
+    };
+  }
+
+  return { consolidar: consolidar, areaRects: areaRects, largoTramos: largoTramos, geometria: geometria, m2DePt2: m2DePt2, escalaNum: escalaNum, norm: norm, num: num, fx: fx, TOL_AREA: TOL_AREA };
+})();
+if (typeof window !== 'undefined') window.PLM = PLM;
+if (typeof module !== 'undefined' && module.exports) module.exports = PLM;
+/* PLANOS:MOTOR:FIN */
+
+/* PLANOS:UI */
+// ═══════════════════════════════════════════════════════════════════════════
+//  CONCRE · Lectura de planos — pestaña (PILOTO)
+//
+//  1. Se suben uno o varios PDF del MISMO proyecto (bucket privado «documentos»).
+//  2. En el navegador (pdf.js) se saca de cada lámina el texto, la escala y los
+//     polígonos cerrados, y se renderiza la imagen.
+//  3. La IA (por el mismo servicio que ya usa el Radar, con pase de sesión) solo
+//     LEE lo escrito en cada lámina y lo devuelve en JSON. No suma ni asume.
+//  4. El motor (PLM) suma cotas, compara con el rótulo y con la geometría, junta
+//     las láminas de la misma losa y calcula cantidades.
+//  Cada lámina leída se guarda al terminar: si se corta, se reanuda donde quedó.
+//  Requiere sql/planos-1-tablas.sql corrido en Supabase ANTES de subir el index.html.
+// ═══════════════════════════════════════════════════════════════════════════
+var PL_PROXY = 'https://hfgpnmayazytnjunjymi.supabase.co/functions/v1/anthropic-proxy';
+var PL_MODELO = 'claude-sonnet-4-5';
+var PL_BUCKET = 'documentos';
+var PL_PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js';
+var PL_WORKER = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+var PL_CONCURRENCIA = 2;
+var PL_MAX_TEXTO = 30000;     // caracteres de texto vectorial que se envían por lámina
+var PL_PX = 2000;             // lado mayor de la imagen de la lámina completa
+var PL_PT2_GRANDE = 2.4e6;    // desde ~A1 se envían además 4 cuadrantes ampliados
+var PL_CLAVES = /losa|piso|pavimento|concreto|junta|pulid|densific|espesor|dovela|adoqu|fibra|malla|contrapiso|acabado|parqueo|estacionamiento|curador|planicidad|rampa|acera|cordon|\bff\s*[=:]?\s*\d|\bfl\s*[=:]?\s*\d/i;
+
+var _pl = { root: null, vista: 'lista', proy: null, paginas: {}, leyendo: false, detener: false, docs: {}, msg: '' };
+
+function _plSes() { return (typeof SESSION !== 'undefined' && SESSION) ? SESSION : {}; }
+function _plEsc(t) { return escHtml(t == null ? '' : t); }
+function _plFalta(e) {
+  var m = (e && (e.message || e.msg)) || String(e || '');
+  if (/planos_proyectos|planos_paginas|schema cache|PGRST20[02]|does not exist/i.test(m) && /planos/i.test(m))
+    return new Error('Falta correr sql/planos-1-tablas.sql en Supabase antes de usar esta pestaña.');
+  return e instanceof Error ? e : new Error(m);
+}
+function _plId() { return 'pl' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+function _plMB(b) { return (b / 1048576).toFixed(1).replace('.', ',') + ' MB'; }
+
+// ─────────────────────────────────────────── guardado ─────────────────────
+async function plListar() {
+  var s = _plSes();
+  var q = DB.from('planos_proyectos').select('id,nombre,cliente,estado,archivos,usuario_id,usuario_nombre,creado,actualizado').order('actualizado', { ascending: false }).limit(200);
+  if (s.rol !== 'superadmin') q = q.eq('usuario_id', s.id || '\u0000');
+  var r = await q; if (r.error) throw _plFalta(r.error); return r.data || [];
+}
+async function plObtener(id) {
+  var r = await DB.from('planos_proyectos').select('*').eq('id', id).limit(1);
+  if (r.error) throw _plFalta(r.error); return (r.data && r.data[0]) || null;
+}
+async function plPaginasDe(id) {
+  var r = await DB.from('planos_paginas').select('*').eq('proyecto_id', id).order('archivo').order('pagina').limit(5000);
+  if (r.error) throw _plFalta(r.error);
+  var m = {}; (r.data || []).forEach(function (p) { m[p.archivo + '|' + p.pagina] = p; }); return m;
+}
+async function plGuardarPagina(fila) {
+  var r = await DB.from('planos_paginas').upsert(fila, { onConflict: 'proyecto_id,archivo,pagina' });
+  if (r.error) throw _plFalta(r.error);
+}
+async function plActualizarProy(id, cambios) {
+  cambios.actualizado = new Date().toISOString();
+  var r = await DB.from('planos_proyectos').update(cambios).eq('id', id);
+  if (r.error) throw _plFalta(r.error);
+}
+
+// ─────────────────────────────────────────── pdf.js ───────────────────────
+function _plPdfjs() {
+  return _cargarLib('pdfjsLib', PL_PDFJS, function () { return typeof pdfjsLib !== 'undefined' && !!pdfjsLib.getDocument; }).then(function () {
+    if (!pdfjsLib.GlobalWorkerOptions.workerSrc) pdfjsLib.GlobalWorkerOptions.workerSrc = window.__PL_WORKER_SRC || PL_WORKER;
+    return pdfjsLib;
+  });
+}
+async function _plAbrirPdf(archivo) {
+  if (_pl.docs[archivo.id]) return _pl.docs[archivo.id];
+  var pr = (async function () {
+    var u = await DB.storage.from(PL_BUCKET).createSignedUrl(archivo.path, 600);
+    if (u.error || !u.data) throw new Error('No se pudo abrir «' + archivo.nombre + '» en el almacén.');
+    var resp = await fetch(u.data.signedUrl || u.data.signedURL);
+    if (!resp.ok) throw new Error('No se pudo descargar «' + archivo.nombre + '» (' + resp.status + ').');
+    var buf = new Uint8Array(await resp.arrayBuffer());
+    return await pdfjsLib.getDocument({ data: buf }).promise;
+  })();
+  _pl.docs[archivo.id] = pr;     // se guarda la promesa: dos lectores a la vez no descargan el PDF dos veces
+  try { return await pr; } catch (e) { delete _pl.docs[archivo.id]; throw e; }
+}
+
+// Texto vectorial en líneas, con posición (0–1000 sobre la lámina).
+async function _plTexto(page, vp) {
+  var tc = await page.getTextContent(), items = [];
+  tc.items.forEach(function (it) {
+    var t = (it.str || '').replace(/\s+/g, ' ');
+    if (!t.trim()) return;
+    var tr = it.transform, fs = Math.hypot(tr[0], tr[1]) || it.height || 8;
+    var vert = Math.abs(tr[1]) > Math.abs(tr[0]);
+    items.push({ t: t, x: tr[4], y: tr[5], w: it.width || 0, fs: fs, v: vert });
+  });
+  var out = [];
+  [false, true].forEach(function (vert) {
+    var arr = items.filter(function (i) { return i.v === vert; });
+    // se agrupa por la coordenada que no cambia a lo largo del texto
+    var clave = vert ? 'x' : 'y', otra = vert ? 'y' : 'x';
+    arr.sort(function (a, b) { return a[clave] - b[clave] || a[otra] - b[otra]; });
+    var grupos = [];
+    arr.forEach(function (i) {
+      var g = grupos[grupos.length - 1];
+      if (g && Math.abs(g.ref - i[clave]) <= Math.max(1.5, i.fs * 0.3)) g.items.push(i); else grupos.push({ ref: i[clave], items: [i] });
+    });
+    grupos.forEach(function (g) {
+      g.items.sort(function (a, b) { return a[otra] - b[otra]; });
+      var cur = null;
+      g.items.forEach(function (i) {
+        var largo = i.w || i.t.length * i.fs * 0.5;
+        if (cur && (i[otra] - cur.fin) < i.fs * 0.6 && (i[otra] - cur.fin) > -i.fs) { cur.t += ((i[otra] - cur.fin) > i.fs * 0.15 ? ' ' : '') + i.t; cur.fin = i[otra] + largo; }
+        else { cur = { t: i.t, x: i.x, y: i.y, fin: i[otra] + largo, v: vert }; out.push(cur); }
+      });
+    });
+  });
+  var W = vp.width, H = vp.height;
+  return out.map(function (l) {
+    return { t: l.t.trim(), x: Math.round(l.x / W * 1000), y: Math.round((1 - l.y / H) * 1000), v: l.v };
+  }).filter(function (l) { return l.t; }).sort(function (a, b) { return a.y - b.y || a.x - b.x; });
+}
+function _plEscalas(txt) {
+  var r = {}, m, re = /(?:ESC(?:ALA)?\.?|SCALE)\s*[:=]?\s*1\s*[:\/]\s*(\d{1,4})/gi;
+  while ((m = re.exec(txt))) r[parseInt(m[1], 10)] = 1;
+  re = /\b1\s*:\s*(20|25|50|75|100|125|150|200|250|500)\b/g;
+  while ((m = re.exec(txt))) r[parseInt(m[1], 10)] = 1;
+  return Object.keys(r).map(Number).filter(function (n) { return n > 0; });
+}
+// Polígonos cerrados del dibujo vectorial (áreas en pt², ya con las transformaciones del PDF).
+async function _plPoligonos(page) {
+  var ol = await page.getOperatorList(), O = pdfjsLib.OPS;
+  var ctm = [1, 0, 0, 1, 0, 0], pila = [], polis = [], aristas = [];
+  function mul(m, c) { return [m[0] * c[0] + m[1] * c[2], m[0] * c[1] + m[1] * c[3], m[2] * c[0] + m[3] * c[2], m[2] * c[1] + m[3] * c[3], m[4] * c[0] + m[5] * c[2] + c[4], m[4] * c[1] + m[5] * c[3] + c[5]]; }
+  function ap(x, y) { return [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]]; }
+  function area(p) { var s = 0; for (var i = 0; i < p.length; i++) { var a = p[i], b = p[(i + 1) % p.length]; s += a[0] * b[1] - b[0] * a[1]; } return Math.abs(s) / 2; }
+  function cerrar(sub) {
+    if (!sub || sub.pts.length < 2) return;
+    var p = sub.pts, f = p[0], l = p[p.length - 1];
+    var cierra = sub.cerrado || Math.hypot(f[0] - l[0], f[1] - l[1]) < 0.5;
+    if (p.length >= 4 && cierra || (p.length >= 3 && sub.cerrado)) { var a = area(p); if (a >= 20) polis.push(a); }
+    else if (aristas.length < 150000) for (var i = 1; i < p.length; i++) aristas.push([p[i - 1], p[i]]);
+  }
+  for (var i = 0; i < ol.fnArray.length; i++) {
+    var fn = ol.fnArray[i], a = ol.argsArray[i];
+    if (fn === O.save) pila.push(ctm.slice());
+    else if (fn === O.restore) { if (pila.length) ctm = pila.pop(); }
+    else if (fn === O.transform) ctm = mul(a, ctm);
+    else if (fn === O.paintFormXObjectBegin) { pila.push(ctm.slice()); if (a && a[0]) ctm = mul(a[0], ctm); }
+    else if (fn === O.paintFormXObjectEnd) { if (pila.length) ctm = pila.pop(); }
+    else if (fn === O.constructPath) {
+      var ops = a[0], co = a[1], k = 0, sub = null;
+      for (var j = 0; j < ops.length; j++) {
+        var op = ops[j];
+        if (op === O.moveTo) { cerrar(sub); sub = { pts: [ap(co[k], co[k + 1])], cerrado: false }; k += 2; }
+        else if (op === O.lineTo) { if (!sub) sub = { pts: [], cerrado: false }; sub.pts.push(ap(co[k], co[k + 1])); k += 2; }
+        else if (op === O.curveTo) { if (sub) sub.pts.push(ap(co[k + 4], co[k + 5])); k += 6; }
+        else if (op === O.curveTo2 || op === O.curveTo3) { if (sub) sub.pts.push(ap(co[k + 2], co[k + 3])); k += 4; }
+        else if (op === O.closePath) { if (sub) sub.cerrado = true; }
+        else if (op === O.rectangle) {
+          cerrar(sub); sub = null;
+          var x = co[k], y = co[k + 1], w = co[k + 2], h = co[k + 3]; k += 4;
+          var ar = area([ap(x, y), ap(x + w, y), ap(x + w, y + h), ap(x, y + h)]); if (ar >= 20) polis.push(ar);
+        }
+      }
+      cerrar(sub);
+    }
+  }
+  // Anillos formados por segmentos sueltos (AutoCAD suele dibujar cada línea por separado)
+  var adj = {}, pt = {};
+  function key(p) { return Math.round(p[0] * 10) + ',' + Math.round(p[1] * 10); }
+  aristas.forEach(function (e) {
+    var a = key(e[0]), b = key(e[1]); if (a === b) return;
+    pt[a] = e[0]; pt[b] = e[1];
+    (adj[a] = adj[a] || []).push(b); (adj[b] = adj[b] || []).push(a);
+  });
+  var visto = {};
+  Object.keys(adj).forEach(function (s) {
+    if (visto[s]) return;
+    var comp = [], pend = [s], ring = true; visto[s] = 1;
+    while (pend.length) {
+      var c = pend.pop(); comp.push(c);
+      if (adj[c].length !== 2) ring = false;
+      adj[c].forEach(function (n) { if (!visto[n]) { visto[n] = 1; pend.push(n); } });
+    }
+    if (!ring || comp.length < 4) return;
+    var orden = [comp[0]], prev = null, cur = comp[0];
+    for (var g = 0; g < comp.length; g++) {
+      var sig = adj[cur].filter(function (n) { return n !== prev; })[0];
+      if (sig == null || sig === comp[0]) break;
+      orden.push(sig); prev = cur; cur = sig;
+    }
+    if (orden.length === comp.length) { var A = area(orden.map(function (c) { return pt[c]; })); if (A >= 20) polis.push(A); }
+  });
+  polis.sort(function (a, b) { return b - a; });
+  var res = [], ult = -1;
+  polis.forEach(function (a) { if (res.length < 150 && Math.abs(a - ult) > 0.01 * a) { res.push(Math.round(a * 100) / 100); ult = a; } });
+  return res;
+}
+async function _plImagen(page, escala, tx, ty, w, h) {
+  var vp = page.getViewport({ scale: escala, offsetX: -(tx || 0), offsetY: -(ty || 0) });
+  var cv = document.createElement('canvas'); cv.width = Math.max(1, Math.round(w)); cv.height = Math.max(1, Math.round(h));
+  var ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  return cv.toDataURL('image/jpeg', 0.82).split(',')[1];
+}
+async function _plImagenes(page) {
+  var v1 = page.getViewport({ scale: 1 }), mayor = Math.max(v1.width, v1.height), imgs = [];
+  var e = Math.min(3, PL_PX / mayor);
+  imgs.push({ rotulo: 'Imagen 1: lámina completa', b64: await _plImagen(page, e, 0, 0, v1.width * e, v1.height * e) });
+  if (v1.width * v1.height >= PL_PT2_GRANDE) {
+    var e2 = Math.min(4, (PL_PX * 0.9) / (mayor / 2)), W = v1.width * e2, H = v1.height * e2, nombres = ['superior izquierdo', 'superior derecho', 'inferior izquierdo', 'inferior derecho'];
+    for (var i = 0; i < 4; i++) {
+      var cx = (i % 2) * W / 2, cy = Math.floor(i / 2) * H / 2;
+      imgs.push({ rotulo: 'Imagen ' + (i + 2) + ': cuadrante ' + nombres[i] + ' ampliado', b64: await _plImagen(page, e2, cx, cy, W / 2, H / 2) });
+    }
+  }
+  return imgs;
+}
+
+// ─────────────────────────────────────────── IA ───────────────────────────
+var PL_SISTEMA =
+  'Eres el lector de planos de CONCRE, empresa de colocación de pisos y losas de concreto en Costa Rica. ' +
+  'Lees UNA lámina de planos (imagen + texto vectorial extraído del PDF) y devuelves ÚNICAMENTE un objeto JSON válido, sin texto antes ni después y sin ```.\n' +
+  'REGLAS ESTRICTAS:\n' +
+  '1. Solo lo que está escrito o dibujado en la lámina. Si un dato no aparece, usa null o una lista vacía. NUNCA supongas, estimes ni uses valores «típicos».\n' +
+  '2. NO sumes, multipliques ni calcules. Transcribe cada cota individual tal como está, convertida a metros solo moviendo la coma (4500 mm = 4.5; 450 cm = 4.5). El programa hace las cuentas.\n' +
+  '3. Cada dato importante lleva «cita»: el texto literal de la lámina de donde lo tomaste (corto).\n' +
+  '4. Una «losa» es un área de piso de concreto o adoquín con su nombre, nivel y ejes. Usa el nombre EXACTO del plano. Una misma losa con nombre distinto en otra lámina se reconoce por programa; tú solo escribe lo que ves.\n' +
+  '5. NO escribas marcas, nombres de empresas ni nombres comerciales de productos: describe el tipo genérico (p. ej. «curador de membrana acrílica», «sello de poliuretano semirrígido»).\n' +
+  '6. «rectangulos»: descompón la losa en rectángulos; x_m son las cotas horizontales consecutivas de ese rectángulo y y_m las verticales. Si la forma no se puede describir con cotas legibles, deja rectangulos vacío; pon area_declarada_m2 solo si el área está escrita en la lámina.\n' +
+  '7. Cuadros o tablas de acabados, espesores o notas generales: léelos y asócialos a la losa por nombre o zona; si aplican a varias, repítelos en cada una. Notas que apliquen a todo el proyecto van en «notas».\n' +
+  '8. Juntas: una entrada por losa y por tipo (contraccion = aserrada/corte, construccion, aislamiento), con tramos_m = todos los tramos de ese tipo que ves en la lámina. Dovelas: aplica_a = «todas_las_juntas_de_construccion», «juntas_de_contraccion», «losa:NOMBRE» o «no_claro» si el plano no dice dónde.\n' +
+  '9. Si la lámina no trata de pisos, losas, pavimentos, juntas, acabados ni concreto, devuelve lamina.tipo = «otro» y losas vacío.\n' +
+  'FORMATO (todos los campos con {"v":valor,"cita":"..."} salvo los listados):\n' +
+  '{"lamina":{"titulo":"","tipo":"planta|corte|detalle|cuadro|notas|portada|otro","nivel":"","escalas":["1:100"]},' +
+  '"losas":[{"nombre":"","nivel":"","ejes":"","ubicacion":"","tipo_piso":{"v":"concreto|adoquin|otro","cita":""},' +
+  '"espesor_cm":{"v":0,"cita":""},"area_declarada_m2":{"v":0,"cita":""},"rectangulos":[{"x_m":[0],"y_m":[0],"cita":""}],' +
+  '"acabados":[{"tipo":"pulido|densificado|acabado_final|otro","descripcion":"","area_m2":null,"cita":""}],"ff":{"v":0,"cita":""},"fl":{"v":0,"cita":""},' +
+  '"curador":{"v":{"descripcion":""},"cita":""},"sello":{"v":{"descripcion":""},"cita":""},' +
+  '"refuerzo":{"tipo":"fibra|malla|varilla|ninguno","descripcion":"","dosis_kg_m3":null,"cita":""}}],' +
+  '"juntas":[{"losa":"","tipo":"contraccion|construccion|aislamiento","tramos_m":[0],"longitud_declarada_m":{"v":0,"cita":""},"profundidad_cm":{"v":0,"cita":""},"ancho_mm":{"v":0,"cita":""},"sello":{"v":"","cita":""},"cita":""}],' +
+  '"dovelas":[{"tipo":"lisa|diamante|otra","diametro_mm":0,"longitud_cm":0,"separacion_cm":0,"aplica_a":"","juntas":"","cita":""}],' +
+  '"notas":[{"tema":"","texto":"","cita":""}]}';
+
+function _plReparar(txt) {   // rescata un JSON cortado: cierra lo que quedó abierto desde el último valor completo
+  var pila = [], enStr = false, esc = false, ultimo = -1;
+  for (var i = 0; i < txt.length; i++) {
+    var c = txt[i];
+    if (enStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') enStr = false; continue; }
+    if (c === '"') enStr = true;
+    else if (c === '{' || c === '[') pila.push(c);
+    else if (c === '}' || c === ']') { pila.pop(); ultimo = i; if (!pila.length) return txt.slice(0, i + 1); }
+  }
+  if (ultimo < 0) return null;
+  var cola = txt.slice(0, ultimo + 1), p2 = [], s = false, e2 = false;
+  for (var j = 0; j < cola.length; j++) {
+    var d = cola[j];
+    if (s) { if (e2) e2 = false; else if (d === '\\') e2 = true; else if (d === '"') s = false; continue; }
+    if (d === '"') s = true; else if (d === '{' || d === '[') p2.push(d); else if (d === '}' || d === ']') p2.pop();
+  }
+  return cola.replace(/,\s*$/, '') + p2.reverse().map(function (x) { return x === '{' ? '}' : ']'; }).join('');
+}
+function _plLeerJSON(texto) {
+  var t = String(texto || '').replace(/```json|```/g, '').trim(), a = t.indexOf('{');
+  if (a < 0) throw new Error('La IA no devolvió datos legibles.');
+  t = t.slice(a);
+  try { return JSON.parse(t.slice(0, t.lastIndexOf('}') + 1)); } catch (e1) { /* se intenta rescatar */ }
+  var r = _plReparar(t);
+  if (!r) throw new Error('La respuesta de la IA llegó incompleta.');
+  try { return JSON.parse(r); } catch (e2) { throw new Error('La respuesta de la IA no se pudo leer.'); }
+}
+function _plLimpiar(d) {
+  d = d && typeof d === 'object' ? d : {};
+  ['losas', 'juntas', 'dovelas', 'notas'].forEach(function (k) { if (!Array.isArray(d[k])) d[k] = []; });
+  d.lamina = d.lamina && typeof d.lamina === 'object' ? d.lamina : {};
+  if (!Array.isArray(d.lamina.escalas)) d.lamina.escalas = [];
+  return d;
+}
+async function _plLlamarIA(contenido) {
+  var ultimo = null;
+  for (var intento = 0; intento < 3; intento++) {
+    try {
+      var resp = await fetch(PL_PROXY, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (window.__ERP_TOKEN || SUPABASE_KEY), 'apikey': SUPABASE_KEY },
+        body: JSON.stringify({ model: PL_MODELO, max_tokens: 8000, temperature: 0, system: PL_SISTEMA, messages: [{ role: 'user', content: contenido }] })
+      });
+      var data = await resp.json();
+      if (data && data.error) { var m = typeof data.error === 'string' ? data.error : (data.error.message || 'Error de la IA'); var er = new Error(m); er.reintentar = (resp.status === 429 || resp.status >= 500); throw er; }
+      var texto = (data.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
+      var d = _plLimpiar(_plLeerJSON(texto));
+      if (data.stop_reason === 'max_tokens') d._incompleta = true;
+      return d;
+    } catch (e) {
+      ultimo = e;
+      if (e && e.reintentar === false) break;
+      await new Promise(function (r) { setTimeout(r, 1500 * (intento + 1)); });
+    }
+  }
+  throw ultimo || new Error('No se pudo leer la lámina.');
+}
+
+// ─────────────────────────────────────────── lectura de una lámina ────────
+async function _plProcesarPagina(proy, arch, n, doc, forzar) {
+  var fila = { proyecto_id: proy.id, archivo: arch.id, pagina: n, estado: 'ok', datos: null, geo: null, error: null, actualizado: new Date().toISOString() };
+  try {
+    var page = await doc.getPage(n), vp = page.getViewport({ scale: 1 });
+    var lineas = await _plTexto(page, vp);
+    var plano = lineas.map(function (l) { return l.t; }).join(' \n ');
+    var geo = { escalas: _plEscalas(plano), w: Math.round(vp.width), h: Math.round(vp.height), polis: [] };
+    try { geo.polis = await _plPoligonos(page); } catch (eg) { console.warn('polígonos lámina ' + n + ':', eg); }
+    fila.geo = geo;
+    if (lineas.length && !forzar && !PL_CLAVES.test(plano)) { fila.estado = 'omitida'; }
+    else {
+      var imgs = await _plImagenes(page);
+      var txt = lineas.map(function (l) { return '[' + l.x + ',' + l.y + (l.v ? ',v' : '') + '] ' + l.t; }).join('\n'), cortado = false;
+      if (txt.length > PL_MAX_TEXTO) { txt = txt.slice(0, PL_MAX_TEXTO); cortado = true; }
+      var cont = [];
+      imgs.forEach(function (im) { cont.push({ type: 'text', text: im.rotulo + ':' }); cont.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: im.b64 } }); });
+      cont.push({ type: 'text', text: 'Archivo: ' + arch.nombre + ' · lámina ' + n + ' de ' + arch.paginas + '\nEscalas halladas en el texto: ' + (geo.escalas.length ? geo.escalas.map(function (e) { return '1:' + e; }).join(', ') : 'ninguna') +
+        '\nTEXTO VECTORIAL de la lámina (formato [x,y] texto; x,y de 0 a 1000 sobre la lámina, y=0 arriba; «v» = texto vertical)' + (cortado ? ' — SE CORTÓ por largo' : '') + ':\n' + (txt || '(la lámina no tiene texto vectorial; guíate por la imagen)') +
+        '\n\nDevuelve el JSON.' });
+      fila.datos = await _plLlamarIA(cont);
+    }
+  } catch (e) { fila.estado = 'error'; fila.error = String((e && e.message) || e).slice(0, 300); fila.datos = null; }
+  await plGuardarPagina(fila);
+  fila.archivoNombre = arch.nombre;
+  _pl.paginas[arch.id + '|' + n] = fila;
+  return fila;
+}
+
+async function plLeer(forzar) {   // forzar = {archivo, pagina} (una lámina omitida) | 'errores'
+  if (_pl.leyendo) return;
+  var proy = _pl.proy; if (!proy) return;
+  _pl.leyendo = true; _pl.detener = false; _pl.msg = '';
+  try {
+    await _plPdfjs();
+    var tareas = [];
+    (proy.archivos || []).forEach(function (a) {
+      for (var n = 1; n <= a.paginas; n++) {
+        var p = _pl.paginas[a.id + '|' + n], forz = forzar && forzar.archivo === a.id && forzar.pagina === n;
+        if (forzar && forzar.archivo && !forz) continue;
+        if (p && p.estado === 'ok' && !forz) continue;
+        if (p && p.estado === 'omitida' && !forz) continue;
+        tareas.push({ a: a, n: n, forzar: !!forz });
+      }
+    });
+    _plProgreso(0, tareas.length);
+    var hechas = 0, idx = 0;
+    await plActualizarProy(proy.id, { estado: 'leyendo' });
+    async function obrero() {
+      while (!_pl.detener) {
+        var t = tareas[idx++]; if (!t) return;
+        try {
+          var doc = await _plAbrirPdf(t.a);
+          await _plProcesarPagina(proy, t.a, t.n, doc, t.forzar);
+        } catch (e) {
+          var f = { proyecto_id: proy.id, archivo: t.a.id, pagina: t.n, estado: 'error', datos: null, geo: null, error: String((e && e.message) || e).slice(0, 300), actualizado: new Date().toISOString() };
+          try { await plGuardarPagina(f); } catch (e2) { /* se muestra abajo */ }
+          f.archivoNombre = t.a.nombre; _pl.paginas[t.a.id + '|' + t.n] = f;
+        }
+        hechas++; _plProgreso(hechas, tareas.length, t);
+      }
+    }
+    var pool = []; for (var i = 0; i < PL_CONCURRENCIA; i++) pool.push(obrero());
+    await Promise.all(pool);
+    var todas = _plListaPaginas(), pendientes = todas.filter(function (p) { return !p || p.estado === 'error' || p.estado === 'pend'; }).length;
+    var estado = _pl.detener ? 'nuevo' : (pendientes ? 'con_errores' : 'completo');
+    proy.estado = estado; await plActualizarProy(proy.id, { estado: estado });
+    if (_pl.detener) _pl.msg = 'Lectura detenida. Puede reanudarla cuando quiera: lo ya leído quedó guardado.';
+  } catch (e) { _pl.msg = 'No se pudo leer: ' + ((_plFalta(e) || e).message || e); }
+  _pl.leyendo = false; _pl.detener = false;
+  plRender();
+}
+function _plListaPaginas() {
+  var proy = _pl.proy, out = [];
+  (proy.archivos || []).forEach(function (a) {
+    for (var n = 1; n <= a.paginas; n++) {
+      var p = _pl.paginas[a.id + '|' + n];
+      out.push(p ? Object.assign({ archivoNombre: a.nombre }, p) : { archivo: a.id, archivoNombre: a.nombre, pagina: n, estado: 'pend' });
+    }
+  });
+  return out;
+}
+function _plProgreso(hechas, total, t) {
+  var b = document.getElementById('pl-bar'), x = document.getElementById('pl-txt');
+  if (b) b.style.width = (total ? Math.round(hechas / total * 100) : 100) + '%';
+  if (x) x.textContent = 'Leyendo láminas: ' + hechas + ' de ' + total + (_pl.detener ? ' · deteniendo…' : '');
+  if (t) {
+    var c = document.getElementById('pl-c-' + t.a.id + '-' + t.n), p = _pl.paginas[t.a.id + '|' + t.n];
+    if (c && p) c.className = 'pl-cuad pl-' + p.estado;
+  }
+}
+
+// ─────────────────────────────────────────── crear proyecto ───────────────
+async function plCrear() {
+  var nom = (document.getElementById('pl-nombre').value || '').trim(), cli = (document.getElementById('pl-cliente').value || '').trim();
+  var fs = Array.prototype.slice.call(document.getElementById('pl-archivos').files || []);
+  var st = document.getElementById('pl-estado');
+  if (!nom) { st.textContent = 'Escriba el nombre del proyecto.'; return; }
+  var pdfs = fs.filter(function (f) { return /\.pdf$/i.test(f.name) || f.type === 'application/pdf'; });
+  if (!pdfs.length) { st.textContent = 'Elija al menos un archivo PDF.'; return; }
+  var ses = _plSes(); if (!ses.id) { st.textContent = 'Vuelva a iniciar sesión.'; return; }
+  document.getElementById('pl-crear').disabled = true;
+  try {
+    await _plPdfjs();
+    var id = _plId(), archivos = [];
+    for (var i = 0; i < pdfs.length; i++) {
+      var f = pdfs[i], aid = 'a' + (i + 1);
+      st.textContent = 'Subiendo ' + (i + 1) + ' de ' + pdfs.length + ': ' + f.name + ' (' + _plMB(f.size) + ')…';
+      var buf = new Uint8Array(await f.arrayBuffer()), doc;
+      try { doc = await pdfjsLib.getDocument({ data: buf.slice() }).promise; } catch (e) { throw new Error('«' + f.name + '» no se pudo abrir como PDF.'); }
+      var path = 'planos/' + id + '/' + aid + '.pdf';
+      var up = await DB.storage.from(PL_BUCKET).upload(path, f, { contentType: 'application/pdf', upsert: true });
+      if (up.error) throw new Error('No se pudo subir «' + f.name + '»: ' + up.error.message);
+      archivos.push({ id: aid, nombre: f.name, path: path, paginas: doc.numPages, bytes: f.size });
+    }
+    var ahora = new Date().toISOString();
+    var r = await DB.from('planos_proyectos').insert({ id: id, nombre: nom, cliente: cli, estado: 'nuevo', archivos: archivos, decisiones: {}, usuario_id: ses.id, usuario_nombre: ses.nombre || '', creado: ahora, actualizado: ahora });
+    if (r.error) throw _plFalta(r.error);
+    await plAbrir(id);
+  } catch (e) { st.textContent = '⚠ ' + (_plFalta(e).message || e); document.getElementById('pl-crear').disabled = false; }
+}
+async function plAbrir(id) {
+  try {
+    _pl.docs = {};
+    var p = await plObtener(id); if (!p) { toast('No se encontró el proyecto.'); return; }
+    _pl.proy = p; _pl.paginas = await plPaginasDe(id);
+    Object.keys(_pl.paginas).forEach(function (k) { var a = (p.archivos || []).filter(function (x) { return x.id === _pl.paginas[k].archivo; })[0]; _pl.paginas[k].archivoNombre = a ? a.nombre : ''; });
+    _pl.vista = 'proyecto'; _pl.msg = ''; plRender();
+  } catch (e) { toast('⚠ ' + (_plFalta(e).message || e)); }
+}
+async function plEliminar(id) {
+  if (!confirm('¿Eliminar este análisis y sus PDF? No se puede deshacer.')) return;
+  try {
+    var p = await plObtener(id);
+    if (p && p.archivos && p.archivos.length) await DB.storage.from(PL_BUCKET).remove(p.archivos.map(function (a) { return a.path; }));
+    var r1 = await DB.from('planos_paginas').delete().eq('proyecto_id', id); if (r1.error) throw _plFalta(r1.error);
+    var r2 = await DB.from('planos_proyectos').delete().eq('id', id); if (r2.error) throw _plFalta(r2.error);
+    toast('Análisis eliminado'); _pl.vista = 'lista'; plRender();
+  } catch (e) { toast('⚠ ' + (_plFalta(e).message || e)); }
+}
+async function plElegir(discId, idx) {
+  var p = _pl.proy; p.decisiones = p.decisiones || {};
+  if (idx == null) delete p.decisiones[discId]; else p.decisiones[discId] = idx;
+  try { await plActualizarProy(p.id, { decisiones: p.decisiones }); } catch (e) { toast('⚠ No se pudo guardar la elección: ' + (e.message || e)); }
+  plRender();
+  var el = document.getElementById('pl-sec3'); if (el && el.scrollIntoView) { try { el.scrollIntoView({ block: 'start' }); } catch (e) { /* nada */ } }
+}
+function plDetener() { _pl.detener = true; var x = document.getElementById('pl-txt'); if (x) x.textContent += ' · deteniendo…'; }
+
+// ─────────────────────────────────────────── pantallas ────────────────────
+var PL_CSS =
+  '.pl{font-family:var(--sans,Arial,sans-serif);color:#111;max-width:1100px;margin:0 auto;padding:16px}' +
+  '.pl h2{font-size:calc(20px*var(--fs,1));margin:0 0 4px;color:#111}.pl h3{font-size:calc(15px*var(--fs,1));margin:18px 0 8px;color:#111;border-bottom:2px solid #E31837;padding-bottom:4px}' +
+  '.pl .sub{font-size:calc(12px*var(--fs,1));color:#333;margin-bottom:12px}' +
+  '.pl .tarj{background:var(--surface,#fff);border:1.5px solid var(--border,#ccc);border-radius:10px;padding:12px 14px;margin-bottom:10px}' +
+  '.pl .btn{background:#E31837;color:#fff;border:0;border-radius:8px;padding:9px 16px;font-weight:800;cursor:pointer;font-size:calc(12px*var(--fs,1))}' +
+  '.pl .btn2{background:var(--surface2,#f3f3f3);color:#111;border:1.5px solid var(--border,#ccc);border-radius:8px;padding:8px 14px;font-weight:700;cursor:pointer;font-size:calc(12px*var(--fs,1))}' +
+  '.pl .btn:disabled{opacity:.5;cursor:not-allowed}' +
+  '.pl input[type=text]{padding:9px 12px;border:1.5px solid var(--border,#ccc);border-radius:8px;font-size:calc(13px*var(--fs,1));width:100%;box-sizing:border-box;color:#111;background:#fff}' +
+  '.pl table{width:100%;border-collapse:collapse;font-size:calc(12px*var(--fs,1))}.pl th{background:#e8e8e8;color:#111;text-align:left;padding:6px 8px;border:1px solid #ccc}.pl td{padding:6px 8px;border:1px solid #ccc;color:#111;vertical-align:top}' +
+  '.pl .num{text-align:right;white-space:nowrap;font-weight:700}' +
+  '.pl .chip{display:inline-block;border-radius:20px;padding:2px 9px;font-size:calc(10.5px*var(--fs,1));font-weight:800;margin-left:6px}' +
+  '.pl .verde{background:#d9f2e1;color:#0b5a26;border:1px solid #7fc99a}.pl .rojo{background:#fde0e0;color:#8a1010;border:1px solid #e39a9a}.pl .gris{background:#eee;color:#333;border:1px solid #bbb}.pl .amar{background:#fff1c9;color:#6b4a00;border:1px solid #e3c25c}' +
+  '.pl .fuente{font-size:calc(10.5px*var(--fs,1));color:#444;margin-top:2px;line-height:1.35}' +
+  '.pl .campo{border:1px solid #ddd;border-radius:8px;padding:8px 10px;background:#fafafa}.pl .campo b{display:block;font-size:calc(10.5px*var(--fs,1));text-transform:uppercase;color:#444;margin-bottom:2px}' +
+  '.pl .rej{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px}' +
+  '.pl .opc{border:2px solid #ccc;border-radius:10px;padding:10px;margin:6px 0;background:#fff}.pl .opc.sel{border-color:#0b7a35;background:#effaf2}' +
+  '.pl .barra{height:14px;background:#e3e3e3;border-radius:8px;overflow:hidden}.pl .barra div{height:100%;width:0;background:#E31837;transition:width .3s}' +
+  '.pl .cuads{display:flex;flex-wrap:wrap;gap:3px;margin:6px 0}.pl .pl-cuad{width:16px;height:16px;border-radius:3px;border:1px solid #aaa;background:#fff}' +
+  '.pl .pl-ok{background:#2e9e57;border-color:#1c7a40}.pl .pl-omitida{background:#e6c44f;border-color:#b59a2d}.pl .pl-error{background:#d93a3a;border-color:#9b1c1c}.pl .pl-pend{background:#fff}' +
+  '.pl details summary{cursor:pointer;font-weight:700;color:#111}' +
+  '.pl .aviso{background:#fff1c9;border:1.5px solid #e3c25c;color:#5a3d00;border-radius:8px;padding:9px 12px;font-size:calc(12px*var(--fs,1));margin-bottom:10px;font-weight:700}';
+
+function initPlanos(rootId) {
+  var root = document.getElementById(rootId); if (!root) { console.error('initPlanos: no existe #' + rootId); return; }
+  if (!document.getElementById('pl-css')) { var s = document.createElement('style'); s.id = 'pl-css'; s.textContent = PL_CSS; document.head.appendChild(s); }
+  _pl.root = root;
+  if (_pl.vista === 'proyecto' && _pl.proy) { plRender(); return; }
+  _pl.vista = 'lista'; plRender();
+}
+function plRender() {
+  var root = _pl.root; if (!root) return;
+  if (_pl.vista === 'nuevo') return _plPantallaNuevo(root);
+  if (_pl.vista === 'proyecto' && _pl.proy) return _plPantallaProyecto(root);
+  _plPantallaLista(root);
+}
+function plIr(v) { _pl.vista = v; _pl.msg = ''; plRender(); }
+
+async function _plPantallaLista(root) {
+  root.innerHTML = '<div class="pl"><h2>📑 Lectura de planos <span class="chip amar">Piloto</span></h2><div class="sub">Cargando análisis…</div></div>';
+  var filas = [], err = '';
+  try { filas = await plListar(); } catch (e) { err = (_plFalta(e).message || e); }
+  if (_pl.vista !== 'lista') return;
+  var sa = _plSes().rol === 'superadmin';
+  root.innerHTML = '<div class="pl"><h2>📑 Lectura de planos <span class="chip amar">Piloto</span></h2>' +
+    '<div class="sub">Suba los PDF de planos de un proyecto: el sistema lee las láminas, suma las cotas y arma un informe para cotizar. Lo que no esté en los planos no se asume.</div>' +
+    '<div style="margin-bottom:12px"><button class="btn" onclick="plIr(\'nuevo\')">➕ Nuevo análisis</button></div>' +
+    (err ? '<div class="aviso">⚠ ' + _plEsc(err) + '</div>' : '') +
+    (filas.length ? '<div class="tarj"><table><thead><tr><th>Proyecto</th><th>Cliente</th><th>PDF</th><th>Estado</th>' + (sa ? '<th>Creado por</th>' : '') + '<th>Actualizado</th><th></th></tr></thead><tbody>' +
+      filas.map(function (f) {
+        var pg = (f.archivos || []).reduce(function (t, a) { return t + (a.paginas || 0); }, 0), est = { nuevo: 'Sin leer', leyendo: 'Leyendo…', completo: 'Completo', con_errores: 'Con láminas por revisar' }[f.estado] || f.estado;
+        return '<tr><td><b>' + _plEsc(f.nombre) + '</b></td><td>' + _plEsc(f.cliente) + '</td><td>' + (f.archivos || []).length + ' archivo(s) · ' + pg + ' láminas</td><td>' + est + '</td>' + (sa ? '<td>' + _plEsc(f.usuario_nombre) + '</td>' : '') +
+          '<td>' + _plEsc(String(f.actualizado || '').slice(0, 10)) + '</td><td style="white-space:nowrap"><button class="btn2" onclick="plAbrir(\'' + f.id + '\')">Abrir</button> <button class="btn2" onclick="plEliminar(\'' + f.id + '\')">🗑</button></td></tr>';
+      }).join('') + '</tbody></table></div>'
+      : (err ? '' : '<div class="tarj">Todavía no hay análisis. Pulse «Nuevo análisis».</div>')) + '</div>';
+}
+function _plPantallaNuevo(root) {
+  root.innerHTML = '<div class="pl"><h2>➕ Nuevo análisis de planos</h2><div class="sub">Todos los archivos que suba aquí se tratan como UN solo proyecto.</div>' +
+    '<div class="tarj"><label style="font-weight:800">Nombre del proyecto</label><input type="text" id="pl-nombre" placeholder="Ej.: Bodega Zona Franca — Fase 2" style="margin:4px 0 10px">' +
+    '<label style="font-weight:800">Cliente (opcional)</label><input type="text" id="pl-cliente" style="margin:4px 0 10px">' +
+    '<label style="font-weight:800">Planos en PDF (puede elegir varios a la vez)</label>' +
+    '<div style="margin:6px 0"><input type="file" id="pl-archivos" multiple accept=".pdf,application/pdf,.dwg,.dxf" onchange="plRevisarArchivos()"></div>' +
+    '<div id="pl-lista-arch" class="fuente"></div>' +
+    '<div class="fuente" style="margin-top:6px">Exporte desde AutoCAD con <b>Plotear → DWG To PDF</b> (PDF vectorial, no escaneado). Los archivos .dwg/.dxf todavía no se leen directamente: expórtelos a PDF.</div>' +
+    '<div style="margin-top:12px;display:flex;gap:8px"><button class="btn" id="pl-crear" onclick="plCrear()">Subir y continuar</button><button class="btn2" onclick="plIr(\'lista\')">Cancelar</button></div>' +
+    '<div id="pl-estado" class="fuente" style="margin-top:8px;font-weight:700"></div></div></div>';
+}
+function plRevisarArchivos() {
+  var fs = Array.prototype.slice.call(document.getElementById('pl-archivos').files || []), el = document.getElementById('pl-lista-arch');
+  var ok = fs.filter(function (f) { return /\.pdf$/i.test(f.name) || f.type === 'application/pdf'; }), no = fs.filter(function (f) { return ok.indexOf(f) < 0; });
+  el.innerHTML = (ok.length ? '<b>' + ok.length + ' PDF</b> (' + _plMB(ok.reduce(function (t, f) { return t + f.size; }, 0)) + '): ' + ok.map(function (f) { return _plEsc(f.name); }).join(' · ') : '') +
+    (no.length ? '<div style="color:#8a1010;font-weight:700;margin-top:4px">No se pueden leer todavía y se omitirán: ' + no.map(function (f) { return _plEsc(f.name); }).join(', ') + '. Expórtelos a PDF desde AutoCAD.</div>' : '');
+}
+
+function _plPantallaProyecto(root) {
+  var p = _pl.proy, pags = _plListaPaginas(), total = pags.length;
+  var ok = pags.filter(function (x) { return x.estado === 'ok'; }).length, om = pags.filter(function (x) { return x.estado === 'omitida'; }).length;
+  var er = pags.filter(function (x) { return x.estado === 'error'; }).length, pend = pags.filter(function (x) { return x.estado === 'pend'; }).length;
+  var hayLectura = ok > 0;
+  var h = '<div class="pl"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px"><button class="btn2" onclick="plIr(\'lista\')">← Análisis</button>' +
+    (hayLectura ? '<button class="btn2" onclick="plImprimir()">🖨 Imprimir informe</button>' : '') + '</div>' +
+    '<h2>' + _plEsc(p.nombre) + '</h2><div class="sub">' + (p.cliente ? 'Cliente: ' + _plEsc(p.cliente) + ' · ' : '') + (p.archivos || []).length + ' PDF · ' + total + ' láminas</div>';
+  if (_pl.msg) h += '<div class="aviso">' + _plEsc(_pl.msg) + '</div>';
+  // panel de lectura
+  h += '<div class="tarj"><b>Lectura de láminas</b>' +
+    '<div class="fuente">Leídas: ' + ok + ' · Sin información de losas (omitidas): ' + om + ' · Con error: ' + er + ' · Pendientes: ' + pend + '</div>' +
+    (p.archivos || []).map(function (a) {
+      var c = ''; for (var n = 1; n <= a.paginas; n++) { var x = _pl.paginas[a.id + '|' + n]; c += '<span id="pl-c-' + a.id + '-' + n + '" class="pl-cuad pl-' + (x ? x.estado : 'pend') + '" title="' + _plEsc(a.nombre) + ' · lámina ' + n + '"></span>'; }
+      return '<div style="margin-top:6px"><span class="fuente"><b>' + _plEsc(a.nombre) + '</b> · ' + a.paginas + ' láminas</span><div class="cuads">' + c + '</div></div>';
+    }).join('') +
+    '<div style="margin:8px 0" class="barra"><div id="pl-bar" style="width:' + (total ? Math.round((ok + om) / total * 100) : 0) + '%"></div></div><div id="pl-txt" class="fuente">' + (_pl.leyendo ? 'Leyendo…' : '') + '</div>' +
+    '<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">' +
+    (_pl.leyendo ? '<button class="btn2" onclick="plDetener()">⏸ Detener</button>' : ((pend || er) ? '<button class="btn" onclick="plLeer()">' + (ok || om ? '▶ Reanudar lectura' + (er ? ' (incluye las ' + er + ' con error)' : '') : '▶ Leer planos') + '</button>' : '')) +
+    '</div><div class="fuente" style="margin-top:6px">Cada lámina queda guardada al terminar de leerse; si se corta la conexión, se reanuda donde quedó. Verde = leída · amarillo = sin información de losas · rojo = error.</div></div>';
+  if (hayLectura) h += _plInforme(p, pags, false);
+  root.innerHTML = h + '</div>';
+}
+
+// ─────────────────────────────────────────── informe ──────────────────────
+function _plChip(c) {
+  return c === 'verde' ? '<span class="chip verde">✔ coinciden</span>' : c === 'rojo' ? '<span class="chip rojo">✖ no coinciden</span>' : c === 'gris' ? '<span class="chip gris">una sola fuente</span>' : '';
+}
+function _plFuentes(items) {
+  return (items || []).slice(0, 4).map(function (o) { return '<div class="fuente">📄 ' + _plEsc(o.lamina || '') + (o.cita ? ' — «' + _plEsc(o.cita) + '»' : '') + (o.op ? ' — ' + _plEsc(o.op) : '') + '</div>'; }).join('') +
+    ((items || []).length > 4 ? '<div class="fuente">… y ' + (items.length - 4) + ' fuente(s) más</div>' : '');
+}
+function _plCampo(titulo, r, texto) {
+  var cont;
+  if (r.estado === 'falta') cont = '<span style="color:#555">No indicado en planos</span>';
+  else if (r.estado === 'pendiente') cont = '<span class="chip rojo" style="margin:0">Falta elegir (ver «Diferencias a elegir»)</span>';
+  else cont = '<b style="display:inline;font-size:calc(14px*var(--fs,1));color:#111;text-transform:none">' + _plEsc(texto) + '</b>' + (r.estado === 'elegido' ? '<span class="chip amar">elegido por usted</span>' : _plChip(r.conf === 'gris' ? '' : r.conf)) + (r.estado !== 'falta' ? _plFuentes(r.fuentes) : '');
+  return '<div class="campo"><b>' + titulo + '</b>' + cont + '</div>';
+}
+function _plInforme(p, pags, imprimir) {
+  var R = PLM.consolidar(pags, p.decisiones || {}), fx = PLM.fx, h = '', RES = R.resumen;
+  // 1 · resumen
+  h += '<h3>1 · Resumen del proyecto</h3>';
+  if (RES.pendientes) h += '<div class="aviso">Hay ' + RES.pendientes + ' diferencia(s) entre láminas o fuentes. Mientras no elija, ese dato NO entra en las cantidades. Vaya a «3 · Diferencias a elegir».</div>';
+  h += '<div class="tarj"><div class="rej"><div class="campo"><b>Área total leída</b><span style="font-size:calc(18px*var(--fs,1));font-weight:900">' + fx(RES.m2Total, 2) + ' m²</span></div>' +
+    '<div class="campo"><b>Losas identificadas</b><span style="font-size:calc(18px*var(--fs,1));font-weight:900">' + R.losas.length + '</span></div>' +
+    '<div class="campo"><b>Láminas leídas</b><span style="font-size:calc(18px*var(--fs,1));font-weight:900">' + RES.leidas + '</span><div class="fuente">' + RES.omitidas.length + ' sin información de losas · ' + RES.errores.length + ' con error</div></div></div>' +
+    (RES.pisos.length ? '<table style="margin-top:10px"><thead><tr><th>Piso / nivel</th><th>Losas</th><th class="num">m²</th></tr></thead><tbody>' + RES.pisos.map(function (x) { return '<tr><td>' + _plEsc(x.nivel) + '</td><td>' + x.n + (x.pendientes ? ' <span class="fuente">(' + x.pendientes + ' sin área)</span>' : '') + '</td><td class="num">' + fx(x.m2, 2) + '</td></tr>'; }).join('') + '</tbody></table>' : '') +
+    (RES.parqueos.length ? '<div style="margin-top:10px"><b>Parqueos</b><table><thead><tr><th>Zona</th><th>Tipo</th><th class="num">m²</th></tr></thead><tbody>' + RES.parqueos.map(function (x) { return '<tr><td>' + _plEsc(x.losa) + '</td><td>' + _plEsc(x.tipo) + '</td><td class="num">' + fx(x.m2, 2) + '</td></tr>'; }).join('') + '</tbody></table></div>' : '') + '</div>';
+  // 2 · ficha por losa
+  h += '<h3>2 · Ficha por losa</h3>';
+  if (!R.losas.length) h += '<div class="tarj">Las láminas leídas no traen losas identificables.</div>';
+  R.losas.forEach(function (L) {
+    var js = R.juntas.filter(function (J) { return J.losaId === L.id; });
+    h += '<div class="tarj"><div style="font-weight:900;font-size:calc(15px*var(--fs,1))">' + _plEsc(L.nombre) + '</div><div class="fuente">' + _plEsc([L.nivel, L.ejes ? 'ejes ' + L.ejes : '', L.ubicacion].filter(Boolean).join(' · ')) + '</div><div class="rej" style="margin-top:8px">' +
+      _plCampo('Espesor', L.esp, fx(L.esp.valor, 1) + ' cm') +
+      _plCampo('Área', L.area, fx(L.area.valor, 2) + ' m²') +
+      '<div class="campo"><b>Concreto</b>' + (L.vol ? '<b style="display:inline;font-size:calc(14px*var(--fs,1));color:#111;text-transform:none">' + fx(L.vol.valor, 2) + ' m³</b><div class="fuente">' + _plEsc(L.vol.op) + '</div>' : '<span style="color:#555">No se calcula (falta espesor o área)</span>') + '</div>' +
+      _plCampo('Refuerzo', L.refTipo, String(L.refTipo.valor || '') + (L.refDosis.valor != null ? ' · ' + fx(L.refDosis.valor, 1) + ' kg/m³' : '')) +
+      (L.fibra ? '<div class="campo"><b>Fibra</b><b style="display:inline;font-size:calc(14px*var(--fs,1));color:#111;text-transform:none">' + fx(L.fibra.valor, 1) + ' kg</b><div class="fuente">' + _plEsc(L.fibra.op) + '</div></div>' : '') +
+      '<div class="campo"><b>Acabados</b>' + (L.acabados.length ? L.acabados.map(function (a) { return '<div>' + _plEsc(a.tipo) + (a.descripcion ? ': ' + _plEsc(a.descripcion) : '') + (a.area != null ? ' · ' + fx(a.area, 2) + ' m²' : '') + '</div><div class="fuente">📄 ' + _plEsc(a.laminas[0]) + (a.cita ? ' — «' + _plEsc(a.cita) + '»' : '') + '</div>'; }).join('') : '<span style="color:#555">No indicado en planos</span>') + '</div>' +
+      _plCampo('Planicidad', L.ff.estado !== 'falta' ? L.ff : L.fl, (L.ff.valor != null ? 'FF ' + fx(L.ff.valor, 0) : '') + (L.fl.valor != null ? '  FL ' + fx(L.fl.valor, 0) : '')) +
+      _plCampo('Curador', L.curador, String(L.curador.valor || '')) +
+      _plCampo('Sello', L.sello, String(L.sello.valor || '')) +
+      '<div class="campo" style="grid-column:1/-1"><b>Juntas</b>' + (js.length ? '<table><thead><tr><th>Tipo</th><th class="num">Longitud</th><th class="num">Prof. de corte</th><th class="num">Ancho</th></tr></thead><tbody>' + js.map(function (J) {
+        return '<tr><td>' + { contraccion: 'Contracción (aserrada)', construccion: 'Construcción', aislamiento: 'Aislamiento', otra: 'Otra' }[J.tipo] + '</td><td class="num">' + (J.ml.estado === 'pendiente' ? 'por elegir' : J.ml.valor != null ? fx(J.ml.valor, 2) + ' ml' : '—') + _plChip(J.ml.estado === 'ok' ? (J.ml.conf === 'gris' ? '' : J.ml.conf) : '') + (J.ml.op ? '<div class="fuente">' + _plEsc(J.ml.op) + '</div>' : '') + '</td><td class="num">' + (J.prof.estado === 'pendiente' ? 'por elegir' : J.prof.valor != null ? fx(J.prof.valor, 1) + ' cm' : '—') + '</td><td class="num">' + (J.ancho.estado === 'pendiente' ? 'por elegir' : J.ancho.valor != null ? fx(J.ancho.valor, 1) + ' mm' : '—') + '</td></tr>';
+      }).join('') + '</tbody></table>' : '<span style="color:#555">No indicado en planos</span>') + '</div>' +
+      '</div><div class="fuente" style="margin-top:6px">Láminas: ' + _plEsc(L.laminas.filter(function (x, i, a) { return a.indexOf(x) === i; }).join(' · ')) + '</div></div>';
+  });
+  if (R.dovelas.length) h += '<div class="tarj"><b>Dovelas indicadas en los planos</b><table><thead><tr><th>Tipo</th><th>Diámetro</th><th>Separación</th><th>Dónde aplican</th><th>Fuente</th></tr></thead><tbody>' + R.dovelas.map(function (D) { return '<tr><td>' + _plEsc(D.tipo) + '</td><td>' + (D.diametro ? fx(D.diametro, 0) + ' mm' : '—') + '</td><td>' + (D.sep ? fx(D.sep, 0) + ' cm' : '—') + '</td><td>' + _plEsc(D.juntas || D.aplica) + '</td><td class="fuente">' + _plEsc(D.laminas[0]) + (D.cita ? ' — «' + _plEsc(D.cita) + '»' : '') + '</td></tr>'; }).join('') + '</tbody></table></div>';
+  if (R.notas.length) h += '<div class="tarj"><details><summary>Notas de los planos que pueden aplicar a varias losas (' + R.notas.length + ')</summary>' + R.notas.map(function (n) { return '<div style="margin:6px 0"><b>' + _plEsc(n.tema) + '</b>: ' + _plEsc(n.texto) + '<div class="fuente">📄 ' + _plEsc(n.lamina) + (n.cita ? ' — «' + _plEsc(n.cita) + '»' : '') + '</div></div>'; }).join('') + '</details><div class="fuente">Estas notas no se aplican solas a ninguna losa: se muestran para que las revise.</div></div>';
+  // 3 · diferencias
+  h += '<h3 id="pl-sec3">3 · Diferencias a elegir</h3>';
+  if (!R.discrepancias.length) h += '<div class="tarj">No hay diferencias entre láminas ni entre cotas, rótulos y geometría. ✔</div>';
+  R.discrepancias.forEach(function (d) {
+    h += '<div class="tarj"><b>' + _plEsc(d.etiqueta) + '</b>' + (d.elegida == null ? '<span class="chip rojo">sin elegir</span>' : '<span class="chip verde">elegido</span>');
+    d.opciones.forEach(function (o, i) {
+      var mt = o.metodos && o.metodos.length ? ' <span class="fuente">(' + o.metodos.map(function (m) { return { cotas: 'suma de cotas', rotulo: 'rótulo del plano', geometria: 'medida en el dibujo' }[m] || m; }).join(' + ') + ')</span>' : '';
+      h += '<div class="opc' + (d.elegida === i ? ' sel' : '') + '"><div style="font-weight:900;font-size:calc(14px*var(--fs,1))">' + _plEsc(o.txt) + mt + '</div>' + _plFuentes(o.fuentes) +
+        (imprimir ? (d.elegida === i ? '<div class="fuente"><b>✔ Valor elegido</b></div>' : '') : '<div style="margin-top:6px"><button class="' + (d.elegida === i ? 'btn' : 'btn2') + '" data-d="' + _plEsc(d.id) + '" data-i="' + i + '" onclick="plElegir(this.dataset.d,+this.dataset.i)">' + (d.elegida === i ? '✔ Elegido' : 'Usar este valor') + '</button></div>') + '</div>';
+    });
+    if (!imprimir && d.elegida != null) h += '<button class="btn2" data-d="' + _plEsc(d.id) + '" onclick="plElegir(this.dataset.d,null)">Quitar elección</button>';
+    h += '</div>';
+  });
+  // 4 · lista para cotizar
+  h += '<h3>4 · Lista para cotizar</h3>';
+  if (!R.lista.length) h += '<div class="tarj">Todavía no hay cantidades: faltan espesores, áreas o juntas en los planos, o hay diferencias por elegir.</div>';
+  else h += '<div class="tarj"><table><thead><tr><th>Concepto</th><th class="num">Cantidad</th><th>Unidad</th></tr></thead><tbody>' + R.lista.map(function (x, i) {
+    return '<tr><td><b>' + _plEsc(x.concepto) + '</b>' + (x.pendiente ? '<span class="chip rojo">incompleto: hay datos por elegir</span>' : '') +
+      '<details' + (imprimir ? ' open' : '') + '><summary class="fuente">Ver cálculo y fuente</summary>' + x.filas.map(function (f) { return '<div class="fuente" style="margin:3px 0"><b>' + _plEsc(f.losa) + '</b>: ' + (f.valor != null ? fx(f.valor, 2) + ' ' + x.unidad + ' — ' : '') + _plEsc(f.op) + (f.fuente ? ' · 📄 ' + _plEsc(f.fuente) : '') + '</div>'; }).join('') + '</details></td><td class="num">' + fx(x.total, x.unidad === 'und' ? 0 : 2) + '</td><td>' + _plEsc(x.unidad) + '</td></tr>';
+  }).join('') + '</tbody></table><div class="fuente">Cantidades netas tomadas de los planos, sin desperdicios ni traslapes. Solo entra lo que los planos indican.</div></div>';
+  // 5 · no indicado
+  h += '<h3>5 · No indicado en planos</h3>';
+  if (!R.noIndicado.length) h += '<div class="tarj">Todos los datos buscados aparecen en los planos. ✔</div>';
+  else h += '<div class="tarj"><div class="fuente" style="margin-bottom:6px">Para preguntar al cliente. Estos datos no se asumieron ni entraron en las cantidades.</div><table><thead><tr><th>Losa / zona</th><th>Dato que no aparece</th></tr></thead><tbody>' + R.noIndicado.map(function (x) { return '<tr><td><b>' + _plEsc(x.losa) + '</b>' + (x.nivel ? '<div class="fuente">' + _plEsc(x.nivel) + '</div>' : '') + '</td><td>' + x.datos.map(_plEsc).join('<br>') + '</td></tr>'; }).join('') + '</tbody></table></div>';
+  // láminas
+  var om = pags.filter(function (x) { return x.estado === 'omitida'; }), er = pags.filter(function (x) { return x.estado === 'error'; });
+  if (om.length || er.length) {
+    h += '<h3>Láminas que requieren su atención</h3><div class="tarj">';
+    if (om.length) h += '<div class="fuente"><b>Sin información de losas (no se leyeron con IA):</b></div>' + om.map(function (x) { return '<div class="fuente">' + _plEsc(x.archivoNombre) + ' · lám. ' + x.pagina + (imprimir ? '' : ' <button class="btn2" data-a="' + x.archivo + '" data-n="' + x.pagina + '" onclick="plLeer({archivo:this.dataset.a,pagina:+this.dataset.n})">Leer de todos modos</button>') + '</div>'; }).join('');
+    if (er.length) h += '<div class="fuente" style="margin-top:6px"><b>Con error:</b></div>' + er.map(function (x) { return '<div class="fuente">' + _plEsc(x.archivoNombre) + ' · lám. ' + x.pagina + ' — ' + _plEsc(x.error || '') + '</div>'; }).join('') + (imprimir ? '' : '<div style="margin-top:6px"><button class="btn" onclick="plLeer()">Reintentar las láminas con error</button></div>');
+    h += '</div>';
+  }
+  return h;
+}
+function plImprimir() {
+  var p = _pl.proy; if (!p) return;
+  var cuerpo = _plInforme(p, _plListaPaginas(), true);
+  var w = window.open('', '_blank'); if (!w) { toast('El navegador bloqueó la ventana: permita ventanas emergentes.'); return; }
+  w.document.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Informe de lectura de planos — ' + _plEsc(p.nombre) + '</title><style>' + PL_CSS +
+    'body{font-family:Arial,sans-serif;margin:0;color:#111}.pl{max-width:none;padding:18px}.pl .btn,.pl .btn2{display:none}.pl details>summary{list-style:none}@media print{.pl h3{page-break-after:avoid}.pl .tarj{page-break-inside:avoid}}' +
+    '</style></head><body><div class="pl"><div style="border-bottom:3px solid #E31837;padding-bottom:8px;margin-bottom:10px"><div style="font-size:calc(24px*var(--fs,1));font-weight:900;letter-spacing:1px">CON<span style="color:#E31837">C</span>RE</div><div style="font-size:calc(13px*var(--fs,1));font-weight:700">Informe de lectura de planos — ' + _plEsc(p.nombre) + (p.cliente ? ' · ' + _plEsc(p.cliente) : '') + '</div><div class="fuente">Generado: ' + new Date().toLocaleDateString('es-CR') + ' · Elaborado por CONCRE</div></div>' + cuerpo +
+    '<div class="fuente" style="margin-top:16px;border-top:1px solid #ccc;padding-top:8px">Cantidades tomadas de los planos suministrados, sin desperdicios. Los datos que no aparecen en los planos no se asumieron. Este informe no sustituye la revisión de un profesional responsable.</div></div></body></html>');
+  w.document.close(); setTimeout(function () { try { w.focus(); w.print(); } catch (e) { /* el usuario puede imprimir a mano */ } }, 400);
+}
+window.initPlanos = initPlanos;
+/* PLANOS:UI:FIN */
+
 
 // ── NOTIFICATION BELL ──
 function injectNotifBell(){
@@ -20872,6 +21906,7 @@ var USER_TAB_DEFS = [
   {id:'cxc',         label:'Cuentas por cobrar (solo lectura)'},
   {id:'facturacion', label:'Facturación'},
   {id:'losas',       label:'Diseño de losas'},   // opt-in: el superadmin lo activa usuario por usuario
+  {id:'planos',      label:'Lectura de planos'},  // opt-in (piloto)
 ];
 // Los menús internos de Facturación. El superadmin decide, usuario por usuario,
 // cuáles ve cada quien. Se guardan en tabPerms.fact_subs = {proformas:true,…}.
@@ -20915,6 +21950,7 @@ var ADMIN_TAB_DEFS = [
   {id:'cxc',            label:'Cuentas por cobrar (solo lectura)'},
   {id:'facturacion',    label:'Facturación'},
   {id:'losas',          label:'Diseño de losas'},
+  {id:'planos',         label:'Lectura de planos'},
 ];
 
 function getUserTabPerms(uid){
@@ -20983,7 +22019,7 @@ function renderUserTabPermsRow(userId){
       // 'radar' para usuarios normales (no admin) es opt-in: requiere true explícito, oculta por defecto
       // 'cxc' es opt-in para todos los roles; 'radar' solo para usuarios normales
       // 'facturacion' también es opt-in: el superadmin la autoriza uno por uno
-      var esRadarOptIn=(t.id==='radar'&&!targetIsAdmin)||t.id==='cxc'||t.id==='facturacion'||t.id==='losas';
+      var esRadarOptIn=(t.id==='radar'&&!targetIsAdmin)||t.id==='cxc'||t.id==='facturacion'||t.id==='losas'||t.id==='planos';
       var allowed=esRadarOptIn?(perms[t.id]===true):(perms[t.id]!==false);
       var disabled=targetIsAdmin&&!isSA; // only superadmin can restrict admins
       return '<label style="display:flex;align-items:center;gap:5px;font-size:calc(11px*var(--fs,1));cursor:'+(disabled?'not-allowed':'pointer')+';opacity:'+(disabled?'0.5':'1')+'">'
@@ -21028,7 +22064,7 @@ function onTabPermChange(chk){
   var users=getUsers();
   var targetUser=users.find(function(x){return x.id===uid;})||{};
   var targetIsAdmin=targetUser.rol==='admin'||targetUser.rol==='superadmin';
-  var esOptIn=(tab==='radar'&&!targetIsAdmin)||tab==='cxc'||tab==='facturacion'||tab==='losas'; // requieren true explícito; no basta con ausencia de 'false'
+  var esOptIn=(tab==='radar'&&!targetIsAdmin)||tab==='cxc'||tab==='facturacion'||tab==='losas'||tab==='planos'; // requieren true explícito; no basta con ausencia de 'false'
   if(esOptIn){
     if(allowed){ perms[tab]=true; }
     else { delete perms[tab]; }
@@ -42761,6 +43797,9 @@ window.initLosas = initLosas;
 
       <!-- DISEÑO DE LOSAS — módulo aislado; solo superadmin (opt-in para otros roles). -->
       <div id="sec-losas" class="admin-section"><div id="losas-root-admin"></div></div>
+
+      <!-- LECTURA DE PLANOS (piloto) — solo superadmin hasta que la comparta. -->
+      <div id="sec-planos" class="admin-section"><div id="planos-root-admin"></div></div>
 
       </div><!-- /admin-main -->
     </div><!-- /admin-layout -->
