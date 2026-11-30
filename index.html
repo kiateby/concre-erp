@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261130190000';
+var APP_BUILD='20261130213000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -4038,6 +4038,7 @@ function buildAdminTabs(){
     {id:'facturacion',   label:'🧾 Facturación',     extra:'try{initFacturacion();}catch(e){console.error(e);}', optIn:true},
     {id:'losas',         label:'📐 Diseño de losas', extra:'try{initLosas("losas-root-admin");}catch(e){console.error(e);}', optIn:true},
     {id:'planos',        label:'📑 Lectura de planos', extra:'try{initPlanos("planos-root-admin");}catch(e){console.error(e);}', optIn:true},
+    {id:'fprov',         label:'🧾 Facturas de Proveedores', extra:'try{initFprov("fprov-root-admin");}catch(e){console.error(e);}', optIn:true},
   ];
   // Filter tabs based on admin permissions (superadmin sees all)
   var allowedBtns=btns.filter(function(b){
@@ -4082,6 +4083,7 @@ function buildUserTabs(){
     {id:'facturacion',label:'🧾 Facturación', optIn:true}, // oculta por defecto — el superadmin la habilita y elige qué menús ve
     {id:'losas',     label:'📐 Diseño de losas', optIn:true}, // oculta por defecto — el superadmin la habilita (cada usuario ve solo sus proyectos)
     {id:'planos',    label:'📑 Lectura de planos', optIn:true}, // oculta por defecto — el superadmin la habilita (cada usuario ve solo sus análisis)
+    {id:'fprov',     label:'🧾 Facturas de Proveedores', optIn:true}, // oculta por defecto — el superadmin la habilita (cada usuario ve solo lo que subió)
   ];
   var visible=allTabs.filter(function(t){
     if(t.optIn) return perms[t.id]===true; // oculta por defecto — solo visible si superadmin la activó explícitamente
@@ -4123,6 +4125,8 @@ function switchUserTab(tab, btn){
     if(lsu) lsu.style.display='none';
     var plu=document.getElementById('planosUserModule');
     if(plu) plu.style.display='none';
+    var fpu=document.getElementById('fprovUserModule');
+    if(fpu) fpu.style.display='none';
     if(um) um.style.display='none';
     if(vm) vm.style.display='none';
     if(fm) fm.style.display='none';
@@ -4205,6 +4209,19 @@ function switchUserTab(tab, btn){
         if(prt && prt.parentNode!==plu2) plu2.appendChild(prt);
       }
       try{ initPlanos('planos-root-admin'); }catch(e2){ console.error('initPlanos error:',e2); }
+    } else if(tab==='fprov'){
+      var fpu2=document.getElementById('fprovUserModule');
+      if(!fpu2 && cxm && cxm.parentNode){
+        fpu2=document.createElement('div');
+        fpu2.id='fprovUserModule';
+        cxm.parentNode.insertBefore(fpu2, cxm.nextSibling);
+      }
+      if(fpu2){
+        fpu2.style.cssText='display:block;flex:1;min-height:calc(100vh - 60px);width:100%';
+        var frt=document.getElementById('fprov-root-admin');
+        if(frt && frt.parentNode!==fpu2) fpu2.appendChild(frt);
+      }
+      try{ initFprov('fprov-root-admin'); }catch(e2){ console.error('initFprov error:',e2); }
     }
   }catch(e){ console.error('switchUserTab error:',e); toast('Error al cambiar pestaña: '+e.message); }
 }
@@ -5829,6 +5846,325 @@ function plImprimir() {
 }
 window.initPlanos = initPlanos;
 /* PLANOS:UI:FIN */
+
+
+/* FPROV:UI */
+// ══════════════════════════════════════════════════════════════════════════════
+// FACTURAS DE PROVEEDORES — Etapa A (base)
+//
+//  · Pestaña opt-in con dos subpestañas: «Régimen simplificado» y «Electrónicas recibidas»
+//  · Selector de empresa (las que aún no están activas en GTI quedan deshabilitadas)
+//  · Configuración por empresa (solo superadmin): Drive, impresora y categorías con CABYS
+//  · Quién ve qué: el superadmin todo; cada usuario solo lo que él subió (lo hace la base)
+//
+// El escáner, la emisión de la FEC y el correo automático llegan en las Etapas B–E.
+// ══════════════════════════════════════════════════════════════════════════════
+
+// Subpestañas. El superadmin decide, usuario por usuario, cuáles ve cada quien
+// (se guardan en tabPerms.fprov_subs). «porDefecto» = quedan marcadas al habilitar la pestaña.
+var FPROV_SUB_DEFS = [
+  { id: 'simplificado', label: 'Régimen simplificado',   porDefecto: true  },
+  { id: 'recibidas',    label: 'Electrónicas recibidas', porDefecto: false },
+];
+function fprovSubPermitida(sesion, sub) {
+  if (!sesion) return false;
+  if (sesion.rol === 'superadmin') return true;
+  var fs = (sesion.tabPerms || {}).fprov_subs;
+  if (!fs) return sub === 'simplificado';
+  return fs[sub] === true;
+}
+
+var _fpv = { root: null, empresas: [], empId: null, sub: null, config: {}, edit: {}, filas: [], cargando: false, error: '', prueba: null, ocupado: '' };
+var FPV_ESTADOS = {
+  'Por validar': 'amar', 'Pendiente': 'amar', 'Enviada': 'azul', 'Aceptada': 'verde',
+  'Rechazada': 'rojo', 'Error': 'rojo', 'En espera: empresa no activa': 'gris',
+};
+
+function _fpvSes() { return (typeof SESSION !== 'undefined' && SESSION) ? SESSION : {}; }
+function _fpvEsc(t) { return escHtml(t == null ? '' : t); }
+function _fpvEsSA() { return _fpvSes().rol === 'superadmin'; }
+function _fpvFalta(e) {
+  var m = (e && (e.message || e.msg)) || String(e || '');
+  if (/fprov_|schema cache|PGRST20[02]|does not exist/i.test(m) && /fprov/i.test(m))
+    return new Error('Falta correr fprov-1-tablas.sql en Supabase antes de usar esta pestaña.');
+  return e instanceof Error ? e : new Error(m);
+}
+function _fpvSubsVisibles() {
+  return FPROV_SUB_DEFS.filter(function (s) { return fprovSubPermitida(_fpvSes(), s.id); })
+    .map(function (s) { return s.id; }).concat(_fpvEsSA() ? ['config'] : []);
+}
+function _fpvEmpresa() { return _fpv.empresas.find(function (e) { return e.id === _fpv.empId; }) || null; }
+function _fpvCedulaOk(e) { return !!(e && String(e.identificacion || '').replace(/\D/g, '').length >= 9); }
+
+async function _fpvApi(cuerpo) {
+  var cab = { 'Content-Type': 'application/json' };
+  if (window.__ERP_TOKEN) cab['Authorization'] = 'Bearer ' + window.__ERP_TOKEN;
+  var r = await fetch('/api/fprov-drive', { method: 'POST', headers: cab, body: JSON.stringify(cuerpo), cache: 'no-store' });
+  var j = {};
+  try { j = await r.json(); } catch (e) { }
+  if (r.status === 404) return { ok: false, error: 'Falta subir la carpeta api (fprov-drive.js) a Vercel.' };
+  if (r.status === 401) return { ok: false, error: 'La sesión venció. Salga y vuelva a entrar.' };
+  return j && typeof j === 'object' ? j : { ok: false, error: 'Respuesta inesperada (' + r.status + ').' };
+}
+
+// ── Carga ───────────────────────────────────────────────────────────────────
+async function _fpvCargarBase() {
+  _fpv.error = '';
+  var re = await DB.from('fact_empresas').select('id,nombre_comercial,identificacion,activa,gti_ambiente,orden').order('orden');
+  if (re.error) throw re.error;
+  _fpv.empresas = re.data || [];
+  var rc = await DB.from('fprov_config').select('*');
+  if (rc.error) throw _fpvFalta(rc.error);
+  _fpv.config = {};
+  (rc.data || []).forEach(function (c) { _fpv.config[c.empresa_id] = c; });
+  _fpv.edit = {};
+  if (!_fpv.empId || !_fpv.empresas.some(function (e) { return e.id === _fpv.empId && e.activa; })) {
+    var primera = _fpv.empresas.find(function (e) { return e.activa; });
+    _fpv.empId = primera ? primera.id : null;
+  }
+}
+async function _fpvCargarFilas() {
+  _fpv.filas = []; _fpv.error = '';
+  if (!_fpv.empId || (_fpv.sub !== 'simplificado' && _fpv.sub !== 'recibidas')) return;
+  var tabla = _fpv.sub === 'simplificado' ? 'fprov_simplificado' : 'fprov_recibidas';
+  var q = DB.from(tabla).select('*').eq('empresa_id', _fpv.empId).order('creado', { ascending: false }).limit(200);
+  var r = await q;
+  if (r.error) throw _fpvFalta(r.error);
+  _fpv.filas = r.data || [];
+}
+
+function initFprov(rootId) {
+  var root = document.getElementById(rootId);
+  if (!root) { console.error('initFprov: no existe #' + rootId); return; }
+  if (!document.getElementById('fpv-css')) { var s = document.createElement('style'); s.id = 'fpv-css'; s.textContent = FPV_CSS; document.head.appendChild(s); }
+  _fpv.root = root;
+  var vis = _fpvSubsVisibles();
+  if (!_fpv.sub || vis.indexOf(_fpv.sub) < 0) _fpv.sub = vis[0] || null;
+  _fpv.cargando = true; fpvRender();
+  _fpvCargarBase().then(function () { return _fpvCargarFilas(); })
+    .catch(function (e) { _fpv.error = (_fpvFalta(e).message || String(e)); })
+    .then(function () { _fpv.cargando = false; fpvRender(); });
+}
+
+async function fpvEmpresa(id) {
+  var e = _fpv.empresas.find(function (x) { return x.id === id; });
+  if (!e || !e.activa) return;
+  _fpv.empId = id; _fpv.cargando = true; fpvRender();
+  try { await _fpvCargarFilas(); } catch (er) { _fpv.error = _fpvFalta(er).message; }
+  _fpv.cargando = false; fpvRender();
+}
+async function fpvSub(s) {
+  if (_fpvSubsVisibles().indexOf(s) < 0) return;
+  _fpv.sub = s; _fpv.cargando = true; fpvRender();
+  try { await _fpvCargarFilas(); } catch (er) { _fpv.error = _fpvFalta(er).message; }
+  _fpv.cargando = false; fpvRender();
+}
+
+// ── Pantalla ────────────────────────────────────────────────────────────────
+function _fpvChip(est) { return '<span class="chip ' + (FPV_ESTADOS[est] || 'gris') + '">' + _fpvEsc(est) + '</span>'; }
+function _fpvFecha(t) { return _fpvEsc(String(t || '').slice(0, 10)); }
+function _fpvMonto(f) {
+  var n = Number(f.monto_total != null ? f.monto_total : f.total);
+  if (!isFinite(n)) return '';
+  return _fpvEsc((f.moneda === 'USD' ? '$' : '₡') + n.toLocaleString('es-CR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+}
+
+function fpvRender() {
+  var root = _fpv.root; if (!root) return;
+  var vis = _fpvSubsVisibles(), sa = _fpvEsSA();
+  var h = '<div class="fpv"><h2>🧾 Facturas de Proveedores <span class="chip amar">Etapa A</span></h2>' +
+    '<div class="sub">Registro de las facturas que reciben nuestras empresas: las electrónicas que llegan por correo y las de régimen simplificado escaneadas con el teléfono.</div>';
+  if (!vis.length) {
+    root.innerHTML = h + '<div class="aviso">Esta pestaña no tiene ninguna subpestaña habilitada para su usuario. Pídale al superadmin que se la active.</div></div>'; return;
+  }
+  // Empresa: botones (nunca una lista desplegable que corte el texto)
+  h += '<div class="fila"><b>Empresa:</b>' + _fpv.empresas.map(function (e) {
+    var sel = e.id === _fpv.empId, off = !e.activa;
+    return '<button class="emp' + (sel ? ' sel' : '') + '" ' + (off ? 'disabled title="Empresa aún no activa en GTI"' : 'onclick="fpvEmpresa(\'' + e.id + '\')"') + '>' +
+      _fpvEsc(e.nombre_comercial) + (off ? '<small>Empresa aún no activa en GTI</small>' : '') + '</button>';
+  }).join('') + '</div>';
+  // Subpestañas
+  var NOM = { simplificado: 'Régimen simplificado', recibidas: 'Electrónicas recibidas', config: '⚙ Configuración' };
+  h += '<div class="fila subs">' + vis.map(function (s) {
+    return '<button class="sub-b' + (s === _fpv.sub ? ' sel' : '') + '" onclick="fpvSub(\'' + s + '\')">' + NOM[s] + '</button>';
+  }).join('') + '</div>';
+  if (_fpv.error) h += '<div class="aviso">⚠ ' + _fpvEsc(_fpv.error) + '</div>';
+  if (_fpv.cargando) { root.innerHTML = h + '<div class="tarj">Cargando…</div></div>'; return; }
+  if (_fpv.sub === 'config') h += _fpvConfigHtml();
+  else if (_fpv.sub === 'simplificado' || _fpv.sub === 'recibidas') h += _fpvListaHtml(sa);
+  root.innerHTML = h + '</div>';
+}
+
+function _fpvListaHtml(sa) {
+  var e = _fpvEmpresa();
+  if (!e) return '<div class="aviso">Ninguna empresa está activa todavía en GTI.</div>';
+  var simp = _fpv.sub === 'simplificado', h = '';
+  if (!_fpvCedulaOk(e))
+    h += '<div class="aviso">⚠ A «' + _fpvEsc(e.nombre_comercial) + '» le falta la cédula jurídica. Se llena en Facturación → Datos de la empresa; sin ella no se puede reconocer cuáles facturas son nuestras.</div>';
+  var cfg = _fpv.config[e.id] || {};
+  if (!cfg.drive_carpeta_id && sa)
+    h += '<div class="aviso">ℹ La carpeta de Drive de esta empresa todavía no se ha creado. Se hace en ⚙ Configuración.</div>';
+  if (!simp && !sa)
+    return h + '<div class="tarj">Las facturas electrónicas llegan solas por correo y las ve el superadmin.</div>';
+  if (!_fpv.filas.length) {
+    return h + '<div class="tarj"><b>Todavía no hay facturas ' + (simp ? 'de régimen simplificado' : 'electrónicas recibidas') + ' de ' + _fpvEsc(e.nombre_comercial) + '.</b><div class="sub" style="margin:6px 0 0">' +
+      (simp ? 'El escáner con la cámara llega en la Etapa B.' : 'La lectura automática del correo llega en la Etapa D.') + '</div></div>';
+  }
+  h += '<div class="tarj"><table><thead><tr><th>Fecha</th><th>Proveedor</th><th>Consecutivo</th><th class="num">Monto</th>' + (simp ? '<th>Categoría</th>' : '') +
+    '<th>Estado</th>' + (sa && simp ? '<th>Subida por</th>' : '') + '</tr></thead><tbody>' +
+    _fpv.filas.map(function (f) {
+      return '<tr><td>' + _fpvFecha(simp ? (f.fecha_factura || f.creado) : (f.fecha_emision || f.creado)) + '</td><td>' + _fpvEsc(simp ? f.proveedor_nombre : f.emisor_nombre) + '</td>' +
+        '<td>' + _fpvEsc(f.consecutivo) + '</td><td class="num">' + _fpvMonto(f) + '</td>' + (simp ? '<td>' + _fpvEsc(f.categoria) + '</td>' : '') +
+        '<td>' + _fpvChip(f.estado) + '</td>' + (sa && simp ? '<td>' + _fpvEsc(f.usuario_nombre) + '</td>' : '') + '</tr>';
+    }).join('') + '</tbody></table></div>';
+  return h;
+}
+
+// ── Configuración (solo superadmin) ─────────────────────────────────────────
+function _fpvEdicion(empId) {
+  if (!_fpv.edit[empId]) {
+    var c = _fpv.config[empId] || {};
+    _fpv.edit[empId] = {
+      correo_impresora: c.correo_impresora || '', imprimir_auto: !!c.imprimir_auto,
+      categorias: JSON.parse(JSON.stringify(c.categorias || [])),
+    };
+  }
+  return _fpv.edit[empId];
+}
+function _fpvConfigHtml() {
+  if (!_fpvEsSA()) return '';
+  var h = '<div class="tarj"><b>Conexión con Google Drive</b>' +
+    '<div class="sub" style="margin:4px 0 8px">Comprueba que el robot de Google ve la unidad compartida «Facturas ERP» y puede crear carpetas.</div>' +
+    '<button class="btn2" onclick="fpvProbarDrive()"' + (_fpv.ocupado === 'probar' ? ' disabled' : '') + '>' + (_fpv.ocupado === 'probar' ? 'Probando…' : '🔌 Probar conexión') + '</button>';
+  var p = _fpv.prueba;
+  if (p) h += '<div class="' + (p.ok ? 'bien' : 'aviso') + '" style="margin-top:8px">' + (p.ok
+    ? '✅ Conectado. El robot (' + _fpvEsc(p.robot) + ') ve la unidad «' + _fpvEsc(p.raiz && p.raiz.nombre) + '» y puede crear carpetas.'
+    : '⚠ ' + _fpvEsc(p.error) + (p.robot ? ' <br>Robot: ' + _fpvEsc(p.robot) : '')) + '</div>';
+  h += '</div>';
+  h += _fpv.empresas.map(function (e) {
+    var cfg = _fpv.config[e.id] || {}, ed = _fpvEdicion(e.id), id = e.id;
+    return '<div class="tarj"><h3 style="margin-top:0">' + _fpvEsc(e.nombre_comercial) + ' ' +
+      (e.activa ? '<span class="chip verde">Activa en GTI</span>' : '<span class="chip gris">Aún no activa en GTI</span>') + '</h3>' +
+      '<div class="campos">' +
+      '<div class="campo"><b>Cédula jurídica</b>' + (_fpvCedulaOk(e) ? _fpvEsc(e.identificacion) : '<span style="color:#8a1010">Falta — se llena en Facturación → Datos de la empresa</span>') + '</div>' +
+      '<div class="campo"><b>Carpeta en Drive</b>' + (cfg.drive_carpeta_id
+        ? '✅ Creada <small style="color:#444">(' + _fpvEsc(cfg.drive_carpeta_id) + ')</small>'
+        : '<button class="btn2" onclick="fpvCrearCarpeta(\'' + id + '\')"' + (_fpv.ocupado === 'carpeta' + id ? ' disabled' : '') + '>📁 Crear carpeta de ' + _fpvEsc(e.nombre_comercial) + '</button>') + '</div>' +
+      '<div class="campo"><b>Correo de la impresora (Epson Connect)</b><input type="text" value="' + _fpvEsc(ed.correo_impresora) + '" placeholder="ejemplo@print.epsonconnect.com" oninput="fpvEd(\'' + id + '\',\'correo_impresora\',this.value)"></div>' +
+      '</div>' +
+      '<div style="margin:10px 0 4px"><b>Categorías de gasto y su CABYS</b> <span class="sub">(el CABYS es el código de 13 dígitos que Hacienda pide en la factura de compra; si no lo sabe, déjelo vacío y lo consulta con el contador)</span></div>' +
+      '<table><thead><tr><th>Categoría</th><th>CABYS (13 dígitos)</th><th></th></tr></thead><tbody>' +
+      ed.categorias.map(function (c, i) {
+        return '<tr><td><input type="text" value="' + _fpvEsc(c.nombre) + '" oninput="fpvCat(\'' + id + '\',' + i + ',\'nombre\',this.value)"></td>' +
+          '<td><input type="text" inputmode="numeric" maxlength="13" value="' + _fpvEsc(c.cabys) + '" oninput="fpvCat(\'' + id + '\',' + i + ',\'cabys\',this.value)"></td>' +
+          '<td><button class="btn2" title="Quitar de la lista" onclick="fpvCatQuitar(\'' + id + '\',' + i + ')">✖ Quitar</button></td></tr>';
+      }).join('') + '</tbody></table>' +
+      '<div style="margin-top:8px"><button class="btn2" onclick="fpvCatNueva(\'' + id + '\')">➕ Agregar categoría</button> ' +
+      '<button class="btn" onclick="fpvGuardarConfig(\'' + id + '\')"' + (_fpv.ocupado === 'guardar' + id ? ' disabled' : '') + '>💾 Guardar ' + _fpvEsc(e.nombre_comercial) + '</button></div></div>';
+  }).join('');
+  return h;
+}
+
+function fpvEd(emp, campo, v) { _fpvEdicion(emp)[campo] = v; }
+function fpvCat(emp, i, campo, v) {
+  var c = _fpvEdicion(emp).categorias[i]; if (!c) return;
+  c[campo] = campo === 'cabys' ? String(v).replace(/\D/g, '') : v;
+  if (!c.id) c.id = '';
+}
+function fpvCatNueva(emp) { _fpvEdicion(emp).categorias.push({ id: '', nombre: '', cabys: '' }); fpvRender(); }
+function fpvCatQuitar(emp, i) { _fpvEdicion(emp).categorias.splice(i, 1); fpvRender(); }
+
+function _fpvSlug(t) {
+  return String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30);
+}
+async function fpvGuardarConfig(emp) {
+  var ed = _fpvEdicion(emp), cats = [], vistos = {};
+  for (var i = 0; i < ed.categorias.length; i++) {
+    var c = ed.categorias[i], nom = String(c.nombre || '').trim();
+    if (!nom && !c.cabys) continue;
+    if (!nom) { toast('⚠ Hay una categoría sin nombre.'); return; }
+    if (c.cabys && String(c.cabys).length !== 13) { toast('⚠ El CABYS de «' + nom + '» debe tener 13 dígitos (tiene ' + String(c.cabys).length + ').'); return; }
+    var id = c.id || _fpvSlug(nom) || ('cat' + i);
+    if (vistos[id]) { toast('⚠ La categoría «' + nom + '» está repetida.'); return; }
+    vistos[id] = 1; cats.push({ id: id, nombre: nom, cabys: c.cabys || '' });
+  }
+  var correo = String(ed.correo_impresora || '').trim();
+  if (correo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) { toast('⚠ El correo de la impresora no es válido.'); return; }
+  var prev = _fpv.config[emp] || {};
+  var fila = { empresa_id: emp, drive_carpeta_id: prev.drive_carpeta_id || null, correo_impresora: correo || null, imprimir_auto: !!ed.imprimir_auto, categorias: cats, actualizado: new Date().toISOString() };
+  _fpv.ocupado = 'guardar' + emp; fpvRender();
+  var r = await DB.from('fprov_config').upsert(fila, { onConflict: 'empresa_id' });
+  _fpv.ocupado = '';
+  if (r.error) { _fpv.error = _fpvFalta(r.error).message; fpvRender(); return; }
+  _fpv.config[emp] = fila; delete _fpv.edit[emp]; _fpv.error = '';
+  fpvRender(); toast('✅ Configuración guardada');
+}
+
+async function fpvProbarDrive() {
+  _fpv.ocupado = 'probar'; _fpv.prueba = null; fpvRender();
+  try { _fpv.prueba = await _fpvApi({ accion: 'probar' }); }
+  catch (e) { _fpv.prueba = { ok: false, error: 'No se pudo hablar con el servidor: ' + (e.message || e) }; }
+  _fpv.ocupado = ''; fpvRender();
+}
+async function fpvCrearCarpeta(emp) {
+  var e = _fpv.empresas.find(function (x) { return x.id === emp; }); if (!e) return;
+  _fpv.ocupado = 'carpeta' + emp; fpvRender();
+  var out;
+  try { out = await _fpvApi({ accion: 'empresa', nombre: e.nombre_comercial }); }
+  catch (er) { out = { ok: false, error: 'No se pudo hablar con el servidor: ' + (er.message || er) }; }
+  if (!out.ok) { _fpv.ocupado = ''; _fpv.error = out.error || 'No se pudo crear la carpeta.'; fpvRender(); return; }
+  var prev = _fpv.config[emp] || { empresa_id: emp, categorias: [] };
+  var fila = { empresa_id: emp, drive_carpeta_id: out.carpetaId, correo_impresora: prev.correo_impresora || null, imprimir_auto: !!prev.imprimir_auto, categorias: prev.categorias || [], actualizado: new Date().toISOString() };
+  var r = await DB.from('fprov_config').upsert(fila, { onConflict: 'empresa_id' });
+  _fpv.ocupado = '';
+  if (r.error) { _fpv.error = _fpvFalta(r.error).message; fpvRender(); return; }
+  _fpv.config[emp] = fila; _fpv.error = ''; fpvRender();
+  toast('✅ Carpeta de ' + e.nombre_comercial + (out.nueva ? ' creada en Drive' : ' encontrada en Drive'));
+}
+
+// ── Permisos de subpestañas en la ficha del usuario (lo llama el panel de usuarios) ──
+function fprovSubsPermHtml(userId, perms) {
+  var fs = perms.fprov_subs || null;
+  return '<div style="margin-top:10px;padding-top:9px;border-top:1px dashed var(--border)">' +
+    '<div style="font-size:calc(10px*var(--fs,1));font-weight:800;color:var(--text3);text-transform:uppercase;margin-bottom:7px">🧾 Menús de Facturas de Proveedores que puede ver</div>' +
+    '<div style="display:flex;flex-wrap:wrap;gap:6px 12px">' + FPROV_SUB_DEFS.map(function (f) {
+      var on = fs ? (fs[f.id] === true) : f.porDefecto;
+      return '<label style="display:flex;align-items:center;gap:5px;font-size:calc(11px*var(--fs,1));cursor:pointer">' +
+        '<input type="checkbox" data-uid="' + userId + '" data-sub="' + f.id + '" ' + (on ? 'checked' : '') + ' onchange="onFprovSubPermChange(this)"> ' + f.label + '</label>';
+    }).join('') + '</div></div>';
+}
+function onFprovSubPermChange(chk) {
+  var uid = chk.dataset.uid, sub = chk.dataset.sub, perms = getUserTabPerms(uid), fs = perms.fprov_subs;
+  if (!fs) { fs = {}; FPROV_SUB_DEFS.forEach(function (f) { if (f.porDefecto) fs[f.id] = true; }); }
+  if (chk.checked) fs[sub] = true; else delete fs[sub];
+  perms.fprov_subs = fs; setUserTabPerms(uid, perms);
+  var def = FPROV_SUB_DEFS.find(function (f) { return f.id === sub; }) || { label: sub };
+  toast((chk.checked ? '✅' : '🚫') + ' Facturas de Proveedores · ' + def.label + ' ' + (chk.checked ? 'habilitado' : 'deshabilitado'));
+}
+
+var FPV_CSS =
+  '.fpv{font-family:var(--sans,Arial,sans-serif);color:#111;max-width:1100px;margin:0 auto;padding:16px}' +
+  '.fpv h2{font-size:calc(20px*var(--fs,1));margin:0 0 4px;color:#111}.fpv h3{font-size:calc(15px*var(--fs,1));margin:14px 0 8px;color:#111}' +
+  '.fpv .sub{font-size:calc(12px*var(--fs,1));color:#333;margin-bottom:12px;line-height:1.4}' +
+  '.fpv .fila{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px}' +
+  '.fpv .emp{border:2px solid #bbb;background:#fff;color:#111;border-radius:10px;padding:8px 16px;font-weight:800;cursor:pointer;font-size:calc(13px*var(--fs,1));text-align:left}' +
+  '.fpv .emp small{display:block;font-weight:600;font-size:calc(10.5px*var(--fs,1));color:#555;margin-top:2px}' +
+  '.fpv .emp.sel{border-color:#E31837;background:#fff0f2}.fpv .emp:disabled{opacity:.6;cursor:not-allowed;background:#f1f1f1}' +
+  '.fpv .sub-b{border:0;border-bottom:3px solid transparent;background:none;color:#222;padding:8px 14px;font-weight:800;cursor:pointer;font-size:calc(13px*var(--fs,1))}' +
+  '.fpv .sub-b.sel{border-bottom-color:#E31837;color:#E31837}.fpv .subs{border-bottom:1.5px solid #ddd;gap:2px}' +
+  '.fpv .tarj{background:var(--surface,#fff);border:1.5px solid var(--border,#ccc);border-radius:10px;padding:12px 14px;margin-bottom:10px}' +
+  '.fpv .btn{width:auto;background:#E31837;color:#fff;border:0;border-radius:8px;padding:9px 16px;font-weight:800;cursor:pointer;font-size:calc(12px*var(--fs,1))}' +
+  '.fpv .btn2{background:var(--surface2,#f3f3f3);color:#111;border:1.5px solid var(--border,#ccc);border-radius:8px;padding:8px 14px;font-weight:700;cursor:pointer;font-size:calc(12px*var(--fs,1))}' +
+  '.fpv .btn:disabled,.fpv .btn2:disabled{opacity:.5;cursor:not-allowed}' +
+  '.fpv input[type=text]{padding:8px 10px;border:1.5px solid var(--border,#ccc);border-radius:8px;font-size:calc(13px*var(--fs,1));width:100%;box-sizing:border-box;color:#111;background:#fff}' +
+  '.fpv table{width:100%;border-collapse:collapse;font-size:calc(12px*var(--fs,1))}.fpv th{background:#e8e8e8;color:#111;text-align:left;padding:6px 8px;border:1px solid #ccc}.fpv td{padding:6px 8px;border:1px solid #ccc;color:#111;vertical-align:middle}' +
+  '.fpv .num{text-align:right;white-space:nowrap;font-weight:700}' +
+  '.fpv .campos{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px}' +
+  '.fpv .campo{border:1px solid #ddd;border-radius:8px;padding:8px 10px;background:#fafafa;font-size:calc(12px*var(--fs,1))}.fpv .campo b{display:block;font-size:calc(10.5px*var(--fs,1));text-transform:uppercase;color:#444;margin-bottom:4px}' +
+  '.fpv .chip{display:inline-block;border-radius:20px;padding:2px 9px;font-size:calc(10.5px*var(--fs,1));font-weight:800;white-space:nowrap}' +
+  '.fpv .verde{background:#d9f2e1;color:#0b5a26;border:1px solid #7fc99a}.fpv .rojo{background:#fde0e0;color:#8a1010;border:1px solid #e39a9a}.fpv .gris{background:#eee;color:#333;border:1px solid #bbb}.fpv .amar{background:#fff1c9;color:#5a3d00;border:1px solid #e3c25c}.fpv .azul{background:#e1ecff;color:#0f2f6b;border:1px solid #9bb8ee}' +
+  '.fpv .aviso{background:#fff1c9;border:1.5px solid #e3c25c;color:#5a3d00;border-radius:8px;padding:9px 12px;font-size:calc(12px*var(--fs,1));margin-bottom:10px;font-weight:700}' +
+  '.fpv .bien{background:#d9f2e1;border:1.5px solid #7fc99a;color:#0b5a26;border-radius:8px;padding:9px 12px;font-size:calc(12px*var(--fs,1));font-weight:700}';
 
 
 // ── NOTIFICATION BELL ──
@@ -22512,6 +22848,7 @@ var USER_TAB_DEFS = [
   {id:'facturacion', label:'Facturación'},
   {id:'losas',       label:'Diseño de losas'},   // opt-in: el superadmin lo activa usuario por usuario
   {id:'planos',      label:'Lectura de planos'},  // opt-in (piloto)
+  {id:'fprov',       label:'Facturas de Proveedores'},  // opt-in
 ];
 // Los menús internos de Facturación. El superadmin decide, usuario por usuario,
 // cuáles ve cada quien. Se guardan en tabPerms.fact_subs = {proformas:true,…}.
@@ -22556,6 +22893,7 @@ var ADMIN_TAB_DEFS = [
   {id:'facturacion',    label:'Facturación'},
   {id:'losas',          label:'Diseño de losas'},
   {id:'planos',         label:'Lectura de planos'},
+  {id:'fprov',          label:'Facturas de Proveedores'},
 ];
 
 function getUserTabPerms(uid){
@@ -22624,7 +22962,7 @@ function renderUserTabPermsRow(userId){
       // 'radar' para usuarios normales (no admin) es opt-in: requiere true explícito, oculta por defecto
       // 'cxc' es opt-in para todos los roles; 'radar' solo para usuarios normales
       // 'facturacion' también es opt-in: el superadmin la autoriza uno por uno
-      var esRadarOptIn=(t.id==='radar'&&!targetIsAdmin)||t.id==='cxc'||t.id==='facturacion'||t.id==='losas'||t.id==='planos';
+      var esRadarOptIn=(t.id==='radar'&&!targetIsAdmin)||t.id==='cxc'||t.id==='facturacion'||t.id==='losas'||t.id==='planos'||t.id==='fprov';
       var allowed=esRadarOptIn?(perms[t.id]===true):(perms[t.id]!==false);
       var disabled=targetIsAdmin&&!isSA; // only superadmin can restrict admins
       return '<label style="display:flex;align-items:center;gap:5px;font-size:calc(11px*var(--fs,1));cursor:'+(disabled?'not-allowed':'pointer')+';opacity:'+(disabled?'0.5':'1')+'">'
@@ -22635,6 +22973,7 @@ function renderUserTabPermsRow(userId){
     }).join('')
     +'</div>'
     +subsHtml
+    +((perms.fprov===true && u.rol!=='superadmin')?fprovSubsPermHtml(userId,perms):'')
   +'</div>';
 }
 
@@ -22669,7 +23008,7 @@ function onTabPermChange(chk){
   var users=getUsers();
   var targetUser=users.find(function(x){return x.id===uid;})||{};
   var targetIsAdmin=targetUser.rol==='admin'||targetUser.rol==='superadmin';
-  var esOptIn=(tab==='radar'&&!targetIsAdmin)||tab==='cxc'||tab==='facturacion'||tab==='losas'||tab==='planos'; // requieren true explícito; no basta con ausencia de 'false'
+  var esOptIn=(tab==='radar'&&!targetIsAdmin)||tab==='cxc'||tab==='facturacion'||tab==='losas'||tab==='planos'||tab==='fprov'; // requieren true explícito; no basta con ausencia de 'false'
   if(esOptIn){
     if(allowed){ perms[tab]=true; }
     else { delete perms[tab]; }
@@ -22683,9 +23022,13 @@ function onTabPermChange(chk){
     perms.fact_subs={};
     FACT_SUB_DEFS.forEach(function(f){ if(f.porDefecto) perms.fact_subs[f.id]=true; });
   }
+  if(tab==='fprov' && allowed && !perms.fprov_subs){
+    perms.fprov_subs={};
+    FPROV_SUB_DEFS.forEach(function(f){ if(f.porDefecto) perms.fprov_subs[f.id]=true; });
+  }
   setUserTabPerms(uid, perms);
   toast((allowed?'✅':'🚫')+' Pestaña '+(allowed?'habilitada':'deshabilitada')+' para este usuario');
-  if(tab==='facturacion') _redibujaTabPerms(chk, uid);
+  if(tab==='facturacion'||tab==='fprov') _redibujaTabPerms(chk, uid);
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -44405,6 +44748,9 @@ window.initLosas = initLosas;
 
       <!-- LECTURA DE PLANOS (piloto) — solo superadmin hasta que la comparta. -->
       <div id="sec-planos" class="admin-section"><div id="planos-root-admin"></div></div>
+
+      <!-- FACTURAS DE PROVEEDORES — opt-in. -->
+      <div id="sec-fprov" class="admin-section"><div id="fprov-root-admin"></div></div>
 
       </div><!-- /admin-main -->
     </div><!-- /admin-layout -->
