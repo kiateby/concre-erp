@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261130170000';
+var APP_BUILD='20261130190000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -4398,7 +4398,7 @@ var PLM = (function () {
   function consolidar(paginas, decisiones) {
     decisiones = decisiones || {};
     var losas = [], juntasObs = [], dovelasObs = [], colObs = [], notas = [], descartadas = [], errores = [], incompletas = [], leidas = 0;
-    var concObs = [], selloObs = [], aislObs = [], refEsqObs = [], excluidas = {};
+    var concObs = [], selloObs = [], aislObs = [], refEsqObs = [], tiposJObs = [], excluidas = {};
     var discrepancias = [];
 
     function etiquetaLamina(p) {
@@ -4486,6 +4486,7 @@ var PLM = (function () {
       (d.dovelas || []).forEach(function (j) { if (j) dovelasObs.push({ j: j, lamina: lam }); });
       (d.columnas || []).forEach(function (j) { if (j) colObs.push({ j: j, lamina: lam }); });
       arr(d.concreto).forEach(function (c) { if (c) concObs.push({ c: c, lamina: lam }); });
+      arr(d.tipos_junta).forEach(function (x) { if (x) tiposJObs.push({ t: x, lamina: lam }); });
       arr(d.sellos).forEach(function (x) {
         if (!x) return; var t = [x.descripcion, x.tipo].filter(Boolean).join(' '), cl = claseSello(t); if (!cl) return;
         selloObs.push({ cat: catSello(x.aplica_a, catSello(t, 'todas')), clase: cl, texto: x.descripcion || '', lamina: lam, cita: x.cita || '' });
@@ -4550,12 +4551,39 @@ var PLM = (function () {
     // ── juntas: cada junta dibujada (con su tipo, ubicación y metros); las «especificaciones generales» no son juntas ──
     var juntas = [], nuj = 0, espec = {};
     function losaPorNombre(nombre) { if (!nombre) return null; var n = norm(nombre); return losas.filter(function (L) { return L.nombreN === n; })[0] || null; }
+    // ── leyenda de códigos de junta (JT-01, JT-02…): el DETALLE del plano define el tipo, no cómo se ve la línea ──
+    function codKey(c) { var n = norm(c).replace(/ /g, ''); var m = n.match(/^([a-z]+)0*(\d+)([a-z]*)$/); return m ? m[1] + m[2] + m[3] : n; }
+    function tipoFinal(x) {
+      var T0 = tipoJunta(x.tipo); if (T0 === 'otra' && x.descripcion) T0 = tipoJunta(x.descripcion);
+      return (T0 === 'blindada' || (T0 === 'construccion' && conPerfil(x, T0))) ? 'blindada' : T0;
+    }
+    var leyenda = {};
+    tiposJObs.forEach(function (o) {
+      var x = o.t, cod = String(x.codigo || '').trim(); if (!cod || (!x.tipo && !x.descripcion)) return;
+      var k = codKey(cod), D = leyenda[k] = leyenda[k] || { cod: cod, k: k, obs: [], desc: '', lamina: '', cita: '', e: { prof: [], profF: [], ancho: [] } };
+      D.obs.push({ valor: tipoFinal(x), lamina: o.lamina, cita: x.cita || x.descripcion || '' });
+      if (!D.desc && x.descripcion) { D.desc = x.descripcion; D.lamina = o.lamina; D.cita = x.cita || ''; }
+      if (!D.lamina) { D.lamina = o.lamina; D.cita = x.cita || ''; }
+      var pr0 = num(V(x.profundidad_cm)), prF0 = num(V(x.profundidad_espesor_fraccion)), an0 = num(V(x.ancho_mm));
+      if (pr0 != null) D.e.prof.push({ valor: pr0, lamina: o.lamina, cita: C(x.profundidad_cm) || x.cita || '' });
+      if (prF0 != null && prF0 > 0 && prF0 <= 1) D.e.profF.push({ valor: prF0, lamina: o.lamina, cita: C(x.profundidad_espesor_fraccion) || x.cita || '' });
+      if (an0 != null) D.e.ancho.push({ valor: an0, lamina: o.lamina, cita: C(x.ancho_mm) || x.cita || '' });
+      var stx = txtDe(x.sello); if (stx) { var clx = claseSello(stx); if (clx) selloObs.push({ cat: catSello([x.tipo, x.descripcion].join(' '), 'todas'), clase: clx, texto: stx, lamina: o.lamina, cita: C(x.sello) || x.cita || '' }); }
+    });
+    Object.keys(leyenda).forEach(function (k) {
+      var D = leyenda[k];
+      D.res = resolver('T:' + k, 'tipo', 'Tipo de la junta ' + D.cod + ' (según su detalle)', D.obs, 0, 'Juntas', function (v) { return TIPO_J[v] || v; });
+      D.T = D.res.valor;
+      D.espec = { prof: resolver('T:' + k, 'prof', 'Profundidad de corte de la junta ' + D.cod, D.e.prof, 0.0001, 'Juntas', function (v) { return fx(v, 1) + ' cm'; }), profF: resolver('T:' + k, 'profF', 'Profundidad de la junta ' + D.cod, D.e.profF, 0.0001, 'Juntas', function (v) { return fx(v, 2) + ' × espesor'; }), ancho: resolver('T:' + k, 'ancho', 'Ancho de la junta ' + D.cod, D.e.ancho, 0.0001, 'Juntas', function (v) { return fx(v, 1) + ' mm'; }), sep: { estado: 'falta' } };
+    });
     juntasObs.forEach(function (o) {
       var j = o.j; if (j.losa && excluidas[norm(j.losa)]) return;
-      var T0 = tipoJunta(j.tipo), perfil = conPerfil(j, T0), T = (T0 === 'construccion' && perfil) ? 'blindada' : (T0 === 'blindada' ? 'blindada' : T0);
+      var cod = String(j.codigo || '').trim(), ck = cod ? codKey(cod) : '', D = ck ? leyenda[ck] : null;
+      var T = tipoFinal(j);
+      if (D && D.T) T = D.T;
       var L = losaPorNombre(j.losa), idL = L ? L.id : 'GEN';
       var lt = largoTramos(j.tramos_m, j.repeticiones), dec = num(V(j.longitud_declarada_m));
-      var ident = norm(j.id || j.ubicacion);
+      var ident = norm(j.id || j.ubicacion) || ck;
       var pr = num(V(j.profundidad_cm)), prF = num(V(j.profundidad_espesor_fraccion)), an = num(V(j.ancho_mm)), sp = num(V(j.separacion_m)), st = txtDe(j.sello);
       var esEspec = !ident && !lt && !(dec != null && dec > 0);
       if (st) { var cl = claseSello(st); if (cl) selloObs.push({ cat: T === 'contraccion' ? 'control' : T === 'aislamiento' ? 'aislamiento' : 'construccion', clase: cl, texto: st, lamina: o.lamina, cita: C(j.sello) || j.cita || '' }); }
@@ -4568,18 +4596,28 @@ var PLM = (function () {
         if (!E.descripcion && j.descripcion) E.descripcion = j.descripcion;
         return;
       }
-      var key = ident ? (T + '|' + ident + '|' + idL) : (T + '|u' + (++nuj));
+      var key = ck ? ('C|' + ck) : ident ? (T + '|' + ident + '|' + idL) : (T + '|u' + (++nuj));
       var J = juntas.filter(function (x) { return x.key === key; })[0];
-      if (!J) { J = { key: key, losaId: idL, losa: L ? L.nombre : 'General (sin losa indicada)', tipo: T, perfil: T === 'blindada', id: j.id || '', ubicacion: j.ubicacion || '', descripcion: j.descripcion || '', obs: { ml: [], prof: [], profF: [], ancho: [], sello: [], sep: [] }, laminas: [] }; juntas.push(J); }
+      if (!J) { J = { key: key, losaId: idL, losa: L ? L.nombre : 'General (sin losa indicada)', tipo: T, perfil: T === 'blindada', codigo: cod, def: D, sinDetalle: !!(ck && !D), seg: {}, id: j.id || '', ubicacion: j.ubicacion || '', descripcion: j.descripcion || '', obs: { ml: [], prof: [], profF: [], ancho: [], sello: [], sep: [] }, laminas: [] }; juntas.push(J); }
       if (!J.descripcion && j.descripcion) J.descripcion = j.descripcion;
       if (!J.ubicacion && j.ubicacion) J.ubicacion = j.ubicacion;
+      if (ck && J.losaId === 'GEN' && L) { J.losaId = L.id; J.losa = L.nombre; }
       J.laminas.push(o.lamina);
-      if (lt) J.obs.ml.push({ valor: lt.valor, metodo: 'cotas', lamina: o.lamina, op: lt.op, cita: j.cita || '' });
+      if (lt) {
+        if (ck) { var SG = J.seg[o.lamina] = J.seg[o.lamina] || { sum: 0, ops: [], cita: j.cita || '' }; SG.sum += lt.valor; SG.ops.push(lt.op.replace(/ = [\d ,]+ ml$/, '')); }   // varios tramos del mismo código en una lámina se SUMAN
+        else J.obs.ml.push({ valor: lt.valor, metodo: 'cotas', lamina: o.lamina, op: lt.op, cita: j.cita || '' });
+      }
       if (dec != null && dec > 0) J.obs.ml.push({ valor: dec, metodo: 'rotulo', lamina: o.lamina, cita: C(j.longitud_declarada_m) || j.cita || '' });
       if (pr != null) J.obs.prof.push({ valor: pr, lamina: o.lamina, cita: C(j.profundidad_cm) || j.cita || '' });
       if (prF != null && prF > 0 && prF <= 1) J.obs.profF.push({ valor: prF, lamina: o.lamina, cita: C(j.profundidad_espesor_fraccion) || j.cita || '' });
       if (an != null) J.obs.ancho.push({ valor: an, lamina: o.lamina, cita: C(j.ancho_mm) || j.cita || '' });
       if (sp != null && sp > 0) J.obs.sep.push({ valor: sp, lamina: o.lamina, cita: C(j.separacion_m) || j.cita || '' });
+    });
+    juntas.forEach(function (J) {
+      Object.keys(J.seg || {}).forEach(function (lam) {
+        var SG = J.seg[lam];
+        J.obs.ml.push({ valor: SG.sum, metodo: 'cotas', lamina: lam, op: (SG.ops.length > 1 ? SG.ops.join(' + ') : SG.ops[0]) + ' = ' + fx(SG.sum, 2) + ' ml' + (SG.ops.length > 1 ? ' (' + SG.ops.length + ' tramos de ' + J.codigo + ')' : ''), cita: SG.cita });
+      });
     });
     var especR = {};
     Object.keys(espec).forEach(function (T) {
@@ -4594,7 +4632,7 @@ var PLM = (function () {
       J.profF = resolver(base, 'profF', 'Profundidad (fracción del espesor) de la ' + nom, J.obs.profF, 0.0001, J.losa, function (v) { return fx(v, 2) + ' × espesor'; });
       J.ancho = resolver(base, 'ancho', 'Ancho de la ' + nom, J.obs.ancho, 0.0001, J.losa, function (v) { return fx(v, 1) + ' mm'; });
       J.sep = resolver(base, 'sep', 'Separación de la ' + nom, J.obs.sep, 0.0001, J.losa, function (v) { return fx(v, 2) + ' m'; });
-      var E = especR[J.tipo];
+      [J.def && J.def.espec, especR[J.tipo]].forEach(function (E) {
       if (E) {
         if (J.prof.estado === 'falta' && E.prof.estado !== 'falta') { J.prof = E.prof; J.profHeredada = true; }
         if (J.profF.estado === 'falta' && E.profF.estado !== 'falta') { J.profF = E.profF; J.profHeredada = true; }
@@ -4602,6 +4640,8 @@ var PLM = (function () {
         if (J.sep.estado === 'falta' && E.sep.estado !== 'falta') { J.sep = E.sep; }
         if (!J.descripcion && E.descripcion) J.descripcion = E.descripcion;
       }
+      });
+      if (!J.descripcion && J.def && J.def.desc) J.descripcion = J.def.desc;
     });
     var totJ = {};
     juntas.forEach(function (J) {
@@ -4609,6 +4649,18 @@ var PLM = (function () {
       t.n++; t.lista.push(J);
       if (J.ml.valor != null) t.ml += J.ml.valor; else if (J.ml.estado === 'pendiente') t.pend++; else t.sinLargo++;
     });
+
+    // tabla «tipos de junta según los detalles»: cada código con su definición, su tipo y sus metros
+    var tiposJunta = [], ACC = { blindada: 'No se corta ni se sella', contraccion: 'Se corta y se sella', construccion: 'Se corta y se sella (sin perfil metálico)', aislamiento: 'Aislamiento', otra: 'Sin clasificar' };
+    var codigos = {};
+    Object.keys(leyenda).forEach(function (k) { codigos[k] = { cod: leyenda[k].cod, D: leyenda[k], juntas: [] }; });
+    juntas.forEach(function (J) { if (!J.codigo) return; var k = codKey(J.codigo); (codigos[k] = codigos[k] || { cod: J.codigo, D: null, juntas: [] }).juntas.push(J); });
+    Object.keys(codigos).forEach(function (k) {
+      var c = codigos[k], T = c.D && c.D.T ? c.D.T : (c.juntas[0] ? c.juntas[0].tipo : 'otra');
+      var ml = 0, pend = 0, sinL = 0; c.juntas.forEach(function (J) { if (J.ml.valor != null) ml += J.ml.valor; else if (J.ml.estado === 'pendiente') pend++; else sinL++; });
+      tiposJunta.push({ cod: c.cod, tipo: T, desc: c.D ? c.D.desc : '', lamina: c.D ? c.D.lamina : '', cita: c.D ? c.D.cita : '', definido: !!(c.D && c.D.T), pendiente: !!(c.D && c.D.res.estado === 'pendiente'), ml: ml, usada: c.juntas.length > 0, pend: pend, sinLargo: sinL, accion: ACC[T] || '' });
+    });
+    tiposJunta.sort(function (a, b) { return a.cod < b.cod ? -1 : 1; });
 
     // ── columnas / rombos / círculos de aislamiento ──
     var cols = [];
@@ -4878,6 +4930,10 @@ var PLM = (function () {
       var msg = D.noClaro ? t + 'el plano no dice en qué juntas van (no se cuentan)' : (D.sep == null || D.sep <= 0) ? t + 'falta la separación (no se cuentan)' : null;
       if (msg && !vistoD[msg]) { vistoD[msg] = 1; noInd.push({ losa: 'General', nivel: '', datos: [msg] }); }
     });
+    tiposJunta.forEach(function (t) {
+      if (!t.usada || t.definido || t.pendiente) return;
+      noInd.push({ losa: 'Juntas', nivel: '', datos: ['Junta ' + t.cod + ': no se encontró el detalle (leyenda o corte) que define su tipo; ' + (t.tipo === 'otra' ? 'no se pudo clasificar, así que no se corta ni se sella en las cantidades' : 'se usó el tipo que se leyó en la planta (' + TIPO_J[t.tipo] + ')')] });
+    });
     var sinLargo = juntas.filter(function (J) { return J.ml.estado === 'falta' && (J.tipo === 'contraccion' || J.tipo === 'blindada' || J.tipo === 'construccion'); });
     if (sinLargo.length) noInd.push({ losa: 'Juntas', nivel: '', datos: [sinLargo.length + ' junta(s) sin longitud en los planos (no suman metros): ' + sinLargo.slice(0, 6).map(function (J) { return (J.id || J.ubicacion || TIPO_J[J.tipo]); }).join(', ') + (sinLargo.length > 6 ? '…' : '')] });
     var sinProf = juntas.filter(function (J) { return (J.tipo === 'contraccion' || J.tipo === 'construccion') && J.prof.estado === 'falta'; });
@@ -4955,7 +5011,7 @@ var PLM = (function () {
     Object.keys(sellos).forEach(function (k) { mlSello += sum(sellos[k].filas.map(function (f) { return f.valor || 0; })); });
     return {
       losas: losas, juntas: juntas, totJuntas: totJ, columnas: cols, dovelas: dovelas, discrepancias: discrepancias, lista: lista, noIndicado: noInd, notas: notas,
-      concreto: concreto, sellos: selC, aislantes: aisl, refuerzos: refs, normativa: norma, especJuntas: especR,
+      concreto: concreto, tiposJunta: tiposJunta, sellos: selC, aislantes: aisl, refuerzos: refs, normativa: norma, especJuntas: especR,
       resumen: { pisos: Object.keys(pisos).map(function (k) { return pisos[k]; }), m2Total: m2Total, parqueos: parqueos, leidas: leidas, descartadas: descartadas, omitidas: descartadas, errores: errores, incompletas: incompletas, pendientes: pendientes,
         mlCorte: mlCorte, mlSello: mlSello, mlBlindadas: tb ? tb.ml : 0, nBlindadas: tb ? tb.n : 0, mlColumnas: mlColAisl, vol: sum(losas.map(function (L) { return L.vol ? L.vol.valor : 0; })) }
     };
@@ -4987,7 +5043,7 @@ var PL_BUCKET = 'documentos';
 var PL_PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js';
 var PL_WORKER = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
 var PL_CONCURRENCIA = 3;
-var PL_VERSION = 3;           // sube cuando cambia lo que se lee de cada lámina: las láminas leídas con una versión vieja se releen
+var PL_VERSION = 4;           // sube cuando cambia lo que se lee de cada lámina: las láminas leídas con una versión vieja se releen
 var PL_MAX_TEXTO = 30000;     // caracteres de texto vectorial que se envían por lámina
 var PL_PX = 1568;             // lado mayor de cada imagen (la IA no distingue más resolución que esto)
 var PL_MM_ZONA = 265;         // lado máximo, en mm de papel, de cada zona ampliada (≈150 ppp: se leen las cotas)
@@ -5203,7 +5259,8 @@ var PL_SISTEMA =
   '4. Recorre TODA la lámina: plantas, cortes, detalles, cuadros, leyendas, notas y el cajetín (título, nivel, escala). Mira cada zona ampliada.\n' +
   '5. Una «losa» es un área de PISO de concreto o adoquín (contrapiso, pavimento, entrepiso) con su nombre, nivel y ejes (p. ej. «Bodega», «Patio de maniobras», «Parqueo»). Usa el nombre EXACTO del plano; si no tiene, usa el título de la lámina. NO son losas: fosas, fosos, pozos, cisternas, tanques, trampas, cajas de registro, cimientos, zapatas, cunetas, vigas ni muros: no los incluyas.\n' +
   '6. ÁREA: «rectangulos» descompone la losa en rectángulos sin traslape; x_m = cotas horizontales consecutivas de ese rectángulo y y_m = cotas verticales. Usa las cotas entre ejes y las cotas de los límites. Si el plano escribe el área (p. ej. «ÁREA = 1250 m²»), anótala en area_declarada_m2. Si ves cotas para sacar el área, SIEMPRE llena rectangulos.\n' +
-  '7. JUNTAS: una entrada por CADA junta o línea de junta distinta del plano. tipo = «blindada» (junta de construcción CON perfil, ángulo o pletina metálica; «junta blindada», «JB»), «construccion» (junta de construcción o fría SIN perfil metálico), «contraccion» (aserrada, de control, corte) o «aislamiento» (expansión, perimetral). id = el rótulo del plano (JB-1, J-3…) o, si no tiene, su ubicación entre ejes; ubicacion = dónde está. tramos_m = las cotas (entre ejes) que cubre esa junta; si hay varias iguales, una sola entrada con repeticiones = cuántas son. longitud_declarada_m solo si el plano escribe la longitud. descripcion = el perfil o detalle tal como lo describe el plano. con_perfil_metalico = true/false/null. Si el plano da una REGLA GENERAL para todas las juntas de un tipo (profundidad «1/3 del espesor» → profundidad_espesor_fraccion 0.333; separación «cada 4.5 m» → separacion_m; ancho) y no una junta concreta, devuélvela como UNA entrada de ese tipo SIN id, SIN ubicacion y SIN tramos_m.\n' +
+  '7. JUNTAS: en la planta cada junta lleva un CÓDIGO escrito sobre la línea (JT-01, JT-02, J-3…). El TIPO de junta NO se decide por cómo se ve la línea: lo define el DETALLE, cuadro o leyenda de ese código (punto 7B). Una entrada por cada código (o por cada junta con rótulo propio); si el código tiene varios tramos separados en la lámina, ponlos TODOS en tramos_m de la misma entrada (cada cota, sin sumar). codigo = el código tal como está. Si el detalle de ese código no está en esta lámina, deja tipo = null (el programa lo busca en las demás láminas). tipo = «blindada» (junta de construcción CON perfil, ángulo o pletina metálica; «junta blindada», «JB»), «construccion» (junta de construcción o fría SIN perfil metálico), «contraccion» (aserrada, de control, corte) o «aislamiento» (expansión, perimetral). id = el rótulo del plano (JB-1, J-3…) o, si no tiene, su ubicación entre ejes; ubicacion = dónde está. tramos_m = las cotas (entre ejes) que cubre esa junta; si hay varias iguales, una sola entrada con repeticiones = cuántas son. longitud_declarada_m solo si el plano escribe la longitud. descripcion = el perfil o detalle tal como lo describe el plano. con_perfil_metalico = true/false/null. Si el plano da una REGLA GENERAL para todas las juntas de un tipo (profundidad «1/3 del espesor» → profundidad_espesor_fraccion 0.333; separación «cada 4.5 m» → separacion_m; ancho) y no una junta concreta, devuélvela como UNA entrada de ese tipo SIN id, SIN ubicacion y SIN tramos_m.\n' +
+  '7B. TIPOS DE JUNTA (detalles, cortes, leyendas o cuadros que DEFINEN cada código): una entrada en tipos_junta por código: codigo, tipo (misma lista del punto 7), con_perfil_metalico, descripcion = lo que dice el detalle (perfil, corte de control, relleno…), profundidad_cm / profundidad_espesor_fraccion / ancho_mm / sello si el detalle los da. Una junta de construcción con perfil, ángulo o pletina metálica es «blindada»; un «corte de control» o junta aserrada es «contraccion».\n' +
   '8. COLUMNAS Y AISLAMIENTOS EN LA LOSA: por cada tipo distinto de columna o de rombo/círculo de aislamiento alrededor de columnas: forma = «rombo» o «circulo»; posicion = «completa», «media» (contra muro o borde) o «cuarto» (en esquina); dimension = la medida tal como está escrita; dimension_m = esa medida en metros (número); medida_tipo = «lado», «diagonal», «diametro», «radio» o «no_dice»; ubicaciones = lista de TODAS las posiciones que ves (ejes, p. ej. «A-1»); cantidad_declarada solo si un cuadro o nota da el total.\n' +
   '9. Dentro de cada losa: barrera_vapor (polietileno u otra, calibre o mil), capa_friccion (capa reductora de fricción o de deslizamiento, «doble capa de polietileno»: capas = número, espesor_mils = número) y subbase (el material granular o de lastre y su espesor). La capa de fricción NO es la subbase ni la barrera de vapor. Repite en cada losa a la que aplique.\n' +
   '10. DOVELAS: solo si el plano las llama «dovela», «pasador» o «dowel» (lisas o de placa/diamante). NO tomes tablas de ganchos, dobleces, traslapes, estribos ni longitudes de acero como dovelas. aplica_a = «todas_las_juntas_de_construccion», «juntas_blindadas», «juntas_de_contraccion», «losa:NOMBRE» o «no_claro».\n' +
@@ -5221,7 +5278,8 @@ var PL_SISTEMA =
   '"curador":{"v":{"descripcion":""},"cita":""},' +
   '"barrera_vapor":{"v":{"descripcion":""},"cita":""},"capa_friccion":{"capas":0,"espesor_mils":0,"descripcion":"","cita":""},"subbase":{"v":{"descripcion":""},"cita":""},' +
   '"refuerzo":{"tipo":"fibra|malla|varilla|ninguno","descripcion":"","dosis_kg_m3":null,"cita":""}}],' +
-  '"juntas":[{"losa":"","tipo":"blindada|construccion|contraccion|aislamiento","con_perfil_metalico":null,"id":"","ubicacion":"","tramos_m":[0],"repeticiones":1,"longitud_declarada_m":{"v":0,"cita":""},"profundidad_cm":{"v":0,"cita":""},"profundidad_espesor_fraccion":{"v":0,"cita":""},"separacion_m":{"v":0,"cita":""},"ancho_mm":{"v":0,"cita":""},"descripcion":"","cita":""}],' +
+  '"juntas":[{"losa":"","codigo":"JT-01","tipo":"blindada|construccion|contraccion|aislamiento|null","con_perfil_metalico":null,"id":"","ubicacion":"","tramos_m":[0],"repeticiones":1,"longitud_declarada_m":{"v":0,"cita":""},"profundidad_cm":{"v":0,"cita":""},"profundidad_espesor_fraccion":{"v":0,"cita":""},"separacion_m":{"v":0,"cita":""},"ancho_mm":{"v":0,"cita":""},"descripcion":"","cita":""}],' +
+  '"tipos_junta":[{"codigo":"JT-01","tipo":"blindada|construccion|contraccion|aislamiento","con_perfil_metalico":null,"descripcion":"","profundidad_cm":{"v":0,"cita":""},"profundidad_espesor_fraccion":{"v":0,"cita":""},"ancho_mm":{"v":0,"cita":""},"sello":{"v":{"descripcion":""},"cita":""},"cita":""}],' +
   '"columnas":[{"losa":"","id":"","forma":"rombo|circulo","posicion":"completa|media|cuarto","dimension":"","dimension_m":0,"medida_tipo":"lado|diagonal|diametro|radio|no_dice","ubicaciones":["A-1"],"cantidad_declarada":null,"cita":""}],' +
   '"sellos":[{"tipo":"semirrigido|flexible","aplica_a":"control|construccion|aislamiento|todas","descripcion":"","cita":""}],' +
   '"concreto":[{"aplica_a":"general","mr_kgcm2":{"v":0,"cita":""},"fc_kgcm2":{"v":0,"cita":""},"revenimiento_cm":{"v":0,"cita":""},"revenimiento_tol_cm":{"v":0,"cita":""},"temp_max_c":{"v":0,"cita":""},"aire_max_pct":{"v":0,"cita":""},"agregado_max_mm":{"v":0,"cita":""},"relacion_ac_max":{"v":0,"cita":""}}],' +
@@ -5259,7 +5317,7 @@ function _plLeerJSON(texto) {
 }
 function _plLimpiar(d) {
   d = d && typeof d === 'object' ? d : {};
-  ['losas', 'juntas', 'dovelas', 'columnas', 'notas', 'sellos', 'concreto', 'aislantes', 'refuerzos_esquina'].forEach(function (k) { if (!Array.isArray(d[k])) d[k] = []; });
+  ['losas', 'juntas', 'dovelas', 'columnas', 'notas', 'sellos', 'concreto', 'aislantes', 'refuerzos_esquina', 'tipos_junta'].forEach(function (k) { if (!Array.isArray(d[k])) d[k] = []; });
   d.lamina = d.lamina && typeof d.lamina === 'object' ? d.lamina : {};
   if (!Array.isArray(d.lamina.escalas)) d.lamina.escalas = [];
   return d;
@@ -5678,6 +5736,13 @@ function _plInforme(p, pags, imprimir) {
     h += '<div class="tarj"><div style="font-weight:900;font-size:calc(15px*var(--fs,1))">' + _plEsc(L.nombre) + '</div><div class="fuente">' + _plEsc([L.nivel, L.ejes ? 'ejes ' + L.ejes : '', L.ubicacion].filter(Boolean).join(' · ')) + '</div>' +
       (cmp ? '<div class="rej" style="margin-top:8px">' + cmp + '</div>' : '') + '<div class="fuente" style="margin-top:6px">Láminas: ' + _plEsc(L.laminas.filter(function (x, i, a) { return a.indexOf(x) === i; }).join(' · ')) + '</div></div>';
   });
+  // tipos de junta según sus detalles (JT-01, JT-02…): qué es cada código, dónde se define y cuántos metros hay
+  if (R.tiposJunta.length) {
+    var TJN = { blindada: 'Blindada (construcción con perfil metálico)', contraccion: 'Aserrada (corte de control)', construccion: 'Construcción sin perfil', aislamiento: 'Aislamiento', otra: 'Sin clasificar' };
+    h += '<div class="tarj"><b style="font-size:calc(14px*var(--fs,1))">Tipos de junta según los detalles de los planos</b><div class="fuente">Cada código de la planta se clasifica con su detalle; no por cómo se ve la línea.</div><table style="margin-top:6px"><thead><tr><th>Código</th><th>Tipo</th><th>Qué dice el detalle</th><th class="num">Metros en planta</th><th>Qué se hace</th></tr></thead><tbody>' + R.tiposJunta.map(function (t) {
+      return '<tr><td><b>' + _plEsc(t.cod) + '</b></td><td>' + (t.pendiente ? '<span class="chip rojo">por elegir</span>' : _plEsc(TJN[t.tipo] || t.tipo)) + (!t.definido && !t.pendiente ? '<div class="fuente">⚠ sin detalle: se tomó lo leído en la planta</div>' : '') + '</td><td class="fuente">' + _plEsc(t.desc || '—') + (t.lamina ? '<br>📄 ' + _plEsc(t.lamina) + (t.cita ? ' — «' + _plEsc(t.cita) + '»' : '') : '') + '</td><td class="num">' + (t.usada ? (t.ml > 0 ? fx(t.ml, 2) + ' ml' : (t.pend ? 'por elegir' : '—')) : '<span class="fuente">no se vio en planta</span>') + '</td><td>' + _plEsc(t.accion) + '</td></tr>';
+    }).join('') + '</tbody></table></div>';
+  }
   // juntas: cuáles y cuántas, por tipo (solo los tipos que existen; solo las columnas con datos)
   ['blindada', 'contraccion', 'construccion', 'aislamiento', 'otra'].filter(function (t) { return R.totJuntas[t]; }).forEach(function (t) {
     var x = R.totJuntas[t], lst = x.lista;
@@ -5685,7 +5750,7 @@ function _plInforme(p, pags, imprimir) {
     h += '<div class="tarj"><div style="font-weight:900">Juntas ' + TJ[t].toLowerCase() + ': ' + x.n + ' · ' + fx(x.ml, 2) + ' ml' + (x.pend ? ' <span class="chip rojo">' + x.pend + ' por elegir</span>' : '') + (x.sinLargo ? ' <span class="chip amar">' + x.sinLargo + ' sin longitud en planos</span>' : '') + '</div>' + (TJ_NOTA[t] ? '<div class="fuente">' + TJ_NOTA[t] + '</div>' : '') +
       '<table style="margin-top:6px"><thead><tr><th>Junta</th><th>Losa</th><th class="num">Longitud</th>' + (hayProf ? '<th class="num">Prof. de corte</th>' : '') + (hayAn ? '<th class="num">Ancho</th>' : '') + (haySep ? '<th class="num">Separación</th>' : '') + '<th>Detalle y fuente</th></tr></thead><tbody>' + lst.map(function (J) {
         var cel = function (r, f) { return r.estado === 'pendiente' ? 'por elegir' : r.valor != null ? f(r.valor) : '—'; };
-        return '<tr><td><b>' + _plEsc(J.id || '—') + '</b><div class="fuente">' + _plEsc(J.ubicacion) + '</div></td><td>' + _plEsc(J.losa) + '</td><td class="num">' + cel(J.ml, function (v) { return fx(v, 2) + ' ml'; }) + (J.ml.estado === 'ok' && J.ml.conf === 'verde' ? _plChip('verde') : '') + (J.ml.op ? '<div class="fuente">' + _plEsc(J.ml.op) + '</div>' : '') + '</td>' +
+        return '<tr><td><b>' + _plEsc(J.codigo || J.id || '—') + '</b><div class="fuente">' + _plEsc(J.ubicacion) + '</div></td><td>' + _plEsc(J.losa) + '</td><td class="num">' + cel(J.ml, function (v) { return fx(v, 2) + ' ml'; }) + (J.ml.estado === 'ok' && J.ml.conf === 'verde' ? _plChip('verde') : '') + (J.ml.op ? '<div class="fuente">' + _plEsc(J.ml.op) + '</div>' : '') + '</td>' +
           (hayProf ? '<td class="num">' + cel(J.prof, function (v) { return fx(v, 1) + ' cm'; }) + (J.prof.op && J.prof.valor != null ? '<div class="fuente">' + _plEsc(J.prof.op) + '</div>' : '') + '</td>' : '') + (hayAn ? '<td class="num">' + cel(J.ancho, function (v) { return fx(v, 1) + ' mm'; }) + '</td>' : '') + (haySep ? '<td class="num">' + cel(J.sep, function (v) { return fx(v, 2) + ' m'; }) + '</td>' : '') +
           '<td class="fuente">' + _plEsc(J.descripcion) + '<br>📄 ' + _plEsc(J.laminas[0]) + '</td></tr>';
       }).join('') + '</tbody></table></div>';
