@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261201043000';
+var APP_BUILD='20261201151500';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -6157,8 +6157,9 @@ function _fpvPrompt(cats) {
     '9. categoria: elige UNA de estas SOLO si la compra encaja con claridad (por ejemplo comida servida en una soda o restaurante, un peaje, una noche de hotel); si es otra cosa (pulpería, supermercado, ferretería, combustible, repuestos, papelería…) pon null: '  + (cats.length ? cats.map(function (c) { return '"' + c.id + '" (' + c.nombre + ')'; }).join(', ') : '(no hay categorías configuradas)') + '.\n' +
     '10. es_factura: false si la imagen no es una factura o tiquete de compra. legible: false si no se puede leer.\n' +
     '11. gasto: QUÉ SE COMPRÓ, para clasificarlo en el catálogo de Hacienda. "descripcion": en pocas palabras (ej. "almuerzo en soda", "compras de abarrotes en pulpería", "paso por peaje", "una noche de hospedaje"); si hay varios productos usa el principal o el de mayor monto. "terminos": de 2 a 4 palabras clave en singular, de lo más específico a lo más general, como las escribe Hacienda (ej. ["arroz","abarrotes"], ["restaurante"], ["peaje"], ["alojamiento"]).\n' +
+    '12. regimen: lee SOLO lo que está IMPRESO, no lo deduzcas por el tipo de negocio. "valor": "simplificado" si la factura dice expresamente Régimen Simplificado o Régimen de Tributación Simplificado; "normal" si dice régimen tradicional o normal, si es un comprobante ELECTRÓNICO (dice "Factura Electrónica" o "Tiquete Electrónico", trae una clave numérica de 50 dígitos o un código QR de Hacienda) o si trae la leyenda de comprobantes electrónicos (ej. "Autorizada mediante resolución Nº DGT-R-48-2016 del 7 de octubre de 2016"); "no_indica" si no dice nada de régimen. "resolucion": el texto EXACTO de la resolución, oficio o autorización impresa tal como aparece (ej. "DGT-R-48-2016 del 7 de octubre de 2016"), o null si no hay. "electronica": true si trae clave de 50 dígitos, código QR de Hacienda o dice Electrónica. "cita": el texto impreso en que te basas.\n' +
     'proveedor_nombre: el nombre COMERCIAL o razón social tal como está impreso arriba en la factura (ej. "Mayda Corrales Arias (Pollos Don Miguel)"). No es necesario que sea el nombre legal: ese lo trae Hacienda por la cédula.\n' +
-    'FORMATO: {"es_factura":true,"legible":true,"proveedor_nombre":{"valor":"","confianza":"","cita":""},"proveedor_cedula":{...},"consecutivo":{...},"fecha":{...},"moneda":{...},"monto_total":{...},"categoria":{...},"gasto":{"descripcion":"","terminos":["",""],"confianza":""},"observaciones":"texto corto si algo llama la atención"}';
+    'FORMATO: {"es_factura":true,"legible":true,"proveedor_nombre":{"valor":"","confianza":"","cita":""},"proveedor_cedula":{...},"consecutivo":{...},"fecha":{...},"moneda":{...},"monto_total":{...},"categoria":{...},"gasto":{"descripcion":"","terminos":["",""],"confianza":""},"regimen":{"valor":"simplificado|normal|no_indica","resolucion":null,"electronica":false,"confianza":"","cita":""},"observaciones":"texto corto si algo llama la atención"}';
 }
 function _fpvLeerJSON(texto) {
   var t = String(texto || '').replace(/```json|```/g, '').trim(), a = t.indexOf('{'), b = t.lastIndexOf('}');
@@ -6206,6 +6207,33 @@ function fpvMapearIA(ia, cats) {
   var t = campo('monto_total'); if (t.valor != null && t.valor !== '') { var num = typeof t.valor === 'number' ? t.valor : fpvParseMonto(t.valor); if (num != null && num > 0) { f.monto = String(num); conf.monto = nivel(t); cita.monto = t.cita || ''; } }
   var k = campo('categoria'); if (k.valor && cats.some(function (x) { return x.id === k.valor; })) { f.categoria = k.valor; conf.categoria = nivel(k); }
   return { f: f, conf: conf, cita: cita, esFactura: ia.es_factura !== false, legible: ia.legible !== false, obs: String(ia.observaciones || ''), cedAviso: cedAviso, gasto: fpvGasto(ia) };
+}
+
+// ── Régimen de la factura: simplificado (se acepta), normal (se bloquea) o sin confirmar (aviso) ──
+// Las resoluciones del régimen normal son un PARÁMETRO (⚙ Configuración), porque Hacienda las cambia con el tiempo
+// (la de comprobantes electrónicos v4.2 era DGT-R-48-2016; la v4.4 es MH-DGT-RES-0027-2024).
+var FPV_RESOL_NORMAL = ['DGT-R-48-2016', 'MH-DGT-RES-0027-2024'];
+function fpvResolucionesNormal(cfg) {
+  var l = cfg && Array.isArray(cfg.resoluciones_normal) ? cfg.resoluciones_normal : null;
+  l = (l || FPV_RESOL_NORMAL).map(function (x) { return String(x || '').trim(); }).filter(Boolean);
+  return l.length ? l : FPV_RESOL_NORMAL.slice();
+}
+// Mayúsculas, sin espacios, guiones iguales y sin ceros a la izquierda en los números: «DGT-R-048-2016» = «dgt-r-48-2016»
+function _fpvNormRes(t) {
+  return String(t || '').toUpperCase().replace(/[\s\u00a0]+/g, '').replace(/[\u2010-\u2015\u2212]/g, '-').replace(/(^|[^0-9])0+([0-9])/g, '$1$2');
+}
+function fpvRegimen(ia, resoluciones) {
+  var r = ia && typeof ia === 'object' && ia.regimen && typeof ia.regimen === 'object' ? ia.regimen : {};
+  var valor = r.valor === 'normal' || r.valor === 'simplificado' ? r.valor : 'no_indica';
+  var texto = [r.resolucion, r.cita, ia && ia.observaciones].filter(function (x) { return typeof x === 'string' && x; }).join(' | ');
+  var tn = _fpvNormRes(texto), hallada = '';
+  (resoluciones || FPV_RESOL_NORMAL).forEach(function (x) { var n = _fpvNormRes(x); if (!hallada && n && tn.indexOf(n) >= 0) hallada = x; });
+  var out = { estado: 'no_indica', motivo: '', texto: String(r.resolucion || r.cita || '').trim().slice(0, 200) };
+  if (hallada) { out.estado = 'normal'; out.motivo = 'trae la resolución ' + hallada + ', que es la de los comprobantes del régimen normal'; return out; }
+  if (valor === 'normal' && r.confianza !== 'baja') { out.estado = 'normal'; out.motivo = 'la factura indica régimen normal' + (r.cita ? ': «' + String(r.cita).slice(0, 120) + '»' : ''); return out; }
+  if (r.electronica === true && r.confianza !== 'baja') { out.estado = 'normal'; out.motivo = 'es un comprobante electrónico (trae clave numérica o código QR de Hacienda)'; return out; }
+  if (valor === 'simplificado') { out.estado = 'simplificado'; return out; }
+  return out;
 }
 
 // ── Recorte inteligente: la IA señala las 4 esquinas del papel ─────────────
@@ -6300,29 +6328,52 @@ function _fpsPintar() {
   var ov = _fpsOv(), h = '<div class="fpo"><div class="fpo-top"><b>📷 Escanear factura</b> <span class="fpo-emp">' + _fpvEsc((_fpvEmpresa() || {}).nombre_comercial) + '</span><button class="fpo-x" onclick="fpsCerrar()">✖ Cerrar</button></div><div class="fpo-cuerpo">';
   if (_fps.fase === 'captura') h += _fpsHtmlCaptura();
   else if (_fps.fase === 'buscando') h += '<div class="fpo-c"><div class="fpo-spin"></div><b>🤖 Buscando los bordes de la factura…</b><div class="fpo-s">Unos segundos. Después podrá ajustar las esquinas.</div></div>';
-  else if (_fps.fase === 'bordes') h += _fpsHtmlBordes();
-  else if (_fps.fase === 'revision') h += _fpsHtmlRevision();
+  else if (_fps.fase === 'bordes') h += _fpsPasoPagina('Ajuste las esquinas') + _fpsHtmlBordes();
+  else if (_fps.fase === 'revision') h += _fpsPasoPagina('Revise la foto') + _fpsHtmlRevision();
   else if (_fps.fase === 'leyendo') h += '<div class="fpo-c"><div class="fpo-spin"></div><b>Leyendo la factura…</b><div class="fpo-s">Esto tarda unos segundos.</div></div>';
+  else if (_fps.fase === 'bloqueada') h += _fpsHtmlBloqueada();
   else if (_fps.fase === 'validar') h += _fpsHtmlValidar();
   ov.innerHTML = h + '</div></div>';
   if (_fps.fase === 'bordes') _fpsEditorIniciar();
   if (_fps.fase === 'validar') _fpsPintarEstado();
 }
 
+// Franja que dice en qué página de la factura va el usuario
+function _fpsPasoPagina(que) {
+  var n = _fps.paginas.length + 1;
+  return '<div class="fpo-paso"><b>Página ' + n + ' de esta factura</b> · ' + que + '</div>';
+}
+
 // ── 1. Captura ──────────────────────────────────────────────────────────────
 function _fpsHtmlCaptura() {
-  var p = _fps.paginas, h = '';
+  var p = _fps.paginas, n = p.length, h = '';
   if (_fps.msg) h += '<div class="fpo-aviso">' + _fpvEsc(_fps.msg) + '</div>';
-  h += '<div class="fpo-s" style="margin-bottom:10px">Ponga la factura sobre una superficie <b>oscura y lisa</b>, con buena luz y sin sombras. Tómela de frente y completa.</div>';
-  h += '<div class="fpo-fila"><label class="fpo-btn grande">📷 Tomar foto<input id="fpo-cam" type="file" accept="image/*" capture="environment" onchange="fpsArchivo(this)"></label>' +
-    '<label class="fpo-btn gris grande">🖼 Elegir de la galería<input id="fpo-gal" type="file" accept="image/*" onchange="fpsArchivo(this)"></label></div>';
-  if (p.length) {
-    h += '<h4>Páginas de esta factura (' + p.length + ')</h4><div class="fpo-mini">' + p.map(function (x, i) {
-      return '<div class="fpo-pg"><img src="' + x.url + '" alt="Página ' + (i + 1) + '" onclick="fpsVerPagina(' + i + ')"><div>Pág. ' + (i + 1) + '</div><button onclick="fpsQuitarPagina(' + i + ')">✖ Quitar</button></div>';
-    }).join('') + '</div>';
-    h += '<div class="fpo-s">Si la factura tiene más de una hoja, agregue otra foto. Todas se unirán en un solo PDF.</div>';
-    h += '<div class="fpo-fila" style="margin-top:12px"><button class="fpo-btn verde grande" onclick="fpsLeer()">🔍 Leer la factura →</button></div>';
+  var camara = function (txtCam, txtGal) {
+    return '<div class="fpo-fila"><label class="fpo-btn grande">' + txtCam + '<input id="fpo-cam" type="file" accept="image/*" capture="environment" onchange="fpsArchivo(this)"></label>' +
+      '<label class="fpo-btn gris grande">' + txtGal + '<input id="fpo-gal" type="file" accept="image/*" onchange="fpsArchivo(this)"></label></div>';
+  };
+  if (!n) {
+    h += '<div class="fpo-paso"><b>Paso 1:</b> foto de la factura</div>';
+    h += '<div class="fpo-s" style="margin-bottom:10px">Ponga la factura sobre una superficie <b>oscura y lisa</b>, con buena luz y sin sombras. Tómela de frente y completa.</div>';
+    h += camara('📷 Tomar foto', '🖼 Elegir de la galería');
+    h += '<div class="fpo-s" style="margin-top:12px">💡 <b>¿La factura tiene más de una hoja?</b> Empiece por la primera. Al terminar, el sistema le va a preguntar si quiere agregar otra hoja de la misma factura.</div>';
+    return h;
   }
+  // Ya hay al menos una página guardada: se explica con claridad qué sigue
+  h += '<div class="fpo-bien" style="font-size:1.05em">✅ ' + (n === 1 ? 'Página 1 guardada' : n + ' páginas guardadas') + ' <span style="font-weight:400">de esta factura</span></div>';
+  h += '<h4>Páginas de esta factura (' + n + ')</h4><div class="fpo-mini">' + p.map(function (x, i) {
+    return '<div class="fpo-pg"><img src="' + x.url + '" alt="Página ' + (i + 1) + '" onclick="fpsVerPagina(' + i + ')"><div><b>Pág. ' + (i + 1) + '</b></div><button onclick="fpsQuitarPagina(' + i + ')">✖ Quitar</button></div>';
+  }).join('') + '</div>';
+  h += '<div class="fpo-pregunta">¿Qué sigue?</div>';
+  h += '<div class="fpo-opc fpo-opc-leer"><div class="fpo-opc-t">① Ya no hay más hojas</div><div class="fpo-s">La factura está completa: el sistema la lee y usted revisa los datos.</div>' +
+    '<button class="fpo-btn verde grande" onclick="fpsLeer()">🔍 Leer la factura →</button></div>';
+  if (n < FPV_MAX_PAGINAS) {
+    h += '<div class="fpo-opc"><div class="fpo-opc-t">② La factura tiene otra hoja</div><div class="fpo-s">Tome la foto de la <b>página ' + (n + 1) + ' de ESTA misma factura</b>. Todas las hojas se unen en un solo PDF.</div>' +
+      camara('➕ Foto de la página ' + (n + 1), '🖼 Galería (pág. ' + (n + 1) + ')') + '</div>';
+  } else {
+    h += '<div class="fpo-s">Ya tiene el máximo de ' + FPV_MAX_PAGINAS + ' páginas por factura.</div>';
+  }
+  h += '<div class="fpo-s" style="margin-top:10px">ℹ Si la foto que sigue es de <b>otra factura distinta</b>, termine primero esta (opción ①) y escanee la otra después.</div>';
   return h;
 }
 function fpsQuitarPagina(i) { var p = _fps.paginas.splice(i, 1)[0]; if (p && p.url) URL.revokeObjectURL(p.url); _fps.msg = ''; _fpsPintar(); }
@@ -6410,7 +6461,7 @@ function _fpsHtmlRevision() {
   h += '<div class="fpo-prev"><img src="' + _fps.previa.url + '" alt="Vista previa"></div>';
   h += '<div class="fpo-fila" style="margin-top:10px">' +
     (graves ? '<button class="fpo-btn verde grande" onclick="fpsOtraFoto()">📷 Tomar otra foto (recomendado)</button><button class="fpo-btn gris" onclick="fpsUsarPagina()">Usar así de todos modos</button>'
-      : '<button class="fpo-btn verde grande" onclick="fpsUsarPagina()">✔ Usar esta página</button><button class="fpo-btn gris" onclick="fpsOtraFoto()">↩ Repetir foto</button>') + '</div>';
+      : '<button class="fpo-btn verde grande" onclick="fpsUsarPagina()">✔ Guardar la página ' + (_fps.paginas.length + 1) + '</button><button class="fpo-btn gris" onclick="fpsOtraFoto()">↩ Repetir foto</button>') + '</div>';
   return h;
 }
 function fpsUsarPagina() {
@@ -6425,6 +6476,9 @@ async function fpsLeer() {
   try { var ia = await _fpvLlamarIA(_fps.paginas.map(function (p) { return p.blob; }), cats); _fps.ia = ia; m = fpvMapearIA(ia, cats); }
   catch (e) { _fps.iaError = String((e && e.message) || e); _fps.ia = null; m = fpvMapearIA({}, cats); }
   _fps.f = m.f; _fps.conf = m.conf; _fps.cita = m.cita; _fps.leida = m; _fps.cedAviso = m.cedAviso || '';
+  // Régimen: si es normal NO se puede subir (sin excepción); si no queda claro, avisa pero deja seguir
+  _fps.regimen = fpvRegimen(_fps.ia, fpvResolucionesNormal((typeof _fpv !== 'undefined' && _fpv.config && _fpv.config[_fps.empId]) || {}));
+  if (_fps.regimen.estado === 'normal') { _fps.fase = 'bloqueada'; _fpsPintar(); return; }
   var prov = _fpsBuscarProveedor(_fps.f.cedula);
   if (prov) { if (!_fps.f.nombre) { _fps.f.nombre = prov.nombre; _fps.conf.nombre = 'alta'; } if (!_fps.f.comercial && prov.nombre_comercial) _fps.f.comercial = prov.nombre_comercial; if (prov.actividad_economica) _fps.f.actividad = prov.actividad_economica; if (!_fps.f.categoria && prov.categoria_default) { _fps.f.categoria = prov.categoria_default; _fps.conf.categoria = 'media'; } }
   _fps.fase = 'validar'; _fps.imgs = _fps.paginas; _fpsPintar();
@@ -6434,6 +6488,24 @@ async function fpsLeer() {
 }
 function _fpsBuscarProveedor(ced) { var n = fpvCedulaInfo(ced).digitos; if (!n) return null; for (var i = 0; i < _fps.provs.length; i++) if (_fps.provs[i].identificacion_norm === n) return _fps.provs[i]; return null; }
 
+// ── 4b. Factura de régimen normal: no se puede subir ───────────────────────
+function _fpsHtmlBloqueada() {
+  var R = _fps.regimen || {};
+  return '<div class="fpo-bloq"><div class="fpo-bloq-t">🚫 Esta factura no se puede escanear ni subir</div>' +
+    '<p>Es una factura de <b>régimen normal</b>: ' + _fpvEsc(R.motivo || 'así lo indica el documento') + '.</p>' +
+    '<p>Este módulo es <b>solo para facturas del régimen simplificado</b> (las de papel que el proveedor llena a mano o pre-impresas). ' +
+    'Las facturas de régimen normal las emite el proveedor en forma electrónica: llegan por correo y se procesan en «Electrónicas recibidas».</p>' +
+    '<p class="fpo-s">No se guardó nada. Si cree que es un error, vuelva a tomar la foto con la factura completa y bien enfocada o consulte con su jefatura.</p>' +
+    '<div class="fpo-fila"><button class="fpo-btn verde grande" onclick="fpsOtraFactura()">📷 Escanear otra factura</button>' +
+    '<button class="fpo-btn gris" onclick="fpsCerrar()">✖ Cerrar</button></div></div>';
+}
+// Empieza de cero con otra factura (las fotos de la bloqueada se descartan; no se había guardado nada)
+function fpsOtraFactura() {
+  if (!_fps) return;
+  (_fps.paginas || []).forEach(function (p) { try { if (p && p.url) URL.revokeObjectURL(p.url); } catch (e) { } });
+  var provs = _fps.provs; _fps = _fpsNuevo(_fps.empId); _fps.provs = provs || []; _fpsPintar();
+}
+
 // ── 5. Validación ───────────────────────────────────────────────────────────
 function _fpsCampoClase(k) { var c = _fps.conf[k]; return c === 'baja' ? 'dudoso' : c === 'media' ? 'revisar' : (!_fps.f[k] && k !== 'moneda' && k !== 'actividad' && k !== 'categoria' && k !== 'comercial') ? 'vacio' : ''; }
 function _fpsHtmlValidar() {
@@ -6442,6 +6514,7 @@ function _fpsHtmlValidar() {
   if (_fps.iaError) h += '<div class="fpo-aviso">⚠ No se pudo leer con la IA (' + _fpvEsc(_fps.iaError) + '). Llene los datos a mano mirando la foto.</div>';
   else if (_fps.ia && L.esFactura === false) h += '<div class="fpo-aviso">⚠ La IA cree que esta imagen no es una factura. Revise las fotos.</div>';
   else if (_fps.ia && L.legible === false) h += '<div class="fpo-aviso">⚠ La IA tuvo dificultad para leerla. Revise cada dato con cuidado.</div>';
+  if (_fps.regimen && _fps.regimen.estado === 'no_indica') h += '<div class="fpo-aviso">⚠ <b>El sistema no tiene claro si esta factura es de régimen simplificado</b> (no indica el régimen). Revísela con su jefatura. Puede continuar y guardarla; quedará marcada para que se revise.</div>';
   if (L.obs) h += '<div class="fpo-s" style="margin-bottom:6px">🛈 ' + _fpvEsc(L.obs) + '</div>';
   h += '<div class="fpo-leyenda"><span class="fpo-pt vacio"></span> No se pudo leer <span class="fpo-pt dudoso"></span> La IA duda: revise <span class="fpo-pt revisar"></span> Confianza media</div>';
   h += '<div class="fpo-dos"><div class="fpo-fotos"><div class="fpo-mini">' + (_fps.imgs || _fps.paginas).map(function (x, i) {
@@ -6771,6 +6844,7 @@ async function fpsGuardar(emitir) {
       cabys: fpvCabysOk(f.cabys) ? f.cabys : null, cabys_descripcion: (fpvCabysOk(f.cabys) && f.cabysDesc) ? f.cabysDesc : null, cabys_origen: fpvCabysOk(f.cabys) ? (_fps.cabysOrigen || null) : null,
       imagenes: imagenes, duplicado_aviso: (_fps.dup.distinto.length && _fps.confirmaDistinto) ? { confirmado: true, de: _fps.dup.distinto.map(function (x) { return { id: x.id, fecha: x.fecha, usuario: x.usuario, monto: x.monto }; }) } : null
     };
+    if (_fps.regimen && _fps.regimen.estado) { fila.regimen_estado = _fps.regimen.estado; fila.regimen_texto = _fps.regimen.texto || null; }
     if (esNuevo) { fila.estado = 'Por validar'; fila.id = id; fila.usuario_id = ses.id; fila.usuario_nombre = ses.nombre || ''; fila.lectura_ia = _fps.ia ? { campos: _fps.ia, confianza: _fps.conf } : null; }
     var r = esNuevo ? await DB.from('fprov_simplificado').insert(fila) : await DB.from('fprov_simplificado').update(fila).eq('id', id);
     if (r.error) {
@@ -6821,6 +6895,7 @@ async function fpvAbrirBorrador(id) {
   var fila = _fpv.filas.filter(function (x) { return x.id === id; })[0]; if (!fila) return;
   _fps = _fpsNuevo(fila.empresa_id); _fps.editarId = id; _fps.imagenesGuardadas = Array.isArray(fila.imagenes) ? fila.imagenes : [];
   _fps.f = { nombre: fila.proveedor_nombre || '', comercial: fila.proveedor_nombre_comercial || '', cedula: fila.proveedor_cedula || '', actividad: fila.actividad_economica || '', consecutivo: fila.consecutivo || '', fecha: fila.fecha_factura || '', moneda: fila.moneda || 'CRC', monto: fila.monto_total != null ? String(fila.monto_total) : '', categoria: fila.categoria || '', cabys: fpvCabysOk(fila.cabys) ? fila.cabys : '', cabysDesc: fila.cabys_descripcion || '' };
+  if (fila.regimen_estado) _fps.regimen = { estado: fila.regimen_estado, texto: fila.regimen_texto || '', motivo: '' };
   _fps.cabysOrigen = fila.cabys_origen || ''; if (fpvCabysOk(fila.cabys) && fila.cabys_origen === 'manual') _fps.origenManualCabys = true;
   var lec = fila.lectura_ia && fila.lectura_ia.confianza ? fila.lectura_ia.confianza : {}; _fps.conf = {}; Object.keys(lec).forEach(function (k) { _fps.conf[k] = lec[k]; });
   _fps.imgs = []; _fps.fase = 'validar'; _fps.leida = { esFactura: true, legible: true, obs: '', gasto: fpvGasto(fila.lectura_ia && fila.lectura_ia.campos) };
@@ -6840,7 +6915,7 @@ var FPO_CSS =
   '.fpo-btn.grande{padding:16px 20px;font-size:calc(15px*var(--fs,1))}.fpo-btn.gris{background:#e8e8e8;color:#111;border:1.5px solid #bbb}.fpo-btn.verde{background:#0f7a3a}.fpo-btn:disabled{opacity:.45;cursor:not-allowed}.fpo-btn input{display:none}' +
   '.fpo-mini{display:flex;flex-wrap:wrap;gap:10px}.fpo-pg{width:130px;font-size:calc(11px*var(--fs,1));text-align:center}.fpo-pg img{width:130px;height:170px;object-fit:contain;border:2px solid #bbb;border-radius:6px;background:#fff;cursor:zoom-in}.fpo-pg button{border:1px solid #bbb;background:#fff;border-radius:6px;padding:4px 8px;cursor:pointer;margin-top:3px;color:#111}' +
   '.fpo-lienzo{text-align:center}.fpo-lienzo canvas{max-width:100%;border:2px solid #333;border-radius:6px;background:#222}.fpo-prev{text-align:center}.fpo-prev img{max-width:100%;max-height:70vh;border:2px solid #bbb;border-radius:6px;background:#fff}' +
-  '.fpo-aviso{background:#fff1c9;border:1.5px solid #e3c25c;color:#5a3d00;border-radius:8px;padding:10px 12px;font-size:calc(13px*var(--fs,1));margin-bottom:10px;font-weight:700}.fpo-bien{background:#d9f2e1;border:1.5px solid #7fc99a;color:#0b5a26;border-radius:8px;padding:10px 12px;font-weight:700;margin-bottom:10px}' +
+  '.fpo-bloq{background:#fff0f0;border:2px solid #c62828;border-radius:12px;padding:16px;margin:8px 0}.fpo-bloq-t{font-size:1.25em;font-weight:800;color:#b71c1c;margin-bottom:8px}.fpo-bloq p{margin:8px 0;line-height:1.45}.fpo-paso{background:#eef3ff;border:1.5px solid #9db4f2;color:#12307a;border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:calc(14px*var(--fs,1))}.fpo-pregunta{font-size:calc(17px*var(--fs,1));font-weight:800;margin:14px 0 6px}.fpo-opc{border:2px solid #bbb;border-radius:12px;padding:12px;margin:8px 0;background:#fff}.fpo-opc-leer{border-color:#2e9b57;background:#f1fbf4}.fpo-opc-t{font-weight:800;margin-bottom:4px;font-size:calc(15px*var(--fs,1))}.fpo-aviso{background:#fff1c9;border:1.5px solid #e3c25c;color:#5a3d00;border-radius:8px;padding:10px 12px;font-size:calc(13px*var(--fs,1));margin-bottom:10px;font-weight:700}.fpo-bien{background:#d9f2e1;border:1.5px solid #7fc99a;color:#0b5a26;border-radius:8px;padding:10px 12px;font-weight:700;margin-bottom:10px}' +
   '.fpo-bloq{background:#fde0e0;border:2px solid #c0392b;color:#7a0d0d;border-radius:8px;padding:10px 12px;margin-top:10px;font-size:calc(13px*var(--fs,1))}.fpo-c{text-align:center;padding:60px 10px}.fpo-spin{width:42px;height:42px;border:5px solid #ddd;border-top-color:#E31837;border-radius:50%;margin:0 auto 12px;animation:fpospin 1s linear infinite}@keyframes fpospin{to{transform:rotate(360deg)}}' +
   '.fpo-dos{display:grid;grid-template-columns:1fr;gap:14px}@media(min-width:900px){.fpo-dos{grid-template-columns:320px 1fr}}' +
   '.fpo-form label{display:block;font-weight:800;font-size:calc(12px*var(--fs,1));margin:12px 0 4px;color:#222}.fpo-form input[type=text],.fpo-form input[type=date]{width:100%;box-sizing:border-box;padding:11px 12px;border:2px solid #bbb;border-radius:8px;font-size:calc(15px*var(--fs,1));background:#fff;color:#111}' +
@@ -7058,7 +7133,8 @@ function _fpvMensajeEstado(f) {
   if (f.estado === 'Por validar' && f.emision_error) m = 'No se pudo emitir: ' + f.emision_error;
   else if ((f.estado === 'Rechazada' || f.estado === 'Error') && (f.hacienda_mensaje || f.emision_error)) m = f.hacienda_mensaje || f.emision_error;
   else if (f.estado === 'Pendiente' || f.estado === 'Enviada') m = 'En camino a Hacienda…';
-  return m ? '<div class="sub" style="margin:2px 0 0;font-size:.85em;color:' + (f.estado === 'Pendiente' || f.estado === 'Enviada' ? '#555' : '#8a1010') + '">' + _fpvEsc(String(m).slice(0, 220)) + '</div>' : '';
+  var rev = f.regimen_estado === 'no_indica' ? '<div class="sub" style="margin:2px 0 0;font-size:.85em;color:#7a4b00;font-weight:700" title="La factura no indica el régimen: revisar con la jefatura">⚠ Régimen sin confirmar</div>' : '';
+  return (m ? '<div class="sub" style="margin:2px 0 0;font-size:.85em;color:' + (f.estado === 'Pendiente' || f.estado === 'Enviada' ? '#555' : '#8a1010') + '">' + _fpvEsc(String(m).slice(0, 220)) + '</div>' : '') + rev;
 }
 
 // Mientras haya facturas en camino, se empuja la cola y se refresca la lista cada 15 s
@@ -7088,6 +7164,7 @@ function _fpvEdicion(empId) {
     _fpv.edit[empId] = {
       correo_impresora: c.correo_impresora || '', imprimir_auto: !!c.imprimir_auto,
       categorias: JSON.parse(JSON.stringify(c.categorias || [])),
+      resoluciones: fpvResolucionesNormal(c).join('\n'),
     };
   }
   return _fpv.edit[empId];
@@ -7114,6 +7191,8 @@ function _fpvConfigHtml() {
       '<div class="campo"><b>Emite si quien escanea no tiene usuario de GTI</b>' + _fpvEsc(cfg.emisor_defecto_nombre || cfg.emisor_defecto_id || 'Sin configurar') + ' <small style="color:#444">(usuario ' + _fpvEsc(cfg.emisor_defecto_id || '—') + ')</small></div>' +
       '<div class="campo"><b>Correo de la impresora (Epson Connect)</b><input type="text" value="' + _fpvEsc(ed.correo_impresora) + '" placeholder="ejemplo@print.epsonconnect.com" oninput="fpvEd(\'' + id + '\',\'correo_impresora\',this.value)"></div>' +
       '</div>' +
+      '<div style="margin:10px 0 4px"><b>Resoluciones del régimen normal</b> <span class="sub">(una por línea. Si una factura escaneada trae alguna, se bloquea porque no es del régimen simplificado. Hacienda las cambia con el tiempo: agregue la nueva si cambia.)</span></div>' +
+      '<textarea rows="3" style="width:100%" oninput="fpvEd(\'' + id + '\',\'resoluciones\',this.value)">' + _fpvEsc(ed.resoluciones) + '</textarea>' +
       '<div style="margin:10px 0 4px"><b>Categorías de gasto y su CABYS</b> <span class="sub">(el CABYS es el código de 13 dígitos que Hacienda pide en la factura de compra; si no lo sabe, déjelo vacío y lo consulta con el contador)</span></div>' +
       '<table><thead><tr><th>Categoría</th><th>CABYS (13 dígitos)</th><th></th></tr></thead><tbody>' +
       ed.categorias.map(function (c, i) {
@@ -7150,15 +7229,17 @@ async function fpvGuardarConfig(emp) {
     if (vistos[id]) { toast('⚠ La categoría «' + nom + '» está repetida.'); return; }
     vistos[id] = 1; cats.push({ id: id, nombre: nom, cabys: c.cabys || '' });
   }
+  var resol = String(ed.resoluciones || '').split(/[\n;]+/).map(function (x) { return x.trim(); }).filter(Boolean);
+  if (!resol.length) { toast('⚠ Debe quedar al menos una resolución del régimen normal.'); return; }
   var correo = String(ed.correo_impresora || '').trim();
   if (correo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) { toast('⚠ El correo de la impresora no es válido.'); return; }
   var prev = _fpv.config[emp] || {};
-  var fila = { empresa_id: emp, drive_carpeta_id: prev.drive_carpeta_id || null, correo_impresora: correo || null, imprimir_auto: !!ed.imprimir_auto, categorias: cats, actualizado: new Date().toISOString() };
+  var fila = { empresa_id: emp, drive_carpeta_id: prev.drive_carpeta_id || null, correo_impresora: correo || null, imprimir_auto: !!ed.imprimir_auto, categorias: cats, resoluciones_normal: resol, actualizado: new Date().toISOString() };
   _fpv.ocupado = 'guardar' + emp; fpvRender();
   var r = await DB.from('fprov_config').upsert(fila, { onConflict: 'empresa_id' });
   _fpv.ocupado = '';
   if (r.error) { _fpv.error = _fpvFalta(r.error).message; fpvRender(); return; }
-  _fpv.config[emp] = fila; delete _fpv.edit[emp]; _fpv.error = '';
+  _fpv.config[emp] = Object.assign({}, prev, fila); delete _fpv.edit[emp]; _fpv.error = '';
   fpvRender(); toast('✅ Configuración guardada');
 }
 
@@ -13677,52 +13758,113 @@ function _pendNotifSuperadmins(icon,title,msg){
     });
   }catch(e){}
 }
+/* PEND:NUEVO */
+// ── Proyectos pendientes de ejecutar: 1 semana en pantalla + histórico de 1 año (superadmin) ──
+// Un proyecto EJECUTADO o BORRADO sigue visible 1 semana con su leyenda. Cada ejecutado/borrado/revertido se anota
+// en la tabla pend_historial (SQL pend-1-historial.sql); el superadmin la consulta y filtra; lo de más de 1 año se elimina.
+var PEND_VENTANA_MS=7*24*3600*1000;
+window._pendRecientes=window._pendRecientes||{uid:'',filas:[],cargado:false,cargando:false};
+function _pendEdad(ts){ var t=ts?new Date(ts).getTime():NaN; return isNaN(t)?Infinity:Date.now()-t; }
+function _pendDentroDeSemana(ts){ return _pendEdad(ts)<PEND_VENTANA_MS; }
+function _pendQueda(ts){
+  var ms=Math.max(0,PEND_VENTANA_MS-_pendEdad(ts)), h=Math.floor(ms/3600000), d=Math.floor(h/24);
+  return d>0?d+' d '+(h%24)+' h':h+' h';
+}
+// Anota el evento en el histórico. Nunca estorba: si la tabla no existe todavía, solo avisa en la consola.
+async function _pendHist(uid, v, estado, origen){
+  try{
+    if(!v||!v.id) return;
+    var catMap=Object.fromEntries(getCatalogo().map(function(c){ return [c.id,c]; }));
+    var u=getUsers().find(function(x){ return x.id===uid; })||{};
+    var prod='';
+    try{ prod=getVentaDisplayNombre(v,catMap); }catch(e){ prod=(catMap[normalizeProdId(v.prodId)]||{}).nombre||v.prodId||''; }
+    var fila={
+      venta_id:v.id, usuario_id:uid, usuario_nombre:u.nombre||uid,
+      cliente:v.cliente||'', producto:String(prod||'').replace(/<[^>]*>/g,''), factura:v.factura||'', proyecto:v.proyecto||'',
+      fecha_venta:String(v.pendFechaOriginal||v.fecha||''), monto:Number(v.subtotal)||0, monto_pendiente:Number(v.pendMonto)||0,
+      estado:estado, origen:origen||'marcado', fecha_evento:new Date().toISOString()
+    };
+    var C=window._pendRecientes;
+    if(C.uid===uid){ C.filas=C.filas.filter(function(f){ return f.venta_id!==fila.venta_id; }); C.filas.push(fila); }
+    var r=await DB.from('pend_historial').upsert([fila],{onConflict:'venta_id'});
+    if(r&&r.error) console.warn('pend_historial:',r.error.message||r.error);
+  }catch(e){ console.warn('_pendHist:',e&&e.message||e); }
+}
+// Lo de esta semana del usuario (para mostrar también lo que borró desde la lista de ventas)
+async function _pendCargarRecientes(){
+  var uid=SESSION&&SESSION.id; if(!uid) return;
+  var C=window._pendRecientes; C.uid=uid;
+  try{
+    var desde=new Date(Date.now()-PEND_VENTANA_MS).toISOString();
+    var r=await DB.from('pend_historial').select('*').eq('usuario_id',uid).gte('fecha_evento',desde).limit(500);
+    if(r.error) throw r.error;
+    C.filas=r.data||[];
+  }catch(e){ console.warn('_pendCargarRecientes:',e&&e.message||e); }
+  C.cargado=true;
+}
+
 function renderPendExecList(){
   var el=document.getElementById('v-pend-exec-list');
   if(!el||!SESSION) return;
   var uid=SESSION.id;
   barrerPendientes48h(uid);
+  var C=window._pendRecientes;
+  if((C.uid!==uid||!C.cargado)&&!C.cargando){
+    C.cargando=true;
+    _pendCargarRecientes().then(function(){ C.cargando=false; try{ renderPendExecList(); }catch(e){} });
+  }
   var vd=getVentasData(uid);
   var cat=getCatalogo();
-  var rows=[];
-  var now=Date.now();
+  var rows=[], ids={};
   Object.keys(vd).sort().forEach(function(mk){
     (vd[mk].ventas||[]).forEach(function(v){
+      ids[v.id]=1;
       var activa=esPendienteActiva(v);
-      var resueltaReciente=v.pendResuelta&&v.pendResueltaAt&&(now-new Date(v.pendResueltaAt).getTime())<48*3600*1000;
-      var canceladaReciente=v.pendCanceladaChk&&v.pendCanceladaAt&&(now-new Date(v.pendCanceladaAt).getTime())<48*3600*1000;
+      var resueltaReciente=v.pendResuelta&&_pendDentroDeSemana(v.pendResueltaAt);
+      var canceladaReciente=v.pendCanceladaChk&&_pendDentroDeSemana(v.pendCanceladaAt);
       if(!activa&&!resueltaReciente&&!canceladaReciente) return;
       rows.push({v:v,mk:mk,activa:activa,resuelta:resueltaReciente,cancelada:v.pendCanceladaChk});
     });
+  });
+  // Los que se borraron desde la lista de ventas ya no existen ahí: se muestran desde el histórico, 1 semana
+  if(C.uid===uid) C.filas.forEach(function(f){
+    if(f.estado==='borrado'&&f.origen==='eliminada'&&!ids[f.venta_id]&&_pendDentroDeSemana(f.fecha_evento)) rows.push({h:f,eliminada:true});
   });
   if(!rows.length){
     el.innerHTML='<div style="padding:14px;text-align:center;color:var(--text3);font-size:calc(12px*var(--fs,1))">Sin proyectos pendientes de ejecutar. Las ventas marcadas con 🔵 Proyecto pendiente aparecerán aquí hasta que se ejecuten.</div>';
     return;
   }
+  var MESES=['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
   el.innerHTML=rows.map(function(r){
+    if(r.eliminada){
+      var f=r.h;
+      return '<div style="display:flex;align-items:center;gap:12px;padding:9px 14px;border-bottom:1px solid var(--border);font-size:calc(12px*var(--fs,1));flex-wrap:wrap;background:rgba(239,68,68,.05)">'
+        +'<div style="flex:1;min-width:180px"><div style="font-weight:800">'+escHtml(f.producto||'—')+' · '+escHtml(f.cliente||'—')+'</div>'
+        +'<div style="font-size:calc(10px*var(--fs,1));color:var(--text3)">Factura: <strong>'+(f.factura&&String(f.factura).trim()?escHtml(f.factura):'–')+'</strong>'+(f.proyecto?' · '+escHtml(f.proyecto):'')+'</div></div>'
+        +'<span style="font-family:var(--cond);font-weight:900;color:var(--blue);white-space:nowrap">'+fmt(f.monto)+'</span>'
+        +'<div style="font-size:calc(10px*var(--fs,1));font-weight:800;color:var(--red);white-space:nowrap">🗑 BORRADO — eliminado de la lista de ventas'
+        +'<br><span style="font-weight:600;color:var(--text3)">Sale de este cuadro en '+_pendQueda(f.fecha_evento)+'</span></div></div>';
+    }
     var v=r.v;
     var p=cat.find(function(x){return x.id===normalizeProdId(v.prodId);})||{nombre:v.prodId};
     var origen=r.mk.split('-');
-    var mesNombre=['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'][parseInt(origen[1])-1]||'';
-    // Los tres checks quedan SIEMPRE editables mientras la venta siga en el cuadro,
-    // incluso después de marcarse como ejecutada o cancelada: así se puede corregir
-    // un error dentro del plazo de 48h antes de que salga de la tabla.
+    var mesNombre=MESES[parseInt(origen[1])-1]||'';
+    // Los tres checks quedan SIEMPRE editables mientras la venta siga en el cuadro (1 semana después de ejecutada o
+    // borrada), así se corrige un error antes de que salga.
     var estado='';
     if(r.cancelada){
-      var hrs=Math.max(0,48-Math.floor((Date.now()-new Date(v.pendCanceladaAt).getTime())/3600000));
-      estado='<div style="font-size:calc(10px*var(--fs,1));font-weight:800;color:var(--red);white-space:nowrap">✖ CANCELADA — a papelera en '+hrs+'h'
-        +'<br><span style="font-weight:600;color:var(--text3)">Desmarque para revertir</span></div>';
+      estado='<div style="font-size:calc(10px*var(--fs,1));font-weight:800;color:var(--red);white-space:nowrap">🗑 BORRADO — a la papelera en '+_pendQueda(v.pendCanceladaAt)
+        +'<br><span style="font-weight:600;color:var(--text3)">Desmarque «Borrado» para revertir</span></div>';
     } else if(r.resuelta){
-      var hrsE=Math.max(0,48-Math.floor((Date.now()-new Date(v.pendResueltaAt).getTime())/3600000));
-      estado='<div style="font-size:calc(10px*var(--fs,1));font-weight:800;color:var(--green);white-space:nowrap">✅ EJECUTADA — ya suma en ventas'
-        +'<br><span style="font-weight:600;color:var(--text3)">Sale del cuadro en '+hrsE+'h · editable</span></div>';
+      estado='<div style="font-size:calc(10px*var(--fs,1));font-weight:800;color:var(--green);white-space:nowrap">✅ EJECUTADO — ya suma en ventas'
+        +'<br><span style="font-weight:600;color:var(--text3)">Sale del cuadro en '+_pendQueda(v.pendResueltaAt)+' · editable</span></div>';
     }
     var checks='<label style="display:flex;align-items:center;gap:4px;font-size:calc(11px*var(--fs,1));font-weight:700;cursor:pointer;white-space:nowrap">'
       +'<input type="checkbox" '+(v.pendPagada?'checked':'')+' onchange="marcarPendCheck(\''+v.id+'\',\'pagada\',this)" style="width:14px;height:14px;accent-color:var(--green)">💰 Pagada</label>'
       +'<label style="display:flex;align-items:center;gap:4px;font-size:calc(11px*var(--fs,1));font-weight:700;cursor:pointer;white-space:nowrap">'
       +'<input type="checkbox" '+(v.pendEjecutada?'checked':'')+' onchange="marcarPendCheck(\''+v.id+'\',\'ejecutada\',this)" style="width:14px;height:14px;accent-color:var(--blue)">🏗 Ejecutada</label>'
       +'<label style="display:flex;align-items:center;gap:4px;font-size:calc(11px*var(--fs,1));font-weight:700;cursor:pointer;white-space:nowrap;color:var(--red)">'
-      +'<input type="checkbox" '+(v.pendCanceladaChk?'checked':'')+' onchange="marcarPendCheck(\''+v.id+'\',\'cancelada\',this)" style="width:14px;height:14px;accent-color:var(--red)">✖ Cancelada</label>';
+      +'<input type="checkbox" '+(v.pendCanceladaChk?'checked':'')+' onchange="marcarPendCheck(\''+v.id+'\',\'cancelada\',this)" style="width:14px;height:14px;accent-color:var(--red)">🗑 Borrado</label>';
     return '<div style="display:flex;align-items:center;gap:12px;padding:9px 14px;border-bottom:1px solid var(--border);font-size:calc(12px*var(--fs,1));flex-wrap:wrap;'
       +(r.cancelada?'background:rgba(239,68,68,.05)':(r.resuelta?'background:rgba(22,163,74,.05)':''))+'">'
       +'<div style="flex:1;min-width:180px">'
@@ -13737,6 +13879,81 @@ function renderPendExecList(){
       +'</div>';
   }).join('');
 }
+
+// ── Histórico (solo superadmin) ──────────────────────────────────────────────
+var _pendH={filas:[],error:''};
+function _pendNorm(s){ return String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,''); }
+function _pendDiaCR(ts){ try{ return new Date(ts).toLocaleDateString('en-CA',{timeZone:'America/Costa_Rica'}); }catch(e){ return String(ts||'').slice(0,10); } }
+async function abrirPendHistorial(){
+  if(!SESSION||SESSION.rol!=='superadmin'){ toast('Solo el superadmin puede ver el histórico'); return; }
+  var ex=document.getElementById('pendHistModal'); if(ex) ex.remove();
+  var m=document.createElement('div');
+  m.id='pendHistModal'; m.className='modal-overlay'; m.style.zIndex='9999';
+  m.innerHTML='<div class="modal" style="width:1050px;max-width:97vw">'
+    +'<div class="modal-hdr"><span class="modal-title">📜 Histórico de proyectos pendientes (ejecutados y borrados)</span>'
+      +'<button class="modal-close" onclick="document.getElementById(\'pendHistModal\').remove()">✕</button></div>'
+    +'<div class="modal-body">'
+      +'<div style="font-size:calc(11.5px*var(--fs,1));color:var(--text3);margin-bottom:10px;line-height:1.6">Se conserva <b>1 año</b>. Lo que supere un año se elimina solo del histórico (las ventas no se tocan).</div>'
+      +'<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px">'
+        +'<label style="font-size:calc(11px*var(--fs,1));font-weight:700">Cliente<br><input type="text" id="pendh-q" class="form-inp" placeholder="Nombre del cliente" style="min-width:200px" oninput="_pendHistPintar()"></label>'
+        +'<label style="font-size:calc(11px*var(--fs,1));font-weight:700">Desde<br><input type="date" id="pendh-d" class="form-inp" onchange="_pendHistPintar()"></label>'
+        +'<label style="font-size:calc(11px*var(--fs,1));font-weight:700">Hasta<br><input type="date" id="pendh-h" class="form-inp" onchange="_pendHistPintar()"></label>'
+        +'<label style="font-size:calc(11px*var(--fs,1));font-weight:700">Estado<br><select id="pendh-e" class="form-inp" onchange="_pendHistPintar()">'
+          +'<option value="todos">Todos</option><option value="ejecutado">Ejecutados</option><option value="borrado">Borrados</option><option value="revertido">Revertidos</option></select></label>'
+        +'<button class="modal-btn cancel" onclick="document.getElementById(\'pendh-q\').value=\'\';document.getElementById(\'pendh-d\').value=\'\';document.getElementById(\'pendh-h\').value=\'\';document.getElementById(\'pendh-e\').value=\'todos\';_pendHistPintar()">Limpiar filtros</button>'
+      +'</div>'
+      +'<div id="pendh-cuenta" style="font-size:calc(11px*var(--fs,1));color:var(--text3);margin-bottom:6px"></div>'
+      +'<div id="pendh-body" style="overflow-x:auto;max-height:60vh;overflow-y:auto"><div style="padding:18px;text-align:center;color:var(--text3)">Cargando…</div></div>'
+    +'</div>'
+    +'<div class="modal-footer"><button class="modal-btn cancel" onclick="document.getElementById(\'pendHistModal\').remove()">Cerrar</button></div>'
+  +'</div>';
+  document.body.appendChild(m);
+  await _pendHistCargar();
+}
+async function _pendHistCargar(){
+  try{
+    try{ await DB.rpc('pend_historial_purgar'); }catch(e){ console.warn('pend_historial_purgar:',e&&e.message||e); }
+    var r=await DB.from('pend_historial').select('*').order('fecha_evento',{ascending:false}).limit(2000);
+    if(r.error) throw r.error;
+    _pendH.filas=r.data||[]; _pendH.error='';
+  }catch(e){
+    var msg=String((e&&e.message)||e);
+    _pendH.filas=[];
+    _pendH.error=/pend_historial|does not exist|relation|schema cache/i.test(msg)
+      ? 'Falta crear la tabla del histórico: corra el archivo pend-1-historial.sql en Supabase.' : 'No se pudo cargar el histórico: '+msg;
+  }
+  _pendHistPintar();
+}
+function _pendHistPintar(){
+  var body=document.getElementById('pendh-body'); if(!body) return;
+  if(_pendH.error){ body.innerHTML='<div style="padding:18px;color:var(--red);font-weight:700">⚠ '+escHtml(_pendH.error)+'</div>'; return; }
+  var q=_pendNorm((document.getElementById('pendh-q')||{}).value||'').trim();
+  var d=(document.getElementById('pendh-d')||{}).value||'', h=(document.getElementById('pendh-h')||{}).value||'';
+  var es=(document.getElementById('pendh-e')||{}).value||'todos';
+  var filas=_pendH.filas.filter(function(f){
+    if(es!=='todos'&&f.estado!==es) return false;
+    if(q&&_pendNorm(f.cliente).indexOf(q)<0) return false;
+    var dia=_pendDiaCR(f.fecha_evento);
+    if(d&&dia<d) return false;
+    if(h&&dia>h) return false;
+    return true;
+  });
+  var cu=document.getElementById('pendh-cuenta'); if(cu) cu.textContent=filas.length+' de '+_pendH.filas.length+' registros';
+  if(!filas.length){ body.innerHTML='<div style="padding:18px;text-align:center;color:var(--text3)">Sin registros con esos filtros.</div>'; return; }
+  var ET={ejecutado:['✅ EJECUTADO','var(--green)'],borrado:['🗑 BORRADO','var(--red)'],revertido:['↩ REVERTIDO','var(--text3)']};
+  body.innerHTML='<table class="atbl" style="min-width:900px"><thead><tr><th>Fecha</th><th>Estado</th><th>Colaborador</th><th>Cliente</th><th>Producto</th><th>Factura</th><th>Proyecto</th><th style="text-align:right">Monto</th></tr></thead><tbody>'
+    +filas.map(function(f){
+      var e=ET[f.estado]||[f.estado,'var(--text3)'];
+      var cuando=''; try{ cuando=new Date(f.fecha_evento).toLocaleString('es-CR',{timeZone:'America/Costa_Rica',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}); }catch(x){ cuando=String(f.fecha_evento||''); }
+      return '<tr><td style="white-space:nowrap;font-size:calc(11px*var(--fs,1))">'+escHtml(cuando)+'</td>'
+        +'<td><span style="font-weight:800;color:'+e[1]+';white-space:nowrap">'+e[0]+'</span>'+(f.origen==='eliminada'?'<div style="font-size:calc(9px*var(--fs,1));color:var(--text3)">desde la lista de ventas</div>':'')+'</td>'
+        +'<td>'+escHtml(f.usuario_nombre||f.usuario_id)+'</td><td>'+escHtml(f.cliente||'—')+'</td><td>'+escHtml(f.producto||'—')+'</td>'
+        +'<td style="text-align:center;font-weight:800">'+(f.factura&&String(f.factura).trim()?escHtml(f.factura):'–')+'</td>'
+        +'<td>'+escHtml(f.proyecto||'')+'</td>'
+        +'<td style="text-align:right;font-family:var(--cond);font-weight:800;color:var(--blue)">'+fmt(f.monto)+'</td></tr>';
+    }).join('')+'</tbody></table>';
+}
+
 function marcarPendCheck(ventaId, tipo, el){
   var uid=SESSION.id;
   var found=_pendBuscarVenta(uid, ventaId);
@@ -13744,11 +13961,14 @@ function marcarPendCheck(ventaId, tipo, el){
   var v=found.v;
   var uName=SESSION.nombre||uid;
   if(tipo==='cancelada'){
-    if(el.checked && !confirm('¿Marcar este proyecto como CANCELADO?\n\nLa venta se enviará a la papelera en 48 horas.\nPuede desmarcarlo dentro de ese plazo para revertirlo.')){ el.checked=false; return; }
-    if(!el.checked && v.pendCanceladaChk) toast('↩ Cancelación revertida — la venta ya no se eliminará');
+    if(el.checked && !confirm('¿Marcar este proyecto como BORRADO?\n\nSe mantendrá en pantalla 1 semana con la leyenda «BORRADO» y después se enviará a la papelera.\nPuede desmarcarlo dentro de esa semana para revertirlo.')){ el.checked=false; return; }
+    var _estabaBorrado=!!v.pendCanceladaChk;
+    if(!el.checked && _estabaBorrado) toast('↩ Borrado revertido — la venta ya no se eliminará');
     v.pendCanceladaChk=el.checked;
     v.pendCanceladaAt=el.checked?new Date().toISOString():'';
-    if(el.checked) _pendNotifSuperadmins('✖','Proyecto pendiente CANCELADO', uName+' marcó como cancelado el proyecto pendiente de '+(v.cliente||'')+' ('+fmt(v.subtotal)+'). Se enviará a papelera en 48h.');
+    if(el.checked) _pendHist(uid,v,'borrado','marcado');
+    else if(_estabaBorrado) _pendHist(uid,v,'revertido','marcado');
+    if(el.checked) _pendNotifSuperadmins('🗑','Proyecto pendiente BORRADO', uName+' marcó como borrado el proyecto pendiente de '+(v.cliente||'')+' ('+fmt(v.subtotal)+'). Se enviará a papelera en 1 semana.');
   } else if(tipo==='pagada'){
     v.pendPagada=el.checked;
     v.pendPagadaAt=el.checked?new Date().toISOString():'';
@@ -13800,6 +14020,7 @@ function revertirVentaPendiente(uid, ventaId){
   }
   v.pendOrigen='';
   _saveSingleVenta(uid, v, mkOrigen);
+  _pendHist(uid, v, 'revertido', 'marcado');
   var uName=SESSION.nombre||uid;
   _pendNotifSuperadmins('↩','Proyecto ejecutado REVERTIDO',
     uName+' revirtió la ejecución del proyecto de '+(v.cliente||'')+' ('+fmt(v.subtotal)+') — vuelve a estar pendiente.');
@@ -13828,6 +14049,7 @@ function resolverVentaPendiente(uid, ventaId){
     window._ventasCache[uid]=vd;
   }
   _saveSingleVenta(uid, v, mkNew);
+  _pendHist(uid, v, 'ejecutado', 'marcado');
   var uName=SESSION.nombre||uid;
   _pendNotifSuperadmins('✅','Proyecto pendiente EJECUTADO y sumado', uName+': el proyecto de '+(v.cliente||'')+' ('+fmt(v.subtotal)+') se ejecutó — sumado a ventas y comisión de este mes.');
   toast('✅ Proyecto ejecutado — la venta ahora suma en ventas y comisión de este mes');
@@ -13840,20 +14062,21 @@ function barrerPendientes48h(uid){
     var aBorrar=[];
     Object.keys(vd).forEach(function(mk){
       (vd[mk].ventas||[]).forEach(function(v){
-        if(v.pendCanceladaChk&&v.pendCanceladaAt&&(now-new Date(v.pendCanceladaAt).getTime())>=48*3600*1000){
+        if(v.pendCanceladaChk&&v.pendCanceladaAt&&(now-new Date(v.pendCanceladaAt).getTime())>=PEND_VENTANA_MS){
           aBorrar.push(v.id);
         }
       });
     });
     aBorrar.forEach(function(vid){
       safeDeleteVenta(uid, vid);
-      _pendNotifSuperadmins('🗑','Proyecto cancelado enviado a papelera','Venta pendiente cancelada hace 48h — movida a la papelera (recuperable).');
+      _pendNotifSuperadmins('🗑','Proyecto cancelado enviado a papelera','Venta pendiente borrada hace 1 semana — movida a la papelera (recuperable).');
     });
   }catch(e){ console.warn('barrerPendientes48h:',e); }
 }
 
 function delVenta(id){
   if(!confirm('¿Eliminar esta venta? El administrador será notificado y podrá revisarla.')) return;
+  try{ var _fp=_pendBuscarVenta(SESSION.id,id); if(_fp&&(esPendienteActiva(_fp.v)||_fp.v.pendCanceladaChk)) _pendHist(SESSION.id,_fp.v,'borrado','eliminada'); }catch(e){}
   safeDeleteVenta(SESSION.id, id);
   renderVentasUser();
   toast('Venta eliminada — administrador notificado');
@@ -14874,6 +15097,7 @@ function toggleComisVerif(uid,key,chk){
 function renderPendingProjects(allVentas,catMap){
   const body=document.getElementById('av-pending-body');
   if(!body) return;
+  var _hb=document.getElementById('av-pend-hist-btn'); if(_hb) _hb.style.display=(SESSION&&SESSION.rol==='superadmin')?'':'none';
   // TODOS los meses y años (no solo el período seleccionado): los pendientes
   // permanecen visibles hasta ejecutarse o eliminarse, sin importar cuándo se crearon.
   var pend=[];
@@ -14881,7 +15105,9 @@ function renderPendingProjects(allVentas,catMap){
     var vd=getVentasData(u.id)||{};
     Object.keys(vd).forEach(function(mk){
       (vd[mk].ventas||[]).forEach(function(v){
-        if(esPendienteActiva(v)||v.pendCanceladaChk){
+        var _canc=v.pendCanceladaChk&&_pendDentroDeSemana(v.pendCanceladaAt);
+        var _resu=v.pendResuelta&&_pendDentroDeSemana(v.pendResueltaAt);
+        if((esPendienteActiva(v)&&!v.pendCanceladaChk)||_canc||_resu){
           pend.push(Object.assign({uname:u.nombre||u.id},v));
         }
       });
@@ -14892,13 +15118,14 @@ function renderPendingProjects(allVentas,catMap){
     const p=catMap[normalizeProdId(v.prodId)]||{nombre:v.prodId};
     // Estados marcados por el usuario dueño (informativos — independientes del control PAGO del superadmin)
     var estados='';
-    if(v.pendCanceladaChk) estados+='<span style="font-size:calc(9px*var(--fs,1));font-weight:800;color:var(--red);display:block">✖ Cancelada por usuario</span>';
+    if(v.pendResuelta) estados+='<span style="font-size:calc(9px*var(--fs,1));font-weight:800;color:var(--green);display:block">✅ EJECUTADO · sale en '+_pendQueda(v.pendResueltaAt)+'</span>';
+    else if(v.pendCanceladaChk) estados+='<span style="font-size:calc(9px*var(--fs,1));font-weight:800;color:var(--red);display:block">🗑 BORRADO por el usuario · sale en '+_pendQueda(v.pendCanceladaAt)+'</span>';
     else{
       estados+=v.pendPagada?'<span style="font-size:calc(9px*var(--fs,1));font-weight:800;color:var(--green);display:block">💰 Pagada (usuario)</span>':'';
       estados+=v.pendEjecutada?'<span style="font-size:calc(9px*var(--fs,1));font-weight:800;color:var(--blue);display:block">🏗 Ejecutada (usuario)</span>':'';
       if(!estados) estados='<span style="font-size:calc(9px*var(--fs,1));color:var(--text3);display:block">Sin avances del usuario</span>';
     }
-    return '<tr style="background:'+(v.pendCanceladaChk?'rgba(239,68,68,.05)':'rgba(37,99,235,.04)')+'">'
+    return '<tr style="background:'+(v.pendResuelta?'rgba(22,163,74,.05)':(v.pendCanceladaChk?'rgba(239,68,68,.05)':'rgba(37,99,235,.04)'))+'">'
       +'<td><strong>'+escHtml(v.uname)+'</strong></td>'
       +'<td style="font-size:calc(11px*var(--fs,1));color:var(--text3)">'+formatDate(parseDate(v.fecha))+'</td>'
       +'<td style="font-weight:800;font-family:var(--cond);text-align:center">'+(v.factura&&String(v.factura).trim()?escHtml(v.factura):'–')+'</td>'
@@ -14914,8 +15141,11 @@ function renderPendingProjects(allVentas,catMap){
       //   • NO  → aún pendiente de cancelar
       +'<td style="text-align:center">'
         +(function(){
+            if(v.pendResuelta){
+              return '<span class="vac-badge approved" style="font-size:calc(10px*var(--fs,1));font-weight:900;white-space:nowrap">EJECUTADO</span>';
+            }
             if(v.pendCanceladaChk){
-              return '<span class="vac-badge rejected" style="font-size:calc(10px*var(--fs,1));font-weight:900;white-space:nowrap">SE CANCELA PROYECTO</span>';
+              return '<span class="vac-badge rejected" style="font-size:calc(10px*var(--fs,1));font-weight:900;white-space:nowrap">BORRADO</span>';
             }
             var cancelado=(v.pendCancelado==='si')||v.pendPagada;
             return '<span class="vac-badge '+(cancelado?'approved':'pending')+'" style="font-size:calc(11px*var(--fs,1));font-weight:900">'
@@ -35177,6 +35407,48 @@ var TIPOS_IDENT = [
 function _tipoIdent(v){
   return TIPOS_IDENT.find(function(t){ return t.v===_n(v); }) || TIPOS_IDENT[0];
 }
+/* DIMEX:NUEVO */
+// El tipo elegido manda si el largo de la cédula le calza; si no, se deduce por el largo
+// (9 = Física, 10 = Jurídica, 11 o 12 = DIMEX). Así un DIMEX guardado como «Física» ya no estorba.
+function _tipoIdentPorDig(dig, v){
+  var n=String(dig||'').replace(/\D/g,'').length, t=_tipoIdent(v);
+  if(n>=t.dig[0] && n<=t.dig[1]) return t.v;
+  if(n===9) return 1; if(n===10) return 2; if(n===11 || n===12) return 3;
+  return t.v;
+}
+function _normNom(s){ return _norm(s||'').replace(/\s+/g,' ').trim(); }
+// La ficha de Clientes que le corresponde a una proforma con cliente «libre»: por cédula y, si no, por nombre exacto
+function _clienteParaDoc(d){
+  var emp=d.empresa_id||S.empresaId;
+  var lista=S.clientes.filter(function(c){ return c.empresa_id===emp && c.activo!==false; });
+  var dig=String(d.cliente_identificacion||'').replace(/\D/g,'');
+  if(dig){ var a=lista.find(function(c){ return String(c.identificacion||'').replace(/\D/g,'')===dig; }); if(a) return a; }
+  var nom=_normNom(d.cliente_nombre);
+  if(nom.length>3){ var b=lista.filter(function(c){ return _normNom(c.nombre)===nom; }); if(b.length===1) return b[0]; }
+  return null;
+}
+// Liga la proforma a la ficha (copia lo que Hacienda pide) y lo guarda en la base
+async function _ligarDocACliente(d, c){
+  var cp={
+    fact_cliente_id:c.id, cliente_id:c.crm_cliente_id||d.cliente_id||null,
+    cliente_nombre:c.nombre||'', cliente_identificacion:c.identificacion||'',
+    cliente_tipo_ident:_tipoIdentPorDig(c.identificacion,c.tipo_identificacion), cliente_correo:c.correo||'',
+    cliente_telefono:c.telefono||d.cliente_telefono||'', cliente_actividad:c.actividad_economica||'',
+    cliente_cod_pais:c.cod_pais_tel||'506', cliente_provincia:c.provincia||'',
+    cliente_provincia_nombre:c.provincia_nombre||'', cliente_canton:c.canton||'', cliente_distrito:c.distrito||'',
+    cliente_barrio:c.barrio||'', cliente_otras_senales:c.otras_senales||'',
+    cliente_correos_copia:(c.correos_copia||[]).slice(),
+    cliente_direccion:[c.provincia_nombre,c.canton,c.distrito,c.barrio,c.otras_senales].filter(Boolean).join(', ')
+  };
+  Object.keys(cp).forEach(function(k){ d[k]=cp[k]; });
+  var enBase=S.docs.find(function(x){ return x.id===d.id; });
+  if(enBase && enBase!==d) Object.keys(cp).forEach(function(k){ enBase[k]=cp[k]; });
+  if(S.edit && S.edit.id===d.id && S.edit!==d) Object.keys(cp).forEach(function(k){ S.edit[k]=cp[k]; });
+  try{
+    var r=await DB.from('fact_docs').update(Object.assign({actualizado_en:new Date().toISOString()},cp)).eq('id',d.id);
+    if(r.error) throw r.error;
+  }catch(e){ console.warn('_ligarDocACliente:',e); _toast('⚠ Quedó ligada en pantalla pero no se pudo guardar: guarde la proforma'); S.dirty=true; }
+}
 
 // Las 7 provincias de Costa Rica con su código de Hacienda.
 // Cantón y distrito quedan de texto libre hasta la Etapa 3, cuando se
@@ -35501,8 +35773,9 @@ function quitarCopia(i){
 
 async function guardarCliente(esNuevo){
   var it=S.cliEdit;
-  var t=_tipoIdent(it.tipo_identificacion);
   var d=String(it.identificacion||'').replace(/\D/g,'');
+  it.tipo_identificacion=_tipoIdentPorDig(d,it.tipo_identificacion);
+  var t=_tipoIdent(it.tipo_identificacion);
 
   if(!d){ _toast('⚠ La identificación es obligatoria'); return; }
   if(d.length<t.dig[0] || d.length>t.dig[1]){
@@ -35631,11 +35904,14 @@ function revisarParaFacturar(d, lineas){
   // ── El receptor ──
   var cli=d.fact_cliente_id?S.clientes.find(function(x){ return x.id===d.fact_cliente_id; }):null;
   if(!cli){
-    faltas.push('El cliente no está en la lista de Clientes: para facturar tiene que existir ahí, '
-      +'no basta el nombre libre de la proforma.');
+    var _par=_clienteParaDoc(d);
+    faltas.push(_par
+      ? 'Esta proforma no está ligada a la ficha del cliente «'+_par.nombre+'», que sí existe en Clientes. Pulse «Completar los datos del cliente» y se liga sola.'
+      : 'El cliente no está en la lista de Clientes: para facturar tiene que existir ahí, '
+        +'no basta el nombre libre de la proforma. Pulse «Completar los datos del cliente» para crearlo.');
   } else {
     var dig=String(cli.identificacion||'').replace(/\D/g,'');
-    var t=_tipoIdent(cli.tipo_identificacion);
+    var t=_tipoIdent(_tipoIdentPorDig(dig,cli.tipo_identificacion));
     if(!dig) faltas.push('El cliente no tiene cédula.');
     else if(dig.length<t.dig[0] || dig.length>t.dig[1])
       faltas.push('La cédula del cliente no cuadra con '+t.lbl+' ('+dig.length+' dígitos).');
@@ -36646,7 +36922,7 @@ function faltasCliente(cli){
   if(!String(cli.nombre||'').trim()) f.push('nombre');
 
   var dig=String(cli.identificacion||'').replace(/\D/g,'');
-  var t=_tipoIdent(cli.tipo_identificacion);
+  var t=_tipoIdent(_tipoIdentPorDig(dig,cli.tipo_identificacion));
   if(!dig) f.push('cédula');
   else if(dig.length<t.dig[0] || dig.length>t.dig[1]) f.push('cédula (no cuadra con '+t.lbl+')');
 
@@ -36670,9 +36946,34 @@ function completarCliente(docId){
   if(!d){ _toast('No se encontró el documento'); return; }
 
   if(!d.fact_cliente_id){
-    _toast('Ese documento tiene un cliente libre: créelo primero en la subpestaña Clientes');
-    S.sub='clientes'; S.fCli=String(d.cliente_nombre||''); S.pagCli=1;
-    cerrarModal('fact-fac-modal'); render();
+    var par=_clienteParaDoc(d);
+    if(par){
+      _ligarDocACliente(d,par).then(function(){
+        cerrarModal('fact-fac-modal');
+        _toast('✅ La proforma quedó ligada a «'+par.nombre+'»');
+        renderBody();
+        setTimeout(function(){ facturar(docId); }, 150);
+      });
+      return;
+    }
+    // No existe en Clientes: se crea aquí mismo con lo que ya trae la proforma
+    var digd=String(d.cliente_identificacion||'').replace(/\D/g,'');
+    S.cliFix={
+      id:null, nuevo:true, docId:docId,
+      nombre:d.cliente_nombre||'',
+      tipo_identificacion:_tipoIdentPorDig(digd,d.cliente_tipo_ident||2),
+      identificacion:d.cliente_identificacion||'',
+      correo:d.cliente_correo||'', telefono:d.cliente_telefono||'',
+      _revisar:false, _motivo:''
+    };
+    cerrarModal('fact-fac-modal');
+    var ov0=document.createElement('div');
+    ov0.className='fx-ov'; ov0.id='fact-fix-modal';
+    ov0.innerHTML='<div class="fx-md" style="max-width:600px" onclick="event.stopPropagation()">'
+      +'<div id="fact-fix-cuerpo"></div></div>';
+    ov0.onclick=function(){ cerrarModal('fact-fix-modal'); };
+    _root().appendChild(ov0);
+    pintarCliFix();
     return;
   }
   var cli=S.clientes.find(function(x){ return x.id===d.fact_cliente_id; });
@@ -36708,7 +37009,7 @@ function pintarCliFix(){
 
   el.innerHTML=
     '<div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">'
-      +'<div class="fx-h" style="margin:0">Completar los datos del cliente</div>'
+      +'<div class="fx-h" style="margin:0">'+(b.nuevo?'Crear el cliente para poder facturar':'Completar los datos del cliente')+'</div>'
       +'<button class="fx-b sm gh" style="margin-left:auto" onclick="FACT.cerrarModal(\'fact-fix-modal\')">✕</button>'
     +'</div>'
 
@@ -36729,7 +37030,7 @@ function pintarCliFix(){
     +'<div class="fx-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">'
       +campo('Nombre o razón social *','<input class="fx-i" value="'+_esc(b.nombre)+'"'
         +' oninput="FACT.setCliFix(\'nombre\',this.value)">')
-      +campo('Tipo de identificación *','<select class="fx-i" onchange="FACT.setCliFix(\'tipo_identificacion\',this.value)">'
+      +campo('Tipo de identificación *','<select class="fx-i" id="fact-fix-tipo" onchange="FACT.setCliFix(\'tipo_identificacion\',this.value)">'
         +[1,2,3,4].map(function(v){
             var ti=_tipoIdent(v);
             return '<option value="'+v+'"'+(String(b.tipo_identificacion)===String(v)?' selected':'')
@@ -36752,8 +37053,8 @@ function pintarCliFix(){
 
     +'<div style="display:flex;gap:9px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap">'
       +'<button class="fx-b sec" onclick="FACT.cerrarModal(\'fact-fix-modal\')">Cancelar</button>'
-      +'<button class="fx-b sec" onclick="FACT.cerrarModal(\'fact-fix-modal\');FACT.irACliente(\''
-        +b.id+'\')">Abrir la ficha completa</button>'
+      +(b.nuevo?'':'<button class="fx-b sec" onclick="FACT.cerrarModal(\'fact-fix-modal\');FACT.irACliente(\''
+        +b.id+'\')">Abrir la ficha completa</button>')
       +'<button class="fx-b" id="fact-fix-guardar" onclick="FACT.guardarCliFix()"'
         +(listo?'':' disabled style="opacity:.45;cursor:not-allowed"')+'>'
         +'Guardar y seguir</button>'
@@ -36797,6 +37098,14 @@ function refrescarCliFix(){
 function setCliFix(campo, val){
   if(!S.cliFix) return;
   S.cliFix[campo]=val;
+  // Al escribir la cédula el tipo se ajusta solo (DIMEX = 11 o 12 dígitos), sin redibujar para no perder el cursor
+  if(campo==='identificacion'){
+    var nt=_tipoIdentPorDig(val,S.cliFix.tipo_identificacion);
+    if(String(nt)!==String(S.cliFix.tipo_identificacion)){
+      S.cliFix.tipo_identificacion=nt;
+      var sel=document.getElementById('fact-fix-tipo'); if(sel) sel.value=String(nt);
+    }
+  }
   // El tipo de identificación cambia el texto de ayuda de la cédula, así que
   // ese sí redibuja; es un desplegable y no se está escribiendo en él.
   if(campo==='tipo_identificacion') pintarCliFix();
@@ -36812,12 +37121,46 @@ async function guardarCliFix(){
   var f=faltasCliente(b);
   if(f.length){ _toast('⚠ Todavía falta: '+f.join(', ')); return; }
 
+  var digb=String(b.identificacion||'').replace(/\D/g,'');
+  if(b.nuevo){
+    var dd=(S.edit && S.edit.id===b.docId) ? S.edit : S.docs.find(function(x){ return x.id===b.docId; });
+    if(!dd){ _toast('⚠ No se encontró la proforma'); return; }
+    var emp=dd.empresa_id||S.empresaId;
+    var igual=S.clientes.find(function(x){ return x.empresa_id===emp && String(x.identificacion||'').replace(/\D/g,'')===digb; });
+    if(igual){
+      await _ligarDocACliente(dd,igual);
+      S.cliFix=null; cerrarModal('fact-fix-modal');
+      _toast('ℹ Ya existía «'+igual.nombre+'» con esa cédula: la proforma quedó ligada a esa ficha');
+      renderBody(); setTimeout(function(){ facturar(b.docId); }, 150);
+      return;
+    }
+    var nuevo={
+      id:_id('fcli'), empresa_id:emp,
+      tipo_identificacion:_tipoIdentPorDig(digb,b.tipo_identificacion), identificacion:digb,
+      nombre:String(b.nombre).trim(), correo:String(b.correo||'').trim(), correos_copia:[],
+      actividad_economica:'', cod_pais_tel:'506', telefono:String(b.telefono||'').trim(),
+      provincia:'', provincia_nombre:'', canton:'', distrito:'', barrio:'', otras_senales:'',
+      crm_cliente_id:dd.cliente_id||null, notas:'', revisar:false, revisar_motivo:null, activo:true,
+      actualizado_en:new Date().toISOString(), creado_por:((SESSION&&SESSION.nombre)||'')
+    };
+    try{
+      var rn=await DB.from('fact_clientes').upsert([nuevo],{onConflict:'id'});
+      if(rn.error) throw rn.error;
+    }catch(e){ console.error('guardarCliFix/nuevo:',e); _toast(_errTabla(e,'fact_clientes')); return; }
+    S.clientes.push(nuevo);
+    await _ligarDocACliente(dd,nuevo);
+    S.cliFix=null; cerrarModal('fact-fix-modal');
+    _toast('✅ Cliente «'+nuevo.nombre+'» creado y ligado a la proforma');
+    renderBody(); setTimeout(function(){ facturar(b.docId); }, 150);
+    return;
+  }
+
   var c=S.clientes.find(function(x){ return x.id===b.id; });
   if(!c){ _toast('⚠ No se encontró el cliente'); return; }
 
   var row={
     nombre:String(b.nombre).trim(),
-    tipo_identificacion:parseInt(b.tipo_identificacion,10)||2,
+    tipo_identificacion:_tipoIdentPorDig(digb,b.tipo_identificacion)||2,
     identificacion:String(b.identificacion||'').replace(/\D/g,''),
     correo:String(b.correo||'').trim(),
     telefono:String(b.telefono||'').trim(),
@@ -45252,6 +45595,7 @@ window.initLosas = initLosas;
           <div class="admin-table-wrap" style="margin-bottom:14px">
             <div class="admin-table-hdr" style="border-bottom-color:var(--blue)">
               <span class="ath-title">Proyectos pendientes de ejecutar</span>
+              <button id="av-pend-hist-btn" onclick="abrirPendHistorial()" style="display:none;margin-left:auto;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.35);color:#fff;border-radius:6px;padding:5px 12px;font-weight:800;cursor:pointer">📜 Histórico</button>
             </div>
             <table class="atbl">
               <thead><tr><th>Colaborador</th><th>Fecha</th><th>Factura</th><th>Cliente</th><th>Producto</th><th>Monto pendiente</th><th>Cancelado</th></tr></thead>
