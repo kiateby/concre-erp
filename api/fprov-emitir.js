@@ -215,7 +215,7 @@ async function emitir(ses, id, o) {
       moneda: r.moneda, tipo_cambio: tc || 0, iva_pct: 0,
       cond_venta: '01', plazo_credito: null, medio_pago: '01',
       condiciones: '', notas: 'Factura del proveedor N° ' + txt(r.consecutivo, 30) + ' (régimen simplificado)', texto_legal: '',
-      ref_razon: razon(r),
+      ref_razon: razon(r), ref_numero_externo: txt(r.consecutivo, 50),
       subtotal: total, descuento_total: 0, impuesto_total: 0, total: total,
       usuario_id: emisor.id, usuario_nombre: emisor.nombre,
       exportada_ventas: true, en_papelera: false,

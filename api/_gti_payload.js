@@ -595,6 +595,16 @@ function tipoDocReferido(refTipo, tipoNota) {
 // arma con el formato del manual: sucursal (3) + terminal (5) + tipo (2) +
 // número (10). El dato que el usuario reconoce —qué documento aportó el
 // vendedor— viaja en RazonNota, que admite 200 caracteres.
+// Si el documento trae el número real de la factura del vendedor (doc.ref_numero_externo), ese es el
+// NumeroRef: así sale en la FEC que se emite desde el portal de GTI. Probado en GTI y Hacienda de pruebas
+// (30-nov-2026): aceptados «18304», «0846» (ceros a la izquierda) y «A-0846» (letra y guion).
+// Solo se dejan letras, dígitos y guion; con otros signos (espacios, «/», «#») no se probó, así que se quitan.
+// Sin número válido se usa el consecutivo de 20 dígitos de antes.
+function numeroRefExterno(doc) {
+  const n = txt(doc && doc.ref_numero_externo).replace(/[^A-Za-z0-9-]/g, '').slice(0, 50);
+  return n || '';
+}
+
 function consecutivoExterno(doc, empresa) {
   const pad = (v, n) => String(v).padStart(n, '0');
   const suc = pad(ent(empresa && empresa.casa_matriz) || 1, 3);
@@ -798,7 +808,7 @@ function armar(doc, lineas, cliente, empresa, cred, extras) {
     // entregó, que no existe en GTI.
     documento.Referencia = {
       TipoDocRef: TIPO_DOC_REF.REGIMEN_ESPECIAL,
-      NumeroRef: consecutivoExterno(doc, empresa),
+      NumeroRef: numeroRefExterno(doc) || consecutivoExterno(doc, empresa),
       AccionRef: ACCION_REF.otro_documento,
       FechaRef: fechaGTI(doc.fecha),
       RazonNota: txt(doc.ref_razon || doc.notas
@@ -972,7 +982,7 @@ module.exports = {
   METODOS, TIPO_DOC, TIPO_DOC_REF, ACCION_REF, MOTIVOS_NOTA,
   COND_VENTA, MEDIO_PAGO, MONEDA, TARIFA, TARIFA_EXENTA, TARIFA_NO_SUJETO, IMP_IVA,
   ESTADO_HACIENDA,
-  codigoReferencia, tipoDocReferido, receptorDeDoc, receptor, armarCopia, consecutivoExterno,
+  codigoReferencia, tipoDocReferido, receptorDeDoc, receptor, armarCopia, consecutivoExterno, numeroRefExterno,
   unidadCod, esServicio, esServicioLinea, red, fechaGTI,
   armar, leerEmision, leerEstado, leerPdf, normalizarEstado,
   simularEmision, simularEstado, simularXml, simularPdf,
