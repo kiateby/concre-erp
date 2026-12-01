@@ -9,6 +9,7 @@
 //   variante=sin_nodo   la línea no lleva nodo de impuestos (lo que usa el ERP hoy)
 //   variante=tarifa10   nodo de IVA con tarifa 0 %, CodigoTarifa 10 (exenta)
 //   variante=tarifa11   nodo de IVA con tarifa 0 %, CodigoTarifa 11 (0 % sin derecho a crédito)
+//   variante=dimex / dimex11   factura de venta con receptor DIMEX (verifica que Hacienda lo acepta)
 //   variante=nosujeto11 / nosujeto10   igual, pero el monto va en «Total No Sujeto» y no en «Total Exento»
 //                       (así sale la FEC real que Kia emitió desde el portal de GTI)
 //
@@ -32,7 +33,12 @@ const AMBIENTE = 'pruebas';
 //   ref_ceros   NumeroRef = '0846'    (dígitos con ceros a la izquierda, como la factura real de Pollos Don Miguel)
 //   ref_letras  NumeroRef = 'A-0846'  (con letra y guion: hay proveedores que numeran así)
 const VARIANTES_REF = { ref_numero: '18304', ref_ceros: '0846', ref_letras: 'A-0846' };
-const VARIANTES = ['sin_nodo', 'tarifa10', 'tarifa11', 'nosujeto11', 'nosujeto10'].concat(Object.keys(VARIANTES_REF));
+// Receptor con DIMEX (factura electrónica normal, TipoDoc 1, IVA 13 %). La ficha se pasa a propósito con el tipo «1 Física»
+// (como estaba guardado el DIMEX de Juan Flores) para comprobar que el ERP corrige el tipo y GTI/Hacienda lo aceptan.
+//   variante=dimex    DIMEX de 12 dígitos      variante=dimex11   DIMEX de 11 dígitos
+//   (opcional &ident=NUMERO para probar con un DIMEX real; si no, se usa uno inventado)
+const VARIANTES_DIMEX = { dimex: '155800000001', dimex11: '15580000001' };
+const VARIANTES = ['sin_nodo', 'tarifa10', 'tarifa11', 'nosujeto11', 'nosujeto10'].concat(Object.keys(VARIANTES_REF), Object.keys(VARIANTES_DIMEX));
 // «sin_nodo» ya se probó el 30-nov: GTI contestó «Los Impuestos son obligatorios».
 // La factura de compra real que Kia emitió desde el portal de GTI (FEC 1488, CONCRE producción) sale con
 // «Total No Sujeto», no con «Total Exento»: por eso se prueban también las variantes «nosujeto»,
@@ -60,6 +66,20 @@ function documentoPrueba(emp, n) {
   const linea = { id: 'l1', doc_id: doc.id, orden: 0, codigo: '', descripcion: 'Prueba de compra sin IVA', unidad: 'Unid', cabys: '6332000000000',
     cantidad: 1, precio_unitario: total, descuento_pct: 0, descuento_monto: 0, iva_pct: 0, subtotal: total, impuesto: 0, total: total };
   return { doc, lineas: [linea] };
+}
+
+// Factura electrónica de venta con un receptor DIMEX (₡1.000 + 13 % de IVA)
+function documentoDimex(emp, n, ident) {
+  const hoy = hoyCR();
+  const doc = {
+    id: 'prueba-dimex', empresa_id: emp.id, tipo_doc: 'FE', consecutivo: 'FE-' + String(Date.now()).slice(-5) + (n || 0), fecha: hoy,
+    cliente_nombre: 'CLIENTE PRUEBA DIMEX', fact_cliente_id: 'prueba', moneda: 'CRC', tipo_cambio: 0, iva_pct: 13, cond_venta: '01', medio_pago: '01',
+    notas: 'PRUEBA de receptor con DIMEX (no es una venta real)', subtotal: 1000, descuento_total: 0, impuesto_total: 130, total: 1130,
+  };
+  const linea = { id: 'l1', doc_id: doc.id, orden: 0, codigo: '', descripcion: 'Prueba de receptor DIMEX', unidad: 'Unid', cabys: '6332000000000',
+    cantidad: 1, precio_unitario: 1000, descuento_pct: 0, descuento_monto: 0, iva_pct: 13, subtotal: 1000, impuesto: 130, total: 1130 };
+  const cliente = { id: 'prueba', nombre: 'CLIENTE PRUEBA DIMEX', tipo_identificacion: 1, identificacion: ident, correo: 'prueba@concrecr.com' };
+  return { doc, lineas: [linea], cliente };
 }
 
 // Aplica la variante al JSON ya armado
@@ -119,12 +139,19 @@ module.exports = async function handler(req, res) {
     if (!emp) return res.status(404).json({ ok: false, error: 'No existe la empresa ' + empresaId });
 
     const lanzar = async (v, n) => {
-      const { doc, lineas } = documentoPrueba(emp, n);
-      const cuerpo = aplicarVariante(P.armar(doc, lineas, null, emp, cred, {}), v);
+      let cuerpo;
+      if (VARIANTES_DIMEX[v]) {
+        const ident = String((req.query && req.query.ident) || '').replace(/\D/g, '') || VARIANTES_DIMEX[v];
+        const d = documentoDimex(emp, n, ident);
+        cuerpo = P.armar(d.doc, d.lineas, d.cliente, emp, cred, {});
+      } else {
+        const { doc, lineas } = documentoPrueba(emp, n);
+        cuerpo = aplicarVariante(P.armar(doc, lineas, null, emp, cred, {}), v);
+      }
       const r = await G.llamarGTI(cred, P.METODOS.emitir, { cuerpo });
       const e = P.leerEmision(r.datos);
       return { variante: v, ok: r.ok && !!e.consecutivo, http: r.status, consecutivo: e.consecutivo || null, mensaje: e.mensaje || null,
-        linea_enviada: G.sinSecretos(cuerpo.Documentos[0].Lineas[0]), referencia_enviada: G.sinSecretos(cuerpo.Documentos[0].Referencia || null), respuesta_de_gti: G.sinSecretos(r.datos) };
+        linea_enviada: G.sinSecretos(cuerpo.Documentos[0].Lineas[0]), receptor_enviado: G.sinSecretos(cuerpo.Documentos[0].Encabezado && cuerpo.Documentos[0].Encabezado.Receptor || null), referencia_enviada: G.sinSecretos(cuerpo.Documentos[0].Referencia || null), respuesta_de_gti: G.sinSecretos(r.datos) };
     };
     const vs = variante === 'todas' ? TODAS : [variante];
     const res1 = [];
@@ -139,4 +166,5 @@ module.exports = async function handler(req, res) {
   }
 };
 module.exports.documentoPrueba = documentoPrueba;
+module.exports.documentoDimex = documentoDimex;
 module.exports.aplicarVariante = aplicarVariante;

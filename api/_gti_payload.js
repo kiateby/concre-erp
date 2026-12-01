@@ -354,6 +354,19 @@ function armarCopia(principal, internos, cortesia) {
   return out.join(';');
 }
 
+// Tipo de identificación según el largo de la cédula: si el tipo guardado le calza se respeta; si no, se deduce
+// (9 = Física, 10 = Jurídica, 11 o 12 = DIMEX). Un DIMEX guardado por error como «Física» ya no viaja mal a Hacienda.
+function tipoIdentPorDigitos(ident, tipo) {
+  const rangos = { 1: [9, 9], 2: [10, 10], 3: [11, 12], 4: [10, 10] };
+  const n = String(ident || '').replace(/\D/g, '').length;
+  const t = Number(tipo) || 0, r = rangos[t];
+  if (r && n >= r[0] && n <= r[1]) return t;
+  if (n === 9) return 1;
+  if (n === 10) return 2;
+  if (n === 11 || n === 12) return 3;
+  return t;
+}
+
 function receptor(cli, doc, extraCopia) {
   if (!cli) throw new Error('El documento no tiene cliente de facturación ligado.');
   const esCompra = doc && doc.tipo_doc === 'FEC';
@@ -365,7 +378,7 @@ function receptor(cli, doc, extraCopia) {
 
   const r = {
     Nombre: txt(cli.nombre || (doc && doc.cliente_nombre), 100),
-    TipoIdent: Number(cli.tipo_identificacion || (esCompra ? 1 : 2)),
+    TipoIdent: tipoIdentPorDigitos(ident, cli.tipo_identificacion || (esCompra ? 1 : 2)),
     Identificacion: ident.slice(0, 20),
   };
 
@@ -982,7 +995,7 @@ module.exports = {
   METODOS, TIPO_DOC, TIPO_DOC_REF, ACCION_REF, MOTIVOS_NOTA,
   COND_VENTA, MEDIO_PAGO, MONEDA, TARIFA, TARIFA_EXENTA, TARIFA_NO_SUJETO, IMP_IVA,
   ESTADO_HACIENDA,
-  codigoReferencia, tipoDocReferido, receptorDeDoc, receptor, armarCopia, consecutivoExterno, numeroRefExterno,
+  codigoReferencia, tipoDocReferido, receptorDeDoc, receptor, tipoIdentPorDigitos, armarCopia, consecutivoExterno, numeroRefExterno,
   unidadCod, esServicio, esServicioLinea, red, fechaGTI,
   armar, leerEmision, leerEstado, leerPdf, normalizarEstado,
   simularEmision, simularEstado, simularXml, simularPdf,
