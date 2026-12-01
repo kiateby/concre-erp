@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261201002000';
+var APP_BUILD='20261201004000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -6074,13 +6074,30 @@ var FPV_MAX_PAGINAS = 6;
 function fpvNormCed(t) { return String(t == null ? '' : t).replace(/[^0-9A-Za-z]/g, ''); }
 function fpvNormCons(t) { return fpvNormCed(t).toUpperCase().replace(/^0+(?=.)/, ''); }
 // Cédula de Costa Rica: 9 dígitos física · 10 jurídica (o NITE) · 11-12 DIMEX
+// Muchos proveedores escriben su cédula física sin los ceros: 1-111-111 en vez de 1-0111-0111.
+// La cédula física es 1-4-4 (provincia, tomo, asiento): si viene con separadores en 3 grupos y el
+// 2.º y el 3.º tienen menos de 4 dígitos, se rellenan con ceros al frente. Sin separadores no se
+// puede saber dónde faltan los ceros, así que no se adivina. Las jurídicas (3-101-xxxxxx) traen
+// 6 dígitos al final y no se tocan; con 3 dígitos en el medio y empezando en 3 o 4 tampoco
+// (podrían ser 3-101 / 3-102 / 4-000), para no inventar.
+function fpvCompletarCedula(t) {
+  var raw = String(t == null ? '' : t).trim(), g = raw.split(/[^0-9]+/).filter(function (x) { return x !== ''; });
+  var d = raw.replace(/\D/g, '');
+  if (g.length === 3 && g[0].length === 1 && g[1].length <= 4 && g[2].length <= 4 && d.length < 9 && !((g[0] === '3' || g[0] === '4') && g[1].length === 3)) {
+    var a = ('0000' + g[1]).slice(-4), b = ('0000' + g[2]).slice(-4);
+    return { digitos: g[0] + a + b, completada: true, original: g.join('-'), formato: g[0] + '-' + a + '-' + b };
+  }
+  return { digitos: d, completada: false, original: raw, formato: d.length === 9 ? d[0] + '-' + d.slice(1, 5) + '-' + d.slice(5) : d };
+}
 function fpvCedulaInfo(t) {
-  var d = String(t == null ? '' : t).replace(/\D/g, '');
+  var c = fpvCompletarCedula(t), d = c.digitos;
   if (!d) return { digitos: '', ok: false, tipo: '', msg: '' };
-  if (d.length === 9) return { digitos: d, ok: true, tipo: 'Persona física', msg: '' };
-  if (d.length === 10) return { digitos: d, ok: true, tipo: 'Persona jurídica / NITE', msg: '' };
-  if (d.length === 11 || d.length === 12) return { digitos: d, ok: true, tipo: 'DIMEX', msg: '' };
-  return { digitos: d, ok: false, tipo: '', msg: d.length < 9 ? 'Faltan dígitos: la cédula tiene al menos 9.' : 'Sobran dígitos: la cédula tiene como máximo 12.' };
+  var base = { completada: c.completada, original: c.original, formato: c.formato };
+  function r(o) { for (var k in base) o[k] = base[k]; return o; }
+  if (d.length === 9) return r({ digitos: d, ok: true, tipo: 'Persona física', msg: '' });
+  if (d.length === 10) return r({ digitos: d, ok: true, tipo: 'Persona jurídica / NITE', msg: '' });
+  if (d.length === 11 || d.length === 12) return r({ digitos: d, ok: true, tipo: 'DIMEX', msg: '' });
+  return r({ digitos: d, ok: false, tipo: '', msg: d.length < 9 ? 'Faltan dígitos: la cédula tiene al menos 9. Si el proveedor la escribió sin ceros, póngala con guiones (ej. 1-111-111) y se completa sola.' : 'Sobran dígitos: la cédula tiene como máximo 12.' });
 }
 function fpvParseMonto(t) {
   var s = String(t == null ? '' : t).replace(/[^\d.,\-]/g, '');
@@ -6117,7 +6134,7 @@ function _fpvPrompt(cats) {
     '3. "cita" = el texto tal como aparece en la factura (para que una persona lo compare).\n' +
     '4. Fechas: Costa Rica escribe día/mes/año. Devuélvelas como AAAA-MM-DD.\n' +
     '5. Montos: devuelve un número (sin símbolo). En Costa Rica el punto o la coma pueden ser miles o decimales: decide por el contexto (₡12.500,00 = 12500). monto_total es el TOTAL A PAGAR con impuestos, no el subtotal.\n' +
-    '6. proveedor_cedula: solo dígitos (9 a 12). Si la factura trae varias cédulas, es la del que EMITE (vende), no la del cliente.\n' +
+    '6. proveedor_cedula: TAL COMO ESTÁ IMPRESA, con sus guiones y sin agregar ni quitar ceros (ej. "2-350-837" o "3-101-846556"). Si la factura trae varias cédulas, es la del que EMITE (vende), no la del cliente.\n' +
     '7. consecutivo: el número de factura o tiquete impreso por el proveedor, tal cual (conserva los ceros).\n' +
     '8. moneda: "CRC" (colones, ₡) o "USD" (dólares, $).\n' +
     '9. categoria: elige UNA de estas o null si ninguna calza: ' + (cats.length ? cats.map(function (c) { return '"' + c.id + '" (' + c.nombre + ')'; }).join(', ') : '(no hay categorías configuradas)') + '.\n' +
@@ -6159,13 +6176,13 @@ function fpvMapearIA(ia, cats) {
   function campo(k) { var x = ia[k]; return x && typeof x === 'object' ? x : { valor: x == null ? null : x, confianza: 'baja' }; }
   function nivel(x) { return x.confianza === 'alta' || x.confianza === 'media' || x.confianza === 'baja' ? x.confianza : 'baja'; }
   var n = campo('proveedor_nombre'); if (n.valor) { f.nombre = String(n.valor).trim(); conf.nombre = nivel(n); cita.nombre = n.cita || ''; }
-  var c = campo('proveedor_cedula'); if (c.valor) { var ci = fpvCedulaInfo(c.valor); if (ci.digitos) { f.cedula = ci.digitos; conf.cedula = ci.ok ? nivel(c) : 'baja'; cita.cedula = c.cita || ''; } }
+  var c = campo('proveedor_cedula'), cedAviso = ''; if (c.valor) { var ci = fpvCedulaInfo(c.valor); if (!ci.completada && !ci.ok && c.cita) { var ci2 = fpvCedulaInfo(c.cita); if (ci2.ok || ci2.completada) ci = ci2; } if (ci.digitos) { f.cedula = ci.digitos; conf.cedula = ci.ok ? nivel(c) : 'baja'; cita.cedula = c.cita || ''; if (ci.completada && ci.ok) { cedAviso = 'La factura trae la cédula como ' + ci.original + '. Se completó con ceros: ' + ci.formato + '.'; if (conf.cedula === 'alta') conf.cedula = 'media'; } } }
   var s = campo('consecutivo'); if (s.valor) { f.consecutivo = String(s.valor).trim(); conf.consecutivo = nivel(s); cita.consecutivo = s.cita || ''; }
   var d = campo('fecha'); if (d.valor) { var iso = fpvFechaISO(d.valor); if (iso) { f.fecha = iso; conf.fecha = nivel(d); cita.fecha = d.cita || ''; } }
   var mo = campo('moneda'); if (mo.valor === 'USD' || mo.valor === 'CRC') { f.moneda = mo.valor; conf.moneda = nivel(mo); } else conf.moneda = 'baja';
   var t = campo('monto_total'); if (t.valor != null && t.valor !== '') { var num = typeof t.valor === 'number' ? t.valor : fpvParseMonto(t.valor); if (num != null && num > 0) { f.monto = String(num); conf.monto = nivel(t); cita.monto = t.cita || ''; } }
   var k = campo('categoria'); if (k.valor && cats.some(function (x) { return x.id === k.valor; })) { f.categoria = k.valor; conf.categoria = nivel(k); }
-  return { f: f, conf: conf, cita: cita, esFactura: ia.es_factura !== false, legible: ia.legible !== false, obs: String(ia.observaciones || '') };
+  return { f: f, conf: conf, cita: cita, esFactura: ia.es_factura !== false, legible: ia.legible !== false, obs: String(ia.observaciones || ''), cedAviso: cedAviso };
 }
 
 // ── Recorte inteligente: la IA señala las 4 esquinas del papel ─────────────
@@ -6384,14 +6401,14 @@ async function fpsLeer() {
   var cats = _fpsCats(), m;
   try { var ia = await _fpvLlamarIA(_fps.paginas.map(function (p) { return p.blob; }), cats); _fps.ia = ia; m = fpvMapearIA(ia, cats); }
   catch (e) { _fps.iaError = String((e && e.message) || e); _fps.ia = null; m = fpvMapearIA({}, cats); }
-  _fps.f = m.f; _fps.conf = m.conf; _fps.cita = m.cita; _fps.leida = m;
+  _fps.f = m.f; _fps.conf = m.conf; _fps.cita = m.cita; _fps.leida = m; _fps.cedAviso = m.cedAviso || '';
   var prov = _fpsBuscarProveedor(_fps.f.cedula);
   if (prov) { if (!_fps.f.nombre) _fps.f.nombre = prov.nombre; if (prov.actividad_economica) _fps.f.actividad = prov.actividad_economica; if (!_fps.f.categoria && prov.categoria_default) { _fps.f.categoria = prov.categoria_default; _fps.conf.categoria = 'media'; } }
   _fps.fase = 'validar'; _fps.imgs = _fps.paginas; _fpsPintar();
   if (fpvCedulaInfo(_fps.f.cedula).ok) fpsConsultarHacienda(true);
   _fpsRevisarDup();
 }
-function _fpsBuscarProveedor(ced) { var n = fpvNormCed(ced); if (!n) return null; for (var i = 0; i < _fps.provs.length; i++) if (_fps.provs[i].identificacion_norm === n) return _fps.provs[i]; return null; }
+function _fpsBuscarProveedor(ced) { var n = fpvCedulaInfo(ced).digitos; if (!n) return null; for (var i = 0; i < _fps.provs.length; i++) if (_fps.provs[i].identificacion_norm === n) return _fps.provs[i]; return null; }
 
 // ── 5. Validación ───────────────────────────────────────────────────────────
 function _fpsCampoClase(k) { var c = _fps.conf[k]; return c === 'baja' ? 'dudoso' : c === 'media' ? 'revisar' : (!_fps.f[k] && k !== 'moneda' && k !== 'actividad' && k !== 'categoria') ? 'vacio' : ''; }
@@ -6409,7 +6426,7 @@ function _fpsHtmlValidar() {
   // proveedor
   h += '<label>Proveedor</label><input id="fpo-nombre" class="' + _fpsCampoClase('nombre') + '" type="text" value="' + _fpvEsc(f.nombre) + '" autocomplete="off" oninput="fpsSet(\'nombre\',this.value)" placeholder="Nombre del proveedor">' +
     '<div id="fpo-sug"></div>';
-  h += '<label>Cédula del proveedor</label><div class="fpo-fila"><input id="fpo-cedula" class="' + _fpsCampoClase('cedula') + '" type="text" inputmode="numeric" value="' + _fpvEsc(f.cedula) + '" oninput="fpsSet(\'cedula\',this.value)" onblur="fpsConsultarHacienda(false)" placeholder="Solo números" style="flex:1">' +
+  h += '<label>Cédula del proveedor</label><div class="fpo-fila"><input id="fpo-cedula" class="' + _fpsCampoClase('cedula') + '" type="text" inputmode="decimal" value="' + _fpvEsc(f.cedula) + '" oninput="fpsSet(\'cedula\',this.value)" onblur="fpsCedulaListo()" placeholder="Ej. 1-0234-0567 o 1-111-111" style="flex:1">' +
     '<button class="fpo-btn gris" onclick="fpsConsultarHacienda(false)">🔎 Hacienda</button></div><div id="fpo-ced-msg"></div><div id="fpo-hac"></div>';
   h += '<label>Consecutivo (número de la factura)</label><input id="fpo-cons" class="' + _fpsCampoClase('consecutivo') + '" type="text" value="' + _fpvEsc(f.consecutivo) + '" oninput="fpsSet(\'consecutivo\',this.value)" placeholder="Como aparece impreso">';
   h += '<div class="fpo-fila"><div style="flex:1"><label>Fecha</label><input id="fpo-fecha" class="' + _fpsCampoClase('fecha') + '" type="date" value="' + _fpvEsc(f.fecha) + '" oninput="fpsSet(\'fecha\',this.value)"></div>' +
@@ -6427,7 +6444,7 @@ function _fpsPintarEstado() {
   if ((el = document.getElementById('fpo-cat'))) el.innerHTML = cats.length ? cats.map(function (c) { return '<button class="fpo-chip' + (f.categoria === c.id ? ' sel' : '') + '" onclick="fpsSet(\'categoria\',\'' + _fpvEsc(c.id) + '\',true)">' + _fpvEsc(c.nombre) + '</button>'; }).join('')
     : '<span class="fpo-s">No hay categorías configuradas. El superadmin las crea en ⚙ Configuración.</span>';
   var ci = fpvCedulaInfo(f.cedula);
-  if ((el = document.getElementById('fpo-ced-msg'))) el.innerHTML = !f.cedula ? '<div class="fpo-s">Sin cédula no se puede emitir la factura de compra.</div>' : ci.ok ? '<div class="fpo-s ok">✔ ' + ci.tipo + '</div>' : '<div class="fpo-s mal">✖ ' + _fpvEsc(ci.msg) + '</div>';
+  if ((el = document.getElementById('fpo-ced-msg'))) el.innerHTML = !f.cedula ? '<div class="fpo-s">Sin cédula no se puede emitir la factura de compra.</div>' : ci.ok ? '<div class="fpo-s ok">✔ ' + ci.tipo + (ci.completada ? ' · ' + _fpvEsc(ci.formato) : '') + '</div>' + (_fps.cedAviso ? '<div class="fpo-s">ℹ ' + _fpvEsc(_fps.cedAviso) + ' Revise que sea correcta.</div>' : '') : '<div class="fpo-s mal">✖ ' + _fpvEsc(ci.msg) + '</div>';
   if ((el = document.getElementById('fpo-sug'))) el.innerHTML = _fpsSugerencias();
   if ((el = document.getElementById('fpo-hac'))) el.innerHTML = _fpsHtmlHacienda();
   if ((el = document.getElementById('fpo-dup'))) el.innerHTML = _fpsHtmlDup();
@@ -6446,12 +6463,23 @@ function fpsElegirProveedor(norm) {
 function fpsSet(k, v, repintar) {
   _fps.f[k] = v; _fps.conf[k] = 'manual';
   if (k === 'nombre') _fps.sugOculta = false;
-  if (k === 'cedula') { _fps.hac = null; var p = _fpsBuscarProveedor(v); if (p && !_fps.f.actividad && p.actividad_economica) _fps.f.actividad = p.actividad_economica; }
+  if (k === 'cedula') { _fps.hac = null; _fps.cedAviso = ''; var p = _fpsBuscarProveedor(v); if (p && !_fps.f.actividad && p.actividad_economica) _fps.f.actividad = p.actividad_economica; }
   if (k === 'monto' || k === 'cedula' || k === 'consecutivo') { _fps.confirmaDistinto = false; _fpsRevisarDupEspera(); }
   if (k === 'actividad' && !repintar) { var b = document.getElementById('fpo-botones'); if (b) b.innerHTML = _fpsHtmlBotones(); return; }   // no se redibuja la casilla en la que se escribe
   _fpsPintarEstado();
 }
 
+// Al salir del campo: si la cédula viene sin ceros (1-111-111) se completa (1-0111-0111) y se avisa
+function fpsCedulaListo() {
+  var ci = fpvCedulaInfo(_fps.f.cedula);
+  if (ci.completada && ci.ok) {
+    _fps.f.cedula = ci.formato; _fps.cedAviso = 'Escrita como ' + ci.original + '. Se completó con ceros: ' + ci.formato + '.';
+    var el = document.getElementById('fpo-cedula'); if (el) el.value = ci.formato;
+    var p = _fpsBuscarProveedor(ci.digitos); if (p) { if (!_fps.f.actividad && p.actividad_economica) _fps.f.actividad = p.actividad_economica; }
+    _fps.confirmaDistinto = false; _fpsRevisarDupEspera(); _fpsPintarEstado();
+  }
+  fpsConsultarHacienda(false);
+}
 // Hacienda: nombre y actividad económica del proveedor
 async function fpsConsultarHacienda(silencioso) {
   var ci = fpvCedulaInfo(_fps.f.cedula); if (!ci.ok) { if (!silencioso) toast('⚠ Escriba primero una cédula válida.'); return; }
@@ -6550,7 +6578,7 @@ async function fpsGuardar() {
       if (up2.error) throw new Error('No se pudo subir el PDF: ' + up2.error.message);
       imagenes.push({ tipo: 'pdf', path: rpdf });
     }
-    var norm = fpvNormCed(f.cedula), fila = {
+    var norm = ci.digitos, fila = {
       empresa_id: _fps.empId, estado: 'Por validar', proveedor_id: norm ? 'prov-' + norm : null, proveedor_cedula: ci.digitos || null, proveedor_nombre: f.nombre || null,
       actividad_economica: f.actividad || null, consecutivo: f.consecutivo || null, fecha_factura: fpvFechaISO(f.fecha) || null, moneda: f.moneda, monto_total: monto, categoria: f.categoria || null,
       imagenes: imagenes, duplicado_aviso: (_fps.dup.distinto.length && _fps.confirmaDistinto) ? { confirmado: true, de: _fps.dup.distinto.map(function (x) { return { id: x.id, fecha: x.fecha, usuario: x.usuario, monto: x.monto }; }) } : null
