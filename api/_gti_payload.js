@@ -132,6 +132,11 @@ const TARIFA = {
   0.5:  9,
 };
 const TARIFA_EXENTA = 10;
+// «No sujeto» (compras al régimen simplificado): la línea lleva el nodo de IVA con
+// tarifa 11 («0 % sin derecho a crédito») y su monto va en los totales de «no sujeto».
+// Verificado con GTI y Hacienda en pruebas (30-nov-2026): aceptada. Con tarifa 11 GTI
+// exige la línea en TotalServNoSujeto, y con tarifa 10 exige TotalServExento.
+const TARIFA_NO_SUJETO = 11;
 
 // ── Tabla 14 · SituacionEnvio ───────────────────────────────────────────────
 const SITUACION_NORMAL = 1;
@@ -500,7 +505,8 @@ function linea(l, i, doc) {
   // ── Impuesto ──
   // Sin IVA la línea es EXENTA y no lleva nodo de impuestos: el manual define
   // «exento» justamente como la línea que no tiene código de impuesto.
-  const pct = Number(l.iva_pct != null ? l.iva_pct : (doc.iva_pct != null ? doc.iva_pct : 13));
+  const noSujeto = l.no_sujeto === true;
+  const pct = noSujeto ? 0 : Number(l.iva_pct != null ? l.iva_pct : (doc.iva_pct != null ? doc.iva_pct : 13));
   // El porcentaje exonerado nunca puede pasar de la tarifa de la línea.
   // Hacienda declara el porcentaje exonerado como entero: se redondea ANTES de
   // calcular el monto, para que MontoExonerado y PorcentajeExonerado cuadren.
@@ -534,6 +540,9 @@ function linea(l, i, doc) {
       if (txt(l.exo_inciso))   imp.Exoneracion.Inciso   = txt(l.exo_inciso, 10);
     }
     o.Impuestos = [imp];
+  } else if (noSujeto) {
+    // GTI rechaza una línea sin nodo de impuestos («Los Impuestos son obligatorios»).
+    o.Impuestos = [{ CodigoImp: IMP_IVA, PorcentajeImp: 0, MontoImp: 0, CodigoTarifa: TARIFA_NO_SUJETO }];
   }
 
   // Lo que sigue no viaja: son las cifras con que se arma Totales.
@@ -546,7 +555,8 @@ function linea(l, i, doc) {
     pctExo: pctExo,
     montoImp: montoImp,
     montoExo: montoExo,
-    exento: !(pct > 0),
+    exento: !(pct > 0) && !noSujeto,
+    noSujeto: noSujeto,
   };
   return o;
 }
@@ -605,6 +615,7 @@ function armar(doc, lineas, cliente, empresa, cred, extras) {
   const T = {
     servGravado: 0, servExento: 0, servExonerado: 0,
     mercaGravada: 0, mercaExenta: 0, mercaExonerada: 0,
+    servNoSujeto: 0, mercaNoSujeta: 0,
     descuento: 0, impuesto: 0, exonerado: 0,
   };
 
@@ -616,7 +627,9 @@ function armar(doc, lineas, cliente, empresa, cred, extras) {
 
     // Los baldes de Totales se arman con MontoTotal (antes del descuento):
     // el descuento se resta aparte, en TotalVentaNeta.
-    if (c.exento) {
+    if (c.noSujeto) {
+      if (c.servicio) T.servNoSujeto += c.montoTotal; else T.mercaNoSujeta += c.montoTotal;
+    } else if (c.exento) {
       if (c.servicio) T.servExento += c.montoTotal; else T.mercaExenta += c.montoTotal;
     } else if (c.pctExo > 0 && c.pct > 0) {
       const parte = Math.min(1, c.pctExo / c.pct);
@@ -631,7 +644,8 @@ function armar(doc, lineas, cliente, empresa, cred, extras) {
   const totalGravado   = d2(T.servGravado + T.mercaGravada);
   const totalExento    = d2(T.servExento + T.mercaExenta);
   const totalExonerado = d2(T.servExonerado + T.mercaExonerada);
-  const totalVenta     = d2(totalGravado + totalExento + totalExonerado);
+  const totalNoSujeto  = d2(T.servNoSujeto + T.mercaNoSujeta);
+  const totalVenta     = d2(totalGravado + totalExento + totalExonerado + totalNoSujeto);
   const totalDescuento = d2(T.descuento);
   const totalVentaNeta = d2(totalVenta - totalDescuento);
   const totalImpuesto  = d2(T.impuesto - T.exonerado);
@@ -665,6 +679,11 @@ function armar(doc, lineas, cliente, empresa, cred, extras) {
     TotalExento:         totalExento,
     TotalExonerado:      totalExonerado,
     TotalDescuento:      totalDescuento,
+    TotalNoSujeto:       totalNoSujeto,
+    TotalServNoSujeto:   d2(T.servNoSujeto),
+    // Para mercancías GTI no dio el nombre exacto: van los dos que se conocen.
+    TotalMercaNoSujeta:  d2(T.mercaNoSujeta),
+    TotalMercNoSujeta:   d2(T.mercaNoSujeta),
   };
   for (const k of Object.keys(siTiene)) {
     if (siTiene[k]) Totales[k] = siTiene[k];
@@ -951,7 +970,7 @@ function simularPdf() {
 
 module.exports = {
   METODOS, TIPO_DOC, TIPO_DOC_REF, ACCION_REF, MOTIVOS_NOTA,
-  COND_VENTA, MEDIO_PAGO, MONEDA, TARIFA, TARIFA_EXENTA, IMP_IVA,
+  COND_VENTA, MEDIO_PAGO, MONEDA, TARIFA, TARIFA_EXENTA, TARIFA_NO_SUJETO, IMP_IVA,
   ESTADO_HACIENDA,
   codigoReferencia, tipoDocReferido, receptorDeDoc, receptor, armarCopia, consecutivoExterno,
   unidadCod, esServicio, esServicioLinea, red, fechaGTI,

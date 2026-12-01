@@ -228,8 +228,9 @@ async function emitir(ses, id, o) {
       id: 'fl-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), doc_id: docId, orden: 0, catalogo_id: null, codigo: '',
       descripcion: descripcionLinea(r, cfg.categorias), detalle: '', unidad: 'Unid', cabys: txt(r.cabys),
       cantidad: 1, precio_unitario: total, descuento_pct: 0, descuento_monto: 0,
-      // Régimen simplificado: SIN IVA. El motor trata una línea de 0 % como exenta (sin nodo de impuestos)
-      iva_pct: 0, subtotal: total, impuesto: 0, total: total,
+      // Régimen simplificado: NO SUJETO (así lo declara GTI en estas compras): nodo de IVA con tarifa 11
+      // y el monto en «Total No Sujeto». Aceptado por GTI y Hacienda en pruebas el 30-nov-2026.
+      no_sujeto: true, iva_pct: 0, subtotal: total, impuesto: 0, total: total,
       venta_categoria: null, venta_grupo: null, venta_id: null, exportada: true, creado_en: ahora,
     }]);
 
