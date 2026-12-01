@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261201013000';
+var APP_BUILD='20261201023000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -6123,6 +6123,22 @@ function fpvUuid() {
   return (Date.now().toString(36) + Math.random().toString(36).slice(2, 10)).slice(0, 20);
 }
 function fpvActividadOk(t) { return /^\d{4,6}(\.\d)?$/.test(String(t || '').trim()); }
+// CABYS: 13 dígitos; y lo que la IA dice que se compró (para buscarlo en el catálogo)
+function fpvCabysOk(t) { return /^\d{13}$/.test(String(t == null ? '' : t).trim()); }
+function _fpvPromptCabys() {
+  return 'Eres un clasificador del catálogo CABYS de Costa Rica (Hacienda). Te doy QUÉ SE COMPRÓ y una lista de códigos CABYS REALES del catálogo, uno por línea con el formato «código | descripción». ' +
+    'Escoge el código que mejor describe lo que se compró. Reglas: (1) SOLO puedes escoger un código de la lista, nunca inventar uno. (2) Prefiere el más específico que calce con lo comprado y no uno de otra cosa solo por compartir una palabra ' +
+    '(por ejemplo «restauración de diente» no es un restaurante). (3) Si ninguno corresponde, responde {"codigo":null}. ' +
+    'Responde SOLO un JSON, sin texto extra: {"codigo":"0000000000000","confianza":"alta|media|baja"}.';
+}
+function fpvGasto(ia) {
+  var g = ia && typeof ia === 'object' && ia.gasto && typeof ia.gasto === 'object' ? ia.gasto : {};
+  var t = Array.isArray(g.terminos) ? g.terminos : (typeof g.terminos === 'string' ? g.terminos.split(/[,;]/) : []);
+  t = t.map(function (x) { return String(x == null ? '' : x).trim(); }).filter(function (x) { return x.length >= 2; }).slice(0, 4);
+  var d = String(g.descripcion || '').trim().slice(0, 200);
+  if (!t.length && d) t = d.split(/[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+/).filter(function (x) { return x.length >= 4; }).slice(0, 3);
+  return { descripcion: d, terminos: t, confianza: g.confianza === 'alta' || g.confianza === 'media' || g.confianza === 'baja' ? g.confianza : 'media' };
+}
 
 // ── IA ──────────────────────────────────────────────────────────────────────
 function _fpvPrompt(cats) {
@@ -6138,10 +6154,11 @@ function _fpvPrompt(cats) {
     '6. proveedor_cedula: TAL COMO ESTÁ IMPRESA, con sus guiones y sin agregar ni quitar ceros (ej. "2-350-837" o "3-101-846556"). Si la factura trae varias cédulas, es la del que EMITE (vende), no la del cliente.\n' +
     '7. consecutivo: el número de factura o tiquete impreso por el proveedor, tal cual (conserva los ceros). Suele estar impreso en rojo junto a "No".\n' +
     '8. moneda: "USD" SOLO si la factura dice claramente dólares, US$, $ o USD. Si no indica moneda (lo normal), es "CRC" (colones, ₡ o ¢) con confianza "alta".\n' +
-    '9. categoria: elige UNA de estas o null si ninguna calza: ' + (cats.length ? cats.map(function (c) { return '"' + c.id + '" (' + c.nombre + ')'; }).join(', ') : '(no hay categorías configuradas)') + '.\n' +
+    '9. categoria: elige UNA de estas SOLO si la compra encaja con claridad (por ejemplo comida servida en una soda o restaurante, un peaje, una noche de hotel); si es otra cosa (pulpería, supermercado, ferretería, combustible, repuestos, papelería…) pon null: '  + (cats.length ? cats.map(function (c) { return '"' + c.id + '" (' + c.nombre + ')'; }).join(', ') : '(no hay categorías configuradas)') + '.\n' +
     '10. es_factura: false si la imagen no es una factura o tiquete de compra. legible: false si no se puede leer.\n' +
+    '11. gasto: QUÉ SE COMPRÓ, para clasificarlo en el catálogo de Hacienda. "descripcion": en pocas palabras (ej. "almuerzo en soda", "compras de abarrotes en pulpería", "paso por peaje", "una noche de hospedaje"); si hay varios productos usa el principal o el de mayor monto. "terminos": de 2 a 4 palabras clave en singular, de lo más específico a lo más general, como las escribe Hacienda (ej. ["arroz","abarrotes"], ["restaurante"], ["peaje"], ["alojamiento"]).\n' +
     'proveedor_nombre: el nombre COMERCIAL o razón social tal como está impreso arriba en la factura (ej. "Mayda Corrales Arias (Pollos Don Miguel)"). No es necesario que sea el nombre legal: ese lo trae Hacienda por la cédula.\n' +
-    'FORMATO: {"es_factura":true,"legible":true,"proveedor_nombre":{"valor":"","confianza":"","cita":""},"proveedor_cedula":{...},"consecutivo":{...},"fecha":{...},"moneda":{...},"monto_total":{...},"categoria":{...},"observaciones":"texto corto si algo llama la atención"}';
+    'FORMATO: {"es_factura":true,"legible":true,"proveedor_nombre":{"valor":"","confianza":"","cita":""},"proveedor_cedula":{...},"consecutivo":{...},"fecha":{...},"moneda":{...},"monto_total":{...},"categoria":{...},"gasto":{"descripcion":"","terminos":["",""],"confianza":""},"observaciones":"texto corto si algo llama la atención"}';
 }
 function _fpvLeerJSON(texto) {
   var t = String(texto || '').replace(/```json|```/g, '').trim(), a = t.indexOf('{'), b = t.lastIndexOf('}');
@@ -6174,7 +6191,7 @@ async function _fpvLlamarIA(blobs, cats) {
 // De la respuesta de la IA al formulario. Lo dudoso se marca para que la persona lo revise.
 function fpvMapearIA(ia, cats) {
   ia = ia && typeof ia === 'object' ? ia : {};
-  var f = { nombre: '', comercial: '', cedula: '', actividad: '', consecutivo: '', fecha: '', moneda: 'CRC', monto: '', categoria: '' }, conf = {}, cita = {};
+  var f = { nombre: '', comercial: '', cedula: '', actividad: '', consecutivo: '', fecha: '', moneda: 'CRC', monto: '', categoria: '', cabys: '', cabysDesc: '' }, conf = {}, cita = {};
   function campo(k) { var x = ia[k]; return x && typeof x === 'object' ? x : { valor: x == null ? null : x, confianza: 'baja' }; }
   function nivel(x) { return x.confianza === 'alta' || x.confianza === 'media' || x.confianza === 'baja' ? x.confianza : 'baja'; }
   // El nombre impreso en la factura es el COMERCIAL (solo para el reporte). El nombre legal lo trae Hacienda por la cédula.
@@ -6188,7 +6205,7 @@ function fpvMapearIA(ia, cats) {
   var mo = campo('moneda'); if (mo.valor === 'USD') { f.moneda = 'USD'; conf.moneda = nivel(mo); } else { f.moneda = 'CRC'; conf.moneda = 'alta'; }
   var t = campo('monto_total'); if (t.valor != null && t.valor !== '') { var num = typeof t.valor === 'number' ? t.valor : fpvParseMonto(t.valor); if (num != null && num > 0) { f.monto = String(num); conf.monto = nivel(t); cita.monto = t.cita || ''; } }
   var k = campo('categoria'); if (k.valor && cats.some(function (x) { return x.id === k.valor; })) { f.categoria = k.valor; conf.categoria = nivel(k); }
-  return { f: f, conf: conf, cita: cita, esFactura: ia.es_factura !== false, legible: ia.legible !== false, obs: String(ia.observaciones || ''), cedAviso: cedAviso };
+  return { f: f, conf: conf, cita: cita, esFactura: ia.es_factura !== false, legible: ia.legible !== false, obs: String(ia.observaciones || ''), cedAviso: cedAviso, gasto: fpvGasto(ia) };
 }
 
 // ── Recorte inteligente: la IA señala las 4 esquinas del papel ─────────────
@@ -6250,7 +6267,7 @@ async function _fpvBordesIA(cv) {
 var _fps = null;
 function _fpsNuevo(empId) {
   return { empId: empId, fase: 'captura', paginas: [], foto: null, esq: null, encontrado: false, arrastre: -1, calidad: [], previa: null,
-    f: { nombre: '', comercial: '', cedula: '', actividad: '', consecutivo: '', fecha: '', moneda: 'CRC', monto: '', categoria: '' }, conf: {}, cita: {}, ia: null, iaError: '',
+    f: { nombre: '', comercial: '', cedula: '', actividad: '', consecutivo: '', fecha: '', moneda: 'CRC', monto: '', categoria: '', cabys: '', cabysDesc: '' }, cabysOrigen: '', cabysEstado: '', conf: {}, cita: {}, ia: null, iaError: '',
     provs: [], hac: null, hacCargando: false, dup: { igual: null, distinto: [] }, dupToken: 0, confirmaDistinto: false, guardando: false, editarId: null, msg: '' };
 }
 function _fpsOv() {
@@ -6413,6 +6430,7 @@ async function fpsLeer() {
   _fps.fase = 'validar'; _fps.imgs = _fps.paginas; _fpsPintar();
   if (fpvCedulaInfo(_fps.f.cedula).ok) fpsConsultarHacienda(true);
   _fpsRevisarDup();
+  fpsCabysAuto();
 }
 function _fpsBuscarProveedor(ced) { var n = fpvCedulaInfo(ced).digitos; if (!n) return null; for (var i = 0; i < _fps.provs.length; i++) if (_fps.provs[i].identificacion_norm === n) return _fps.provs[i]; return null; }
 
@@ -6440,6 +6458,7 @@ function _fpsHtmlValidar() {
     '<div style="flex:1"><label>Monto total</label><input id="fpo-monto" class="' + _fpsCampoClase('monto') + '" type="text" inputmode="decimal" value="' + _fpvEsc(f.monto) + '" oninput="fpsSet(\'monto\',this.value)" placeholder="0.00"></div></div>';
   h += '<label>Moneda</label><div class="fpo-fila" id="fpo-mon"></div>';
   h += '<label>Categoría</label><div class="fpo-fila" id="fpo-cat"></div>';
+  h += '<label>CABYS <small>(código de Hacienda de lo que se compró; se elige solo)</small></label><div id="fpo-cabys"></div>';
   h += '<div id="fpo-dup"></div><div id="fpo-botones"></div></div></div>';
   return h;
 }
@@ -6450,6 +6469,7 @@ function _fpsPintarEstado() {
   var cats = _fpsCats();
   if ((el = document.getElementById('fpo-cat'))) el.innerHTML = cats.length ? cats.map(function (c) { return '<button class="fpo-chip' + (f.categoria === c.id ? ' sel' : '') + '" onclick="fpsSet(\'categoria\',\'' + _fpvEsc(c.id) + '\',true)">' + _fpvEsc(c.nombre) + '</button>'; }).join('')
     : '<span class="fpo-s">No hay categorías configuradas. El superadmin las crea en ⚙ Configuración.</span>';
+  _fpsPintarCabys();
   var ci = fpvCedulaInfo(f.cedula);
   if ((el = document.getElementById('fpo-ced-msg'))) el.innerHTML = !f.cedula ? '<div class="fpo-s">Sin cédula no se puede emitir la factura de compra.</div>' : ci.ok ? '<div class="fpo-s ok">✔ ' + ci.tipo + (ci.completada ? ' · ' + _fpvEsc(ci.formato) : '') + '</div>' + (_fps.cedAviso ? '<div class="fpo-s">ℹ ' + _fpvEsc(_fps.cedAviso) + ' Revise que sea correcta.</div>' : '') : '<div class="fpo-s mal">✖ ' + _fpvEsc(ci.msg) + '</div>';
   if ((el = document.getElementById('fpo-sug'))) el.innerHTML = _fpsSugerencias();
@@ -6472,6 +6492,7 @@ function fpsSet(k, v, repintar) {
   if (k === 'nombre' || k === 'comercial') { _fps.sugOculta = false; _fps.sugCampo = k; }
   if (k === 'cedula') { _fps.hac = null; _fps.cedAviso = ''; var p = _fpsBuscarProveedor(v); if (p && !_fps.f.actividad && p.actividad_economica) _fps.f.actividad = p.actividad_economica; }
   if (k === 'monto' || k === 'cedula' || k === 'consecutivo') { _fps.confirmaDistinto = false; _fpsRevisarDupEspera(); }
+  if (k === 'categoria') _fpsCabysAlCambiarCategoria();
   if (k === 'actividad' && !repintar) { var b = document.getElementById('fpo-botones'); if (b) b.innerHTML = _fpsHtmlBotones(); return; }   // no se redibuja la casilla en la que se escribe
   _fpsPintarEstado();
 }
@@ -6528,6 +6549,127 @@ function _fpsHtmlHacienda() {
   return h;
 }
 function fpsUsarNombreHacienda() { _fps.f.nombre = _fps.hac.nombre; _fps.conf.nombre = 'manual'; var n = document.getElementById('fpo-nombre'); if (n) { n.value = _fps.f.nombre; n.className = ''; } _fpsPintarEstado(); }
+
+// ── CABYS automático ────────────────────────────────────────────────────────
+// El CABYS de cada compra se elige solo, en este orden y sin trabajo para quien escanea:
+//   1. el que ya se usó con ese proveedor,
+//   2. el de la categoría (⚙ Configuración), y
+//   3. si no hay, la IA propone palabras según la factura, se buscan en el catálogo REAL de
+//      Hacienda (/api/fprov-cabys) y la IA escoge entre códigos que existen (nunca inventa).
+// Siempre se puede cambiar con el buscador. Nunca bloquea el guardado.
+async function _fpsCabysApi(param, valor) {
+  try {
+    var r = await fetch('/api/fprov-cabys?' + param + '=' + encodeURIComponent(valor), { headers: { 'Authorization': 'Bearer ' + (window.__ERP_TOKEN || '') }, cache: 'no-store' });
+    var j = await r.json(); if (!j || !j.ok) return { ok: false, error: (j && j.error) || 'No se pudo consultar el catálogo.' };
+    return { ok: true, items: Array.isArray(j.items) ? j.items : [] };
+  } catch (e) { return { ok: false, error: 'No se pudo consultar el catálogo de Hacienda en este momento.' }; }
+}
+async function _fpvElegirCabysIA(gasto, items) {
+  var lista = items.map(function (x) { return x.codigo + ' | ' + x.descripcion; }).join('\n');
+  var resp = await fetch(FPV_PROXY, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (window.__ERP_TOKEN || SUPABASE_KEY), 'apikey': SUPABASE_KEY },
+    body: JSON.stringify({ model: FPV_MODELO, max_tokens: 300, thinking: { type: 'between_tools' }, system: _fpvPromptCabys(), messages: [{ role: 'user', content: 'Qué se compró: ' + (gasto.descripcion || gasto.terminos.join(', ')) + '\nPalabras clave: ' + gasto.terminos.join(', ') + '\n\nCódigos del catálogo:\n' + lista }] })
+  });
+  var data = await resp.json(); if (!data || data.error) return null;
+  var texto = (data.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
+  var j = _fpvLeerJSON(texto), cod = String(j && j.codigo != null ? j.codigo : '').replace(/\D/g, '');
+  var hit = items.filter(function (x) { return x.codigo === cod; })[0];      // un código que no esté en la lista no se acepta
+  return hit ? { item: hit, confianza: j.confianza === 'alta' || j.confianza === 'baja' ? j.confianza : 'media' } : null;
+}
+// Pone el CABYS y avisa de dónde salió
+function _fpsCabysPoner(codigo, desc, origen, conf) {
+  _fps.f.cabys = codigo || ''; _fps.f.cabysDesc = desc || ''; _fps.cabysOrigen = origen || ''; _fps.conf.cabys = conf || '';
+  _fps.cabysEstado = '';
+}
+async function _fpsCabysDescripcion(codigo) {
+  window.__fpvCabysCache = window.__fpvCabysCache || {};
+  if (window.__fpvCabysCache[codigo]) return window.__fpvCabysCache[codigo];
+  var r = await _fpsCabysApi('codigo', codigo);
+  var d = r.ok && r.items[0] ? r.items[0].descripcion : '';
+  if (d) window.__fpvCabysCache[codigo] = d;
+  return d;
+}
+function _fpsCabysCategoria() {
+  var id = _fps.f.categoria; if (!id) return null;
+  var c = _fpsCats().filter(function (x) { return x.id === id; })[0];
+  return c && fpvCabysOk(c.cabys) ? c : null;
+}
+// Se llama al terminar de leer la factura (o al reabrir un borrador sin CABYS)
+async function fpsCabysAuto() {
+  if (!_fps || fpvCabysOk(_fps.f.cabys)) return;
+  var tok = _fps.cabysTok = {}, vigente = function () { return _fps && _fps.cabysTok === tok && _fps.origenManualCabys !== true; };
+  var prov = _fpsBuscarProveedor(_fps.f.cedula);
+  if (prov && fpvCabysOk(prov.cabys)) { _fpsCabysPoner(String(prov.cabys).trim(), prov.cabys_descripcion || '', 'proveedor', ''); _fpsPintarCabys(); return; }
+  var cat = _fpsCabysCategoria();
+  if (cat) {
+    _fpsCabysPoner(String(cat.cabys).trim(), '', 'categoria', ''); _fpsPintarCabys();
+    var d = await _fpsCabysDescripcion(String(cat.cabys).trim()); if (vigente() && _fps.f.cabys === String(cat.cabys).trim() && d) { _fps.f.cabysDesc = d; _fpsPintarCabys(); }
+    return;
+  }
+  var gasto = (_fps.leida && _fps.leida.gasto) || fpvGasto(null);
+  if (!gasto.terminos.length) { _fps.cabysEstado = 'sin'; _fpsPintarCabys(); return; }
+  _fps.cabysEstado = 'buscando'; _fpsPintarCabys();
+  var res = await Promise.all(gasto.terminos.slice(0, 3).map(function (t) { return _fpsCabysApi('q', t); }));
+  if (!vigente()) return;
+  var vistos = {}, items = [];
+  res.forEach(function (r) { if (r.ok) r.items.forEach(function (x) { if (!vistos[x.codigo]) { vistos[x.codigo] = 1; items.push(x); } }); });
+  if (!items.length) { _fps.cabysEstado = res.some(function (r) { return !r.ok; }) ? 'error' : 'sin'; _fpsPintarCabys(); return; }
+  var pick = null;
+  try { pick = await _fpvElegirCabysIA(gasto, items.slice(0, 40)); } catch (e) { pick = null; }
+  if (!vigente()) return;
+  if (!pick) { _fps.cabysEstado = 'sin'; _fps.cabysCandidatos = items.slice(0, 8); _fpsPintarCabys(); return; }
+  _fpsCabysPoner(pick.item.codigo, pick.item.descripcion, 'ia', pick.confianza === 'alta' ? '' : (pick.confianza === 'baja' ? 'baja' : 'media'));
+  _fpsPintarCabys();
+}
+// Al tocar una categoría: si su CABYS está configurado y la persona no eligió uno a mano, se usa ese
+function _fpsCabysAlCambiarCategoria() {
+  if (_fps.origenManualCabys === true) return;
+  var cat = _fpsCabysCategoria(); if (!cat) return;
+  var cod = String(cat.cabys).trim(); _fpsCabysPoner(cod, '', 'categoria', ''); _fpsPintarCabys();
+  _fpsCabysDescripcion(cod).then(function (d) { if (_fps && _fps.f.cabys === cod && d) { _fps.f.cabysDesc = d; _fpsPintarCabys(); } });
+}
+function _fpsHtmlCabys() {
+  var f = _fps.f, h = '', ori = { proveedor: 'Tomado de la última compra a este proveedor.', categoria: 'Es el de la categoría elegida.', ia: 'Elegido por la IA según lo que dice la factura. Revíselo.', manual: 'Elegido por usted.' };
+  if (_fps.cabysEstado === 'buscando') return '<div class="fpo-s">🔎 Buscando el CABYS en el catálogo de Hacienda…</div>';
+  if (fpvCabysOk(f.cabys)) {
+    h += '<div class="fpo-cabys ' + (_fps.conf.cabys === 'baja' ? 'dudoso' : _fps.conf.cabys === 'media' ? 'revisar' : '') + '"><div><b>' + _fpvEsc(f.cabys) + '</b>' + (f.cabysDesc ? ' · ' + _fpvEsc(f.cabysDesc) : '') + '</div>' +
+      '<div class="fpo-s">' + _fpvEsc(ori[_fps.cabysOrigen] || '') + '</div>' +
+      '<button class="fpo-btn gris" onclick="fpsCabysAbrir()">✏ Cambiar</button></div>';
+  } else {
+    h += '<div class="fpo-cabys dudoso"><div class="fpo-s" style="color:#7a1a1a">' + (_fps.cabysEstado === 'error' ? 'No se pudo consultar el catálogo de Hacienda. Intente buscarlo abajo.' : 'No se pudo deducir el CABYS solo. Búsquelo aquí (puede dejarlo vacío y completarlo después):') + '</div></div>';
+  }
+  if (_fps.cabysAbierto || !fpvCabysOk(f.cabys)) {
+    h += '<input id="fpo-cb-q" type="text" autocomplete="off" placeholder="Escriba qué compró: arroz, hospedaje, peaje…" oninput="fpsCabysEscribe(this.value)" value="' + _fpvEsc(_fps.cabysQ || '') + '"><div id="fpo-cb-res">' + _fpsHtmlCabysRes() + '</div>';
+  }
+  return h;
+}
+function _fpsHtmlCabysRes() {
+  if (_fps.cabysCargando) return '<div class="fpo-s">Buscando…</div>';
+  if (_fps.cabysMsg) return '<div class="fpo-s mal">' + _fpvEsc(_fps.cabysMsg) + '</div>';
+  var l = _fps.cabysRes && _fps.cabysRes.length ? _fps.cabysRes : (!fpvCabysOk(_fps.f.cabys) && _fps.cabysCandidatos ? _fps.cabysCandidatos : []);
+  if (!l.length) return _fps.cabysQ ? '<div class="fpo-s">Sin resultados. Pruebe otra palabra.</div>' : '';
+  return '<div class="fpo-sug">' + l.map(function (x) { return '<button onclick="fpsCabysElegir(\'' + _fpvEsc(x.codigo) + '\')"><b>' + _fpvEsc(x.codigo) + '</b> · ' + _fpvEsc(x.descripcion) + '</button>'; }).join('') + '</div>';
+}
+function _fpsPintarCabys() { var el = document.getElementById('fpo-cabys'); if (el && _fps) { var q = document.getElementById('fpo-cb-q'), foco = q && document.activeElement === q; el.innerHTML = _fpsHtmlCabys(); if (foco) { var q2 = document.getElementById('fpo-cb-q'); if (q2) { q2.focus(); try { q2.setSelectionRange(q2.value.length, q2.value.length); } catch (e) { } } } } }
+function fpsCabysAbrir() { _fps.cabysAbierto = true; _fps.cabysQ = ''; _fps.cabysRes = []; _fps.cabysMsg = ''; _fpsPintarCabys(); var q = document.getElementById('fpo-cb-q'); if (q) q.focus(); }
+var _fpsCabysT = null;
+function fpsCabysEscribe(v) {
+  _fps.cabysQ = v; clearTimeout(_fpsCabysT);
+  _fpsCabysT = setTimeout(async function () {
+    if (!_fps) return; var q = String(_fps.cabysQ || '').trim();
+    if (q.length < 2) { _fps.cabysRes = []; _fps.cabysMsg = ''; var e0 = document.getElementById('fpo-cb-res'); if (e0) e0.innerHTML = ''; return; }
+    var mi = _fps.cabysSeq = (_fps.cabysSeq || 0) + 1; _fps.cabysCargando = true; var e1 = document.getElementById('fpo-cb-res'); if (e1) e1.innerHTML = _fpsHtmlCabysRes();
+    var r = await _fpsCabysApi(fpvCabysOk(q) ? 'codigo' : 'q', q);
+    if (!_fps || _fps.cabysSeq !== mi) return;
+    _fps.cabysCargando = false; _fps.cabysMsg = r.ok ? '' : r.error; _fps.cabysRes = r.ok ? r.items : [];
+    var e2 = document.getElementById('fpo-cb-res'); if (e2) e2.innerHTML = _fpsHtmlCabysRes();
+  }, 400);
+}
+function fpsCabysElegir(codigo) {
+  var x = (_fps.cabysRes || []).concat(_fps.cabysCandidatos || []).filter(function (i) { return i.codigo === codigo; })[0];
+  _fps.origenManualCabys = true; _fpsCabysPoner(codigo, x ? x.descripcion : '', 'manual', ''); _fps.cabysAbierto = false; _fps.cabysQ = ''; _fps.cabysRes = []; _fps.cabysMsg = '';
+  _fpsPintarCabys(); _fpsPintarEstado();
+}
 
 // Duplicados (el servidor lo vuelve a revisar al guardar)
 var _fpsDupT = null;
@@ -6589,6 +6731,7 @@ async function fpsGuardar() {
     var norm = ci.digitos, fila = {
       empresa_id: _fps.empId, estado: 'Por validar', proveedor_id: norm ? 'prov-' + norm : null, proveedor_cedula: ci.digitos || null, proveedor_nombre: f.nombre || null, proveedor_nombre_comercial: f.comercial || null,
       actividad_economica: f.actividad || null, consecutivo: f.consecutivo || null, fecha_factura: fpvFechaISO(f.fecha) || null, moneda: f.moneda, monto_total: monto, categoria: f.categoria || null,
+      cabys: fpvCabysOk(f.cabys) ? f.cabys : null, cabys_descripcion: (fpvCabysOk(f.cabys) && f.cabysDesc) ? f.cabysDesc : null, cabys_origen: fpvCabysOk(f.cabys) ? (_fps.cabysOrigen || null) : null,
       imagenes: imagenes, duplicado_aviso: (_fps.dup.distinto.length && _fps.confirmaDistinto) ? { confirmado: true, de: _fps.dup.distinto.map(function (x) { return { id: x.id, fecha: x.fecha, usuario: x.usuario, monto: x.monto }; }) } : null
     };
     if (esNuevo) { fila.id = id; fila.usuario_id = ses.id; fila.usuario_nombre = ses.nombre || ''; fila.lectura_ia = _fps.ia ? { campos: _fps.ia, confianza: _fps.conf } : null; }
@@ -6601,6 +6744,8 @@ async function fpsGuardar() {
       var prov = { id: 'prov-' + norm, identificacion: ci.digitos, identificacion_norm: norm, tipo_identificacion: ci.tipo, nombre: f.nombre || f.comercial };
       if (f.comercial) prov.nombre_comercial = f.comercial;
       if (f.actividad) prov.actividad_economica = f.actividad; if (f.categoria) prov.categoria_default = f.categoria;
+      // El CABYS se recuerda por proveedor salvo que venga de la categoría (esa lo manda ⚙ Configuración)
+      if (fpvCabysOk(f.cabys) && _fps.cabysOrigen && _fps.cabysOrigen !== 'categoria') { prov.cabys = f.cabys; if (f.cabysDesc) prov.cabys_descripcion = f.cabysDesc; }
       if (!_fpsBuscarProveedor(norm)) { prov.usuario_id = ses.id; prov.usuario_nombre = ses.nombre || ''; }
       await DB.from('fprov_proveedores').upsert(prov, { onConflict: 'identificacion_norm' });
     }
@@ -6616,16 +6761,18 @@ async function fpsGuardar() {
 async function fpvAbrirBorrador(id) {
   var fila = _fpv.filas.filter(function (x) { return x.id === id; })[0]; if (!fila) return;
   _fps = _fpsNuevo(fila.empresa_id); _fps.editarId = id; _fps.imagenesGuardadas = Array.isArray(fila.imagenes) ? fila.imagenes : [];
-  _fps.f = { nombre: fila.proveedor_nombre || '', comercial: fila.proveedor_nombre_comercial || '', cedula: fila.proveedor_cedula || '', actividad: fila.actividad_economica || '', consecutivo: fila.consecutivo || '', fecha: fila.fecha_factura || '', moneda: fila.moneda || 'CRC', monto: fila.monto_total != null ? String(fila.monto_total) : '', categoria: fila.categoria || '' };
+  _fps.f = { nombre: fila.proveedor_nombre || '', comercial: fila.proveedor_nombre_comercial || '', cedula: fila.proveedor_cedula || '', actividad: fila.actividad_economica || '', consecutivo: fila.consecutivo || '', fecha: fila.fecha_factura || '', moneda: fila.moneda || 'CRC', monto: fila.monto_total != null ? String(fila.monto_total) : '', categoria: fila.categoria || '', cabys: fpvCabysOk(fila.cabys) ? fila.cabys : '', cabysDesc: fila.cabys_descripcion || '' };
+  _fps.cabysOrigen = fila.cabys_origen || ''; if (fpvCabysOk(fila.cabys) && fila.cabys_origen === 'manual') _fps.origenManualCabys = true;
   var lec = fila.lectura_ia && fila.lectura_ia.confianza ? fila.lectura_ia.confianza : {}; _fps.conf = {}; Object.keys(lec).forEach(function (k) { _fps.conf[k] = lec[k]; });
-  _fps.imgs = []; _fps.fase = 'validar'; _fps.leida = { esFactura: true, legible: true, obs: '' };
+  _fps.imgs = []; _fps.fase = 'validar'; _fps.leida = { esFactura: true, legible: true, obs: '', gasto: fpvGasto(fila.lectura_ia && fila.lectura_ia.campos) };
   _fpsCargarProveedores(); _fpsPintar();
   var fotos = _fps.imagenesGuardadas.filter(function (x) { return x.tipo === 'foto'; });
   for (var i = 0; i < fotos.length; i++) { try { var u = await DB.storage.from(FPV_BUCKET).createSignedUrl(fotos[i].path, 900); if (u && u.data) _fps.imgs.push({ url: u.data.signedUrl }); } catch (e) { } }
-  if (_fps && _fps.editarId === id) { _fpsPintar(); if (fpvCedulaInfo(_fps.f.cedula).ok) fpsConsultarHacienda(true); _fpsRevisarDup(); }
+  if (_fps && _fps.editarId === id) { _fpsPintar(); if (fpvCedulaInfo(_fps.f.cedula).ok) fpsConsultarHacienda(true); _fpsRevisarDup(); fpsCabysAuto(); }
 }
 
 var FPO_CSS =
+  '.fpo-cabys{background:#fff;border:2px solid #bbb;border-radius:12px;padding:10px 12px;margin:4px 0;font-size:calc(14px*var(--fs,1))}.fpo-cabys.revisar{border-color:#e6c84a;background:#fffdf0}.fpo-cabys.dudoso{border-color:#e08a1e;background:#fff7ec}.fpo-cabys .fpo-btn{margin-top:6px}' +
   '#fpo-ov{position:fixed;inset:0;z-index:99990;background:#f3f4f6;overflow:auto;font-family:var(--sans,Arial,sans-serif);color:#111}' +
   '.fpo{max-width:1000px;margin:0 auto;padding:0 12px 40px}.fpo-top{position:sticky;top:0;background:#fff;border-bottom:2px solid #E31837;padding:12px 6px;display:flex;align-items:center;gap:10px;z-index:2;font-size:calc(15px*var(--fs,1))}' +
   '.fpo-emp{background:#fff1f2;border:1.5px solid #E31837;border-radius:20px;padding:2px 10px;font-weight:800;font-size:calc(11px*var(--fs,1))}.fpo-x{margin-left:auto;border:1.5px solid #bbb;background:#fff;border-radius:8px;padding:8px 12px;font-weight:700;cursor:pointer;color:#111}' +
