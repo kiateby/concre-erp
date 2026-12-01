@@ -11,6 +11,10 @@
 //   POST /api/fprov-drive  {accion:'dia', empresaCarpeta:'<id>', tipo:'Simplificado'|'Electronicas', fecha:'AAAA-MM-DD'}
 //        → crea (o encuentra) <empresa>/<tipo>/<AAAA-MM>/<DD> y devuelve el id.
 //          (lo usarán las etapas siguientes al guardar archivos)
+//   POST /api/fprov-drive  {accion:'copiar', id:'<fprov_simplificado.id>'}     (Etapa C)
+//        → copia las fotos y el PDF de una factura escaneada a
+//          <empresa>/Simplificado/<AAAA-MM>/<DD> (por la fecha de la factura).
+//          Solo quien la subió o el superadmin. Se puede repetir: lo ya copiado no se sube otra vez.
 //
 // Variables de entorno en Vercel (NUNCA en el index.html ni en el chat):
 //   GOOGLE_SERVICE_ACCOUNT_JSON   el contenido completo del archivo .json del robot
@@ -21,6 +25,9 @@
 // ══════════════════════════════════════════════════════════════════════════════
 const crypto = require('crypto');
 const S = require('./_sesion');
+const G = require('./_gti');            // solo para leer la base con la llave de servicio
+
+const BUCKET_FPROV = 'documentos';   // el mismo almacén privado donde el escáner guarda las fotos
 
 const SCOPE = 'https://www.googleapis.com/auth/drive';
 const API = 'https://www.googleapis.com/drive/v3/files';
@@ -73,6 +80,73 @@ async function drive(c, metodo, ruta, query, cuerpo) {
   return j;
 }
 
+// Sube un archivo a una carpeta (subida multipart: metadatos + contenido en una sola llamada)
+async function subir(c, padre, nombre, mime, bytes) {
+  const t = await token(c);
+  const limite = 'erp' + crypto.randomBytes(8).toString('hex');
+  const meta = JSON.stringify({ name: nombre, parents: [padre] });
+  const cuerpo = Buffer.concat([
+    Buffer.from('--' + limite + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + meta + '\r\n--' + limite + '\r\nContent-Type: ' + mime + '\r\n\r\n'),
+    Buffer.from(bytes), Buffer.from('\r\n--' + limite + '--'),
+  ]);
+  const r = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'multipart/related; boundary=' + limite }, body: cuerpo,
+    signal: AbortSignal.timeout(25000),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error('Drive respondió: ' + ((j.error && (j.error.message || j.error.status)) || r.status)); e.status = r.status; throw e; }
+  return j;
+}
+
+// Baja un archivo del almacén privado de Supabase con la llave de servicio
+async function bajar(bucket, ruta) {
+  const r = await fetch((process.env.SUPABASE_URL || '') + '/storage/v1/object/' + bucket + '/' + ruta.split('/').map(encodeURIComponent).join('/'), {
+    headers: { apikey: process.env.SUPABASE_SERVICE_KEY || '', Authorization: 'Bearer ' + (process.env.SUPABASE_SERVICE_KEY || '') },
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!r.ok) throw new Error('No se pudo leer ' + ruta + ' del almacén (' + r.status + ')');
+  return Buffer.from(await r.arrayBuffer());
+}
+
+const limpioNombre = (t) => String(t == null ? '' : t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.\-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+
+// Copia las imágenes de una factura escaneada. Idempotente: lo que ya está en Drive no se vuelve a subir.
+async function copiar(c, ses, id) {
+  if (!/^[\w\-]{6,80}$/.test(String(id || ''))) return { status: 400, ok: false, error: 'Factura no válida.' };
+  const r = (await G.sbGet('fprov_simplificado', 'id=eq.' + encodeURIComponent(id) + '&limit=1'))[0];
+  if (!r) return { status: 200, ok: false, error: 'No se encontró la factura.' };
+  if (r.usuario_id !== ses.erp_uid && ses.erp_rol !== 'superadmin') return { status: 403, ok: false, error: 'Solo quien subió la factura o el superadmin.' };
+  const imgs = Array.isArray(r.imagenes) ? r.imagenes.filter((x) => x && x.path) : [];
+  if (!imgs.length) return { status: 200, ok: false, error: 'La factura no tiene fotos guardadas.' };
+  const cfg = (await G.sbGet('fprov_config', 'empresa_id=eq.' + encodeURIComponent(r.empresa_id) + '&limit=1'))[0] || {};
+  if (!cfg.drive_carpeta_id) return { status: 200, ok: false, error: 'La carpeta de Drive de la empresa todavía no se ha creado (⚙ Configuración).' };
+  const fecha = String(r.fecha_factura || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return { status: 200, ok: false, error: 'La factura no tiene fecha.' };
+
+  const t = await asegurar(c, cfg.drive_carpeta_id, 'Simplificado');
+  const m = await asegurar(c, t.id, fecha.slice(0, 7));
+  const d = await asegurar(c, m.id, fecha.slice(8, 10));
+
+  const previo = (r.drive && typeof r.drive === 'object') ? r.drive : {};
+  const hechos = Array.isArray(previo.archivos) ? previo.archivos.slice() : [];
+  const base = fecha + '_' + (limpioNombre(r.proveedor_cedula) || 'sin-cedula') + '_' + (limpioNombre(r.consecutivo) || 'sin-numero');
+  const falta = imgs.filter((x) => !hechos.some((h) => h.path === x.path));
+  const errores = [];
+  for (let i = 0; i < falta.length; i += 3) {
+    await Promise.all(falta.slice(i, i + 3).map(async (x) => {
+      try {
+        const esPdf = x.tipo === 'pdf' || /\.pdf$/i.test(x.path);
+        const nombre = base + (esPdf ? '.pdf' : '_foto-' + (x.pagina || (imgs.indexOf(x) + 1)) + '.jpg');
+        const f = await subir(c, d.id, nombre, esPdf ? 'application/pdf' : 'image/jpeg', await bajar(BUCKET_FPROV, x.path));
+        hechos.push({ path: x.path, id: f.id, nombre });
+      } catch (e) { errores.push(String(e.message || e).slice(0, 200)); }
+    }));
+  }
+  const drive = Object.assign({}, previo, { carpeta_id: d.id, archivos: hechos, copiado_en: errores.length ? previo.copiado_en || null : new Date().toISOString(), error: errores.length ? errores[0] : null });
+  await G.sbPatch('fprov_simplificado', 'id=eq.' + encodeURIComponent(id), { drive }).catch(() => {});
+  return { status: 200, ok: !errores.length, copiados: hechos.length, de: imgs.length, carpetaId: d.id, error: errores.length ? 'No se pudieron copiar ' + errores.length + ' archivo(s): ' + errores[0] : undefined };
+}
+
 const q = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
 // Busca una carpeta por nombre dentro de otra; si no existe, la crea.
@@ -87,7 +161,7 @@ async function asegurar(c, padre, nombre) {
 
 const LIMPIO = /^[\wÁÉÍÓÚÑáéíóúñ .\-]{1,60}$/;
 
-async function operar(body, rol) {
+async function operar(body, rol, ses) {
   const c = cuenta();
   if (c.error) return { status: 200, ok: false, error: c.error, falta: 'GOOGLE_SERVICE_ACCOUNT_JSON' };
   const raiz = process.env.FPROV_DRIVE_RAIZ || '';
@@ -130,6 +204,11 @@ async function operar(body, rol) {
     return { status: 200, ok: true, carpetaId: d.id, mesId: m.id };
   }
 
+  if (accion === 'copiar') {
+    if (!ses || !ses.erp_uid) return { status: 401, ok: false, error: 'Falta iniciar sesión.' };
+    return await copiar(c, ses, String(body.id || ''));
+  }
+
   return { status: 400, ok: false, error: 'Acción desconocida.' };
 }
 
@@ -141,7 +220,7 @@ async function handler(req, res) {
   let body = req.body;
   if (typeof body === 'string') { try { body = JSON.parse(body); } catch (e) { body = {}; } }
   try {
-    const out = await operar(body || {}, ses.erp_rol);
+    const out = await operar(body || {}, ses.erp_rol, ses);
     return res.status(out.status || 200).json(out);
   } catch (e) {
     return res.status(200).json({ ok: false, error: String((e && e.message) || e) });
