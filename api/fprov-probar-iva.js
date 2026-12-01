@@ -9,12 +9,14 @@
 //   variante=sin_nodo   la línea no lleva nodo de impuestos (lo que usa el ERP hoy)
 //   variante=tarifa10   nodo de IVA con tarifa 0 %, CodigoTarifa 10 (exenta)
 //   variante=tarifa11   nodo de IVA con tarifa 0 %, CodigoTarifa 11 (0 % sin derecho a crédito)
+//   variante=nosujeto11 / nosujeto10   igual, pero el monto va en «Total No Sujeto» y no en «Total Exento»
+//                       (así sale la FEC real que Kia emitió desde el portal de GTI)
 //
 // Cómo se usa (dos pasos por variante):
-//   1) /api/fprov-probar-iva?llave=LA_PALABRA&variante=sin_nodo
-//        → emite y devuelve el consecutivo que dio GTI.
+//   1) /api/fprov-probar-iva?llave=LA_PALABRA            (emite las cuatro variantes con nodo de impuestos)
+//        → devuelve los consecutivos que dio GTI.  (también variante=sin_nodo|tarifa10|tarifa11 para una sola)
 //   2) esperar ~1 minuto y abrir
-//      /api/fprov-probar-iva?llave=LA_PALABRA&consecutivo=<el de arriba>
+//      /api/fprov-probar-iva?llave=LA_PALABRA&consecutivo=<los de arriba, separados por coma>
 //        → dice si Hacienda lo aceptó o lo rechazó, y por qué.
 //
 // LA_PALABRA es el valor de GTI_LLAVE_PRUEBA en Vercel (la misma de gti-probar-usuarios).
@@ -24,19 +26,24 @@ const G = require('./_gti');
 const P = require('./_gti_payload');
 
 const AMBIENTE = 'pruebas';
-const VARIANTES = ['sin_nodo', 'tarifa10', 'tarifa11'];
+const VARIANTES = ['sin_nodo', 'tarifa10', 'tarifa11', 'nosujeto11', 'nosujeto10'];
+// «sin_nodo» ya se probó el 30-nov: GTI contestó «Los Impuestos son obligatorios».
+// La factura de compra real que Kia emitió desde el portal de GTI (FEC 1488, CONCRE producción) sale con
+// «Total No Sujeto», no con «Total Exento»: por eso se prueban también las variantes «nosujeto»,
+// que además de la tarifa mueven el monto de los totales de «exento» a «no sujeto».
+const TODAS = ['nosujeto11', 'tarifa11', 'tarifa10', 'nosujeto10'];
 
 const hoyCR = () => new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 10);
 
 // El documento de prueba: igual al que arma /api/fprov-emitir, con CONCRE como vendedor
 // (en pruebas el vendedor debe ser un contribuyente inscrito con esa actividad, como la FEC-2).
-function documentoPrueba(emp) {
+function documentoPrueba(emp, n) {
   const ced = String(emp.identificacion || '').replace(/\D/g, '');
   const act = String(emp.actividad_economica || '').split('.')[0].replace(/\D/g, '');
   const hoy = hoyCR();
   const total = 1000;
   const doc = {
-    id: 'prueba-iva', empresa_id: emp.id, tipo_doc: 'FEC', consecutivo: 'FEC-' + String(Date.now()).slice(-6), fecha: hoy,
+    id: 'prueba-iva', empresa_id: emp.id, tipo_doc: 'FEC', consecutivo: 'FEC-' + String(Date.now()).slice(-5) + (n || 0), fecha: hoy,
     cliente_nombre: emp.razon_social || emp.nombre_comercial || 'CONCRE', cliente_tipo_ident: ced.length === 9 ? 1 : 2, cliente_identificacion: ced, cliente_actividad: act,
     cliente_correo: '', cliente_telefono: '', cliente_cod_pais: '506', cliente_correos_copia: [],
     moneda: 'CRC', tipo_cambio: 0, iva_pct: 0, cond_venta: '01', medio_pago: '01',
@@ -50,10 +57,20 @@ function documentoPrueba(emp) {
 
 // Aplica la variante al JSON ya armado
 function aplicarVariante(cuerpo, variante) {
-  const L = cuerpo.Documentos[0].Lineas[0];
+  const d = cuerpo.Documentos[0], L = d.Lineas[0];
   if (variante === 'sin_nodo') { delete L.Impuestos; return cuerpo; }
-  const tarifa = variante === 'tarifa10' ? 10 : 11;
+  const tarifa = /10$/.test(variante) ? 10 : 11;
   L.Impuestos = [{ CodigoImp: P.IMP_IVA, PorcentajeImp: 0, MontoImp: 0, CodigoTarifa: tarifa }];
+  if (/^nosujeto/.test(variante)) {
+    // El monto pasa de «exento» a «no sujeto». GTI nombra las columnas en estilo propio (TotalMercaExenta,
+    // TotalServExento…); como no se sabe el nombre exacto de la de «no sujeto» se mandan los dos estilos
+    // (el deserializador de GTI ignora el que no conoce) y GTI dice cuál falta si se equivoca.
+    const T = d.Totales, m = T.TotalExento;
+    delete T.TotalExento; delete T.TotalServExento; delete T.TotalMercaExenta;
+    T.TotalNoSujeto = m;
+    if (P.esServicioLinea(L.Codigo, L.UnidadMedida)) T.TotalServNoSujeto = m;
+    else { T.TotalMercaNoSujeta = m; T.TotalMercNoSujeta = m; }
+  }
   return cuerpo;
 }
 
@@ -68,32 +85,42 @@ module.exports = async function handler(req, res) {
     const empresaId = String((req.query && req.query.empresa) || 'concre');
     const cred = G.credenciales(empresaId, AMBIENTE, null);
 
-    // Paso 2: ¿qué dijo Hacienda?
-    const cons = String((req.query && req.query.consecutivo) || '').replace(/\D/g, '');
-    if (cons) {
-      const r = await G.llamarGTI(cred, P.METODOS.estado, { consecutivo: cons });
-      const e = P.leerEstado(r.datos);
-      return res.status(200).json({ ok: true, ambiente: AMBIENTE, consecutivo: cons, http: r.status, estado: e.estado, codigo: e.codigo, mensaje: e.mensaje,
-        lectura: e.estado === 'aceptado' ? 'ACEPTADA: esta forma de escribir «sin IVA» sirve.'
-          : e.estado === 'rechazado' || e.estado === 'error' ? 'RECHAZADA: esta forma NO sirve. Mande este mensaje.' : 'Todavía en proceso: espere un minuto y abra este mismo enlace otra vez.',
-        respuesta_de_gti: G.sinSecretos(r.datos) });
+    // Paso 2: ¿qué dijo Hacienda? (acepta uno o varios consecutivos separados por coma)
+    const lista = String((req.query && req.query.consecutivo) || '').split(',').map((x) => x.replace(/\D/g, '')).filter(Boolean).slice(0, 4);
+    if (lista.length) {
+      const out = [];
+      for (const cons of lista) {
+        const r = await G.llamarGTI(cred, P.METODOS.estado, { consecutivo: cons });
+        const e = P.leerEstado(r.datos);
+        out.push({ consecutivo: cons, http: r.status, estado: e.estado, codigo: e.codigo, mensaje: e.mensaje,
+          lectura: e.estado === 'aceptado' ? 'ACEPTADA: esta forma de escribir «sin IVA» sirve.'
+            : e.estado === 'rechazado' || e.estado === 'error' ? 'RECHAZADA: esta forma NO sirve.' : 'Todavía en proceso: espere un minuto y abra este mismo enlace otra vez.' });
+      }
+      if (lista.length === 1) return res.status(200).json(Object.assign({ ok: true, ambiente: AMBIENTE }, out[0]));
+      return res.status(200).json({ ok: true, ambiente: AMBIENTE, resultados: out });
     }
 
-    // Paso 1: emitir la prueba
-    const variante = String((req.query && req.query.variante) || 'sin_nodo');
-    if (VARIANTES.indexOf(variante) < 0) return res.status(400).json({ ok: false, error: 'variante debe ser una de: ' + VARIANTES.join(', ') });
+    // Paso 1: emitir la prueba (una variante, o «todas» = las dos con nodo de impuestos)
+    const variante = String((req.query && req.query.variante) || 'todas');
+    if (variante !== 'todas' && VARIANTES.indexOf(variante) < 0) return res.status(400).json({ ok: false, error: 'variante debe ser «todas» o una de: ' + VARIANTES.join(', ') });
     const emp = (await G.sbGet('fact_empresas', 'id=eq.' + encodeURIComponent(empresaId) + '&limit=1'))[0];
     if (!emp) return res.status(404).json({ ok: false, error: 'No existe la empresa ' + empresaId });
 
-    const { doc, lineas } = documentoPrueba(emp);
-    const cuerpo = aplicarVariante(P.armar(doc, lineas, null, emp, cred, {}), variante);
-    const r = await G.llamarGTI(cred, P.METODOS.emitir, { cuerpo });
-    const e = P.leerEmision(r.datos);
+    const lanzar = async (v, n) => {
+      const { doc, lineas } = documentoPrueba(emp, n);
+      const cuerpo = aplicarVariante(P.armar(doc, lineas, null, emp, cred, {}), v);
+      const r = await G.llamarGTI(cred, P.METODOS.emitir, { cuerpo });
+      const e = P.leerEmision(r.datos);
+      return { variante: v, ok: r.ok && !!e.consecutivo, http: r.status, consecutivo: e.consecutivo || null, mensaje: e.mensaje || null,
+        linea_enviada: G.sinSecretos(cuerpo.Documentos[0].Lineas[0]), respuesta_de_gti: G.sinSecretos(r.datos) };
+    };
+    const vs = variante === 'todas' ? TODAS : [variante];
+    const res1 = [];
+    for (let i = 0; i < vs.length; i++) res1.push(await lanzar(vs[i], i + 1));
+    const cons = res1.filter((x) => x.consecutivo).map((x) => x.consecutivo);
     return res.status(200).json({
-      ok: r.ok && !!e.consecutivo, ambiente: AMBIENTE, variante, http: r.status, consecutivo: e.consecutivo || null, clave: e.clave || null, mensaje: e.mensaje || null,
-      siguiente_paso: e.consecutivo ? 'Espere ~1 minuto y abra: /api/fprov-probar-iva?llave=…&consecutivo=' + e.consecutivo : 'GTI no aceptó ni recibir el documento: mande este mensaje.',
-      linea_enviada: G.sinSecretos(cuerpo.Documentos[0].Lineas[0]),
-      respuesta_de_gti: G.sinSecretos(r.datos),
+      ok: cons.length > 0, ambiente: AMBIENTE, emitidas: res1,
+      siguiente_paso: cons.length ? 'Espere ~1 minuto y abra: /api/fprov-probar-iva?llave=…&consecutivo=' + cons.join(',') : 'GTI no aceptó ni recibir los documentos: mande este mensaje.',
     });
   } catch (e) {
     return res.status(500).json({ ok: false, error: String((e && e.message) || e) });
