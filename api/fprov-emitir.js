@@ -150,6 +150,7 @@ async function emitir(ses, id, o) {
   if (!r) return aviso('No se encontró la factura.');
   if (r.usuario_id !== uid && !esSuper) return aviso('Solo quien subió la factura, o el superadmin, puede emitirla.');
 
+  if (r.en_papelera) return aviso('Esta factura está en la papelera: se borró como borrador.', { enPapelera: true });
   if (ESTADOS_EDITABLES.indexOf(r.estado) < 0) {
     return aviso(r.estado === 'Aceptada' ? 'Esta factura ya fue aceptada por Hacienda.' : 'Esta factura ya se envió (estado: ' + r.estado + ').', { estado: r.estado, yaEmitida: true });
   }
