@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261130213000';
+var APP_BUILD='20261130221500';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -5848,6 +5848,705 @@ window.initPlanos = initPlanos;
 /* PLANOS:UI:FIN */
 
 
+/* FPROV:SCAN */
+// ══════════════════════════════════════════════════════════════════════════════
+// FACTURAS DE PROVEEDORES — escáner de facturas en papel (sin librerías)
+//
+// Funciones puras sobre pixeles RGBA (se prueban sin navegador):
+//   fpsDetectarEsquinas  encuentra el papel en la foto (4 esquinas)
+//   fpsEnderezar         corrige la perspectiva y deja la factura de frente
+//   fpsMejorar           sube el contraste para que el texto se lea
+//   fpsCalidad           revisa: borrosa, oscura, con reflejo, chica, incompleta
+//   fpsPdf               junta varias fotos JPEG en un solo PDF
+// ══════════════════════════════════════════════════════════════════════════════
+
+function fpsGris(d, w, h) {
+  var g = new Uint8Array(w * h);
+  for (var i = 0, j = 0; i < g.length; i++, j += 4) g[i] = (d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29) >> 8;
+  return g;
+}
+function fpsReducir(d, w, h, maxLado) {
+  var e = Math.min(1, maxLado / Math.max(w, h));
+  if (e >= 1) return { d: d, w: w, h: h, e: 1 };
+  var nw = Math.max(1, Math.round(w * e)), nh = Math.max(1, Math.round(h * e)), o = new Uint8ClampedArray(nw * nh * 4);
+  for (var y = 0; y < nh; y++) {
+    var y0 = Math.floor(y / e), y1 = Math.min(h, Math.max(y0 + 1, Math.floor((y + 1) / e)));
+    for (var x = 0; x < nw; x++) {
+      var x0 = Math.floor(x / e), x1 = Math.min(w, Math.max(x0 + 1, Math.floor((x + 1) / e))), r = 0, gg = 0, b = 0, n = 0;
+      for (var yy = y0; yy < y1; yy++) for (var xx = x0; xx < x1; xx++) { var k = (yy * w + xx) * 4; r += d[k]; gg += d[k + 1]; b += d[k + 2]; n++; }
+      var p = (y * nw + x) * 4; o[p] = r / n; o[p + 1] = gg / n; o[p + 2] = b / n; o[p + 3] = 255;
+    }
+  }
+  return { d: o, w: nw, h: nh, e: e };
+}
+function fpsOtsu(g) {
+  var hist = new Array(256).fill(0), i;
+  for (i = 0; i < g.length; i++) hist[g[i]]++;
+  var total = g.length, suma = 0; for (i = 0; i < 256; i++) suma += i * hist[i];
+  var sB = 0, wB = 0, mejor = 0, umbral = 127;
+  for (i = 0; i < 256; i++) {
+    wB += hist[i]; if (!wB) continue; var wF = total - wB; if (!wF) break;
+    sB += i * hist[i]; var mB = sB / wB, mF = (suma - sB) / wF, v = wB * wF * (mB - mF) * (mB - mF);
+    if (v > mejor) { mejor = v; umbral = i; }
+  }
+  return umbral;
+}
+// Esquinas del papel: orden arriba-izq, arriba-der, abajo-der, abajo-izq, en pixeles de la foto.
+// encontrado=false → no se vio el papel con claridad; se devuelve casi toda la foto para que el usuario la ajuste.
+function fpsDetectarEsquinas(d, w, h) {
+  var r = fpsReducir(d, w, h, 320), sw = r.w, sh = r.h, g = fpsGris(r.d, sw, sh), n = sw * sh, i;
+  // desenfoque 3x3 para quitar ruido
+  var b = new Uint8Array(n);
+  for (var y = 1; y < sh - 1; y++) for (var x = 1; x < sw - 1; x++) {
+    var s = 0; for (var dy = -1; dy <= 1; dy++) for (var dx = -1; dx <= 1; dx++) s += g[(y + dy) * sw + x + dx];
+    b[y * sw + x] = s / 9;
+  }
+  var t = fpsOtsu(b), mask = new Uint8Array(n), claros = 0;
+  for (i = 0; i < n; i++) { mask[i] = b[i] > t ? 1 : 0; claros += mask[i]; }
+  // el papel es más claro que el fondo; si casi todo es «claro», no hay contraste para separarlo
+  // componente conexa más grande
+  var etiqueta = new Int32Array(n), mejorId = 0, mejorN = 0, id = 0, pila = new Int32Array(n);
+  for (i = 0; i < n; i++) {
+    if (!mask[i] || etiqueta[i]) continue;
+    id++; var sp = 0, cnt = 0; pila[sp++] = i; etiqueta[i] = id;
+    while (sp) {
+      var p = pila[--sp]; cnt++; var px = p % sw, py = (p / sw) | 0;
+      if (px > 0 && mask[p - 1] && !etiqueta[p - 1]) { etiqueta[p - 1] = id; pila[sp++] = p - 1; }
+      if (px < sw - 1 && mask[p + 1] && !etiqueta[p + 1]) { etiqueta[p + 1] = id; pila[sp++] = p + 1; }
+      if (py > 0 && mask[p - sw] && !etiqueta[p - sw]) { etiqueta[p - sw] = id; pila[sp++] = p - sw; }
+      if (py < sh - 1 && mask[p + sw] && !etiqueta[p + sw]) { etiqueta[p + sw] = id; pila[sp++] = p + sw; }
+    }
+    if (cnt > mejorN) { mejorN = cnt; mejorId = id; }
+  }
+  var margen = 0.04, porDefecto = [
+    { x: w * margen, y: h * margen }, { x: w * (1 - margen), y: h * margen },
+    { x: w * (1 - margen), y: h * (1 - margen) }, { x: w * margen, y: h * (1 - margen) }];
+  // contraste real entre papel y fondo (si no, el umbral no separa nada)
+  var sP = 0, nP = 0, sF = 0, nF = 0; for (i = 0; i < n; i++) { if (etiqueta[i] === mejorId) { sP += b[i]; nP++; } else { sF += b[i]; nF++; } }
+  if (!mejorId || mejorN < n * 0.05 || mejorN > n * 0.97 || (nF > 0 && sP / nP - sF / nF < 28)) return { esquinas: porDefecto, encontrado: false };
+  var tl = null, tr = null, br = null, bl = null, vtl = 1e9, vtr = -1e9, vbr = -1e9, vbl = 1e9;
+  for (y = 0; y < sh; y++) for (x = 0; x < sw; x++) {
+    if (etiqueta[y * sw + x] !== mejorId) continue;
+    var sx = x + y, df = x - y;
+    if (sx < vtl) { vtl = sx; tl = { x: x, y: y }; }
+    if (sx > vbr) { vbr = sx; br = { x: x, y: y }; }
+    if (df > vtr) { vtr = df; tr = { x: x, y: y }; }
+    if (df < vbl) { vbl = df; bl = { x: x, y: y }; }
+  }
+  var q = [tl, tr, br, bl];
+  // área del cuadrilátero y comprobación de que no esté aplastado
+  var area = 0; for (i = 0; i < 4; i++) { var a = q[i], c = q[(i + 1) % 4]; area += a.x * c.y - c.x * a.y; } area = Math.abs(area) / 2;
+  if (area < n * 0.05 || area > n * 0.92 || area < mejorN * 0.55) return { esquinas: porDefecto, encontrado: false };
+  var k = 1 / r.e;
+  return { esquinas: q.map(function (p) { return { x: Math.min(w - 1, (p.x + 0.5) * k), y: Math.min(h - 1, (p.y + 0.5) * k) }; }), encontrado: true };
+}
+
+// Resuelve el sistema 8x8 de la homografía (rectángulo de salida → cuadrilátero de la foto)
+function fpsHomografia(dst, src) {
+  var A = [], B = [], i;
+  for (i = 0; i < 4; i++) {
+    var X = dst[i].x, Y = dst[i].y, u = src[i].x, v = src[i].y;
+    A.push([X, Y, 1, 0, 0, 0, -u * X, -u * Y]); B.push(u);
+    A.push([0, 0, 0, X, Y, 1, -v * X, -v * Y]); B.push(v);
+  }
+  var n = 8, M = A.map(function (f, k) { return f.concat([B[k]]); });
+  for (var c = 0; c < n; c++) {
+    var mx = c; for (i = c + 1; i < n; i++) if (Math.abs(M[i][c]) > Math.abs(M[mx][c])) mx = i;
+    var tmp = M[c]; M[c] = M[mx]; M[mx] = tmp;
+    if (Math.abs(M[c][c]) < 1e-12) return null;
+    for (i = c + 1; i < n; i++) { var f = M[i][c] / M[c][c]; for (var j = c; j <= n; j++) M[i][j] -= f * M[c][j]; }
+  }
+  var s = new Array(n);
+  for (i = n - 1; i >= 0; i--) { var t = M[i][n]; for (var j2 = i + 1; j2 < n; j2++) t -= M[i][j2] * s[j2]; s[i] = t / M[i][i]; }
+  return s;
+}
+function _fpsDist(a, b) { return Math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)); }
+
+// Corrige la perspectiva. maxLado limita el tamaño final (por defecto 1700 px: se lee bien y pesa poco).
+function fpsEnderezar(d, w, h, q, maxLado) {
+  maxLado = maxLado || 1700;
+  var ancho = (_fpsDist(q[0], q[1]) + _fpsDist(q[3], q[2])) / 2, alto = (_fpsDist(q[0], q[3]) + _fpsDist(q[1], q[2])) / 2;
+  var e = Math.min(1, maxLado / Math.max(ancho, alto));
+  var ow = Math.max(16, Math.round(ancho * e)), oh = Math.max(16, Math.round(alto * e));
+  var H = fpsHomografia([{ x: 0, y: 0 }, { x: ow, y: 0 }, { x: ow, y: oh }, { x: 0, y: oh }], q);
+  if (!H) return null;
+  var o = new Uint8ClampedArray(ow * oh * 4);
+  for (var y = 0; y < oh; y++) for (var x = 0; x < ow; x++) {
+    var xx = x + 0.5, yy = y + 0.5, z = H[6] * xx + H[7] * yy + 1, u = (H[0] * xx + H[1] * yy + H[2]) / z - 0.5, v = (H[3] * xx + H[4] * yy + H[5]) / z - 0.5;
+    var p = (y * ow + x) * 4;
+    if (u < 0) u = 0; if (v < 0) v = 0; if (u > w - 1.001) u = w - 1.001; if (v > h - 1.001) v = h - 1.001;
+    var x0 = u | 0, y0 = v | 0, fx = u - x0, fy = v - y0, i00 = (y0 * w + x0) * 4, i10 = i00 + 4, i01 = i00 + w * 4, i11 = i01 + 4;
+    for (var c = 0; c < 3; c++) o[p + c] = (d[i00 + c] * (1 - fx) + d[i10 + c] * fx) * (1 - fy) + (d[i01 + c] * (1 - fx) + d[i11 + c] * fx) * fy;
+    o[p + 3] = 255;
+  }
+  return { d: o, w: ow, h: oh };
+}
+
+// Estira el contraste: lo más oscuro (tinta) queda negro y el papel, blanco.
+function fpsMejorar(d, w, h) {
+  var g = fpsGris(d, w, h), hist = new Array(256).fill(0), i, n = g.length;
+  for (i = 0; i < n; i++) hist[g[i]]++;
+  var acc = 0, lo = 0, hi = 255;
+  for (i = 0; i < 256; i++) { acc += hist[i]; if (acc >= n * 0.01) { lo = i; break; } }
+  acc = 0; for (i = 255; i >= 0; i--) { acc += hist[i]; if (acc >= n * 0.25) { hi = i; break; } }   // el papel ocupa buena parte: su claridad típica
+  if (hi - lo < 40) return d;
+  var tabla = new Uint8Array(256);
+  for (i = 0; i < 256; i++) { var v = (i - lo) / (hi - lo); v = v < 0 ? 0 : v > 1 ? 1 : v; tabla[i] = Math.round(255 * Math.pow(v, 1.15)); }
+  var o = new Uint8ClampedArray(d.length);
+  for (i = 0; i < d.length; i += 4) { o[i] = tabla[d[i]]; o[i + 1] = tabla[d[i + 1]]; o[i + 2] = tabla[d[i + 2]]; o[i + 3] = 255; }
+  return o;
+}
+
+// Revisa la foto ya enderezada (sin mejorar). «esq» son las esquinas sobre la foto original.
+// Devuelve [{id, grave, msg}]; «grave» = se recomienda repetir la foto.
+function fpsCalidad(dEnd, ew, eh, esq, fw, fh) {
+  var out = [], g, i;
+  var r = fpsReducir(dEnd, ew, eh, 800); g = fpsGris(r.d, r.w, r.h);
+  // 1) borrosa: varianza del laplaciano
+  var s = 0, s2 = 0, cnt = 0;
+  for (var y = 1; y < r.h - 1; y++) for (var x = 1; x < r.w - 1; x++) {
+    var p = y * r.w + x, l = 4 * g[p] - g[p - 1] - g[p + 1] - g[p - r.w] - g[p + r.w]; s += l; s2 += l * l; cnt++;
+  }
+  var varLap = cnt ? (s2 / cnt - (s / cnt) * (s / cnt)) : 0;
+  fpsCalidad.ultimaVarLap = varLap;
+  if (varLap < 50) out.push({ id: 'borrosa', grave: true, msg: 'La foto salió borrosa. Apoye el teléfono, deje que enfoque y tome la foto de nuevo.' });
+  // 2) oscura y 3) reflejo
+  var suma = 0, brillo = 0; for (i = 0; i < g.length; i++) { suma += g[i]; if (g[i] >= 252) brillo++; }
+  var media = suma / g.length;
+  if (media < 90) out.push({ id: 'oscura', grave: true, msg: 'La foto está muy oscura. Busque más luz o active el flash.' });
+  if (brillo / g.length > 0.5) out.push({ id: 'reflejo', grave: true, msg: 'Hay mucho reflejo o exceso de luz y el texto se pierde. Incline un poco el teléfono para evitar el brillo.' });
+  // 4) tamaño
+  var area = 0; for (i = 0; i < 4; i++) { var a = esq[i], c = esq[(i + 1) % 4]; area += a.x * c.y - c.x * a.y; } area = Math.abs(area) / 2;
+  if (Math.min(ew, eh) < 450 || area < fw * fh * 0.15) out.push({ id: 'chica', grave: true, msg: 'La factura se ve muy pequeña. Acerque el teléfono hasta que ocupe casi toda la pantalla.' });
+  // 5) incompleta: una esquina pegada al borde de la foto
+  var mx = fw * 0.012, my = fh * 0.012, pegadas = 0;
+  esq.forEach(function (p) { if (p.x <= mx || p.y <= my || p.x >= fw - 1 - mx || p.y >= fh - 1 - my) pegadas++; });
+  if (pegadas >= 2) out.push({ id: 'incompleta', grave: false, msg: 'Parece que la factura se corta en una orilla. Compruebe que se vea completa.' });
+  return out;
+}
+
+// ── PDF de varias páginas (cada página = una foto JPEG) ─────────────────────
+function fpsPdf(paginas) {
+  var partes = [], pos = 0, offs = [];
+  function txt(s) { var b = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) b[i] = s.charCodeAt(i) & 255; return b; }
+  function add(b) { partes.push(b); pos += b.length; }
+  function obj(n, cuerpo) { offs[n] = pos; add(txt(n + ' 0 obj\n' + cuerpo + '\nendobj\n')); }
+  var n = paginas.length, kids = [], i;
+  add(txt('%PDF-1.4\n'));
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  for (i = 0; i < n; i++) kids.push((3 + i * 3) + ' 0 R');
+  obj(2, '<< /Type /Pages /Count ' + n + ' /Kids [' + kids.join(' ') + '] >>');
+  for (i = 0; i < n; i++) {
+    var pg = paginas[i], pw = 595, ph = Math.round(595 * pg.h / pg.w), base = 3 + i * 3;
+    obj(base, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + pw + ' ' + ph + '] /Resources << /XObject << /Im' + i + ' ' + (base + 1) + ' 0 R >> >> /Contents ' + (base + 2) + ' 0 R >>');
+    offs[base + 1] = pos;
+    add(txt((base + 1) + ' 0 obj\n<< /Type /XObject /Subtype /Image /Width ' + pg.w + ' /Height ' + pg.h + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + pg.bytes.length + ' >>\nstream\n'));
+    add(pg.bytes); add(txt('\nendstream\nendobj\n'));
+    var cont = 'q ' + pw + ' 0 0 ' + ph + ' 0 0 cm /Im' + i + ' Do Q';
+    obj(base + 2, '<< /Length ' + cont.length + ' >>\nstream\n' + cont + '\nendstream');
+  }
+  var total = 3 + n * 3, xref = pos, x = 'xref\n0 ' + total + '\n0000000000 65535 f \n';
+  for (i = 1; i < total; i++) x += ('0000000000' + offs[i]).slice(-10) + ' 00000 n \n';
+  add(txt(x + 'trailer\n<< /Size ' + total + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n'));
+  var out = new Uint8Array(pos), o = 0; partes.forEach(function (b) { out.set(b, o); o += b.length; });
+  return out;
+}
+
+
+/* FPROV:ESCANER */
+// ══════════════════════════════════════════════════════════════════════════════
+// FACTURAS DE PROVEEDORES — Etapa B: tomar la foto, leerla con IA y validarla
+//
+//  1. Foto (cámara o galería) → el sistema busca el papel y deja ajustar las esquinas
+//  2. Se endereza, se revisa la calidad y se mejora el contraste; varias páginas → un PDF
+//  3. La IA lee los datos (nunca inventa: lo que no se ve queda vacío)
+//  4. Pantalla de validación: foto + datos editables, proveedor, cédula (Hacienda),
+//     categoría, control de duplicados
+//  5. «Guardar como borrador» = estado «Por validar». La emisión llega en la Etapa C.
+// ══════════════════════════════════════════════════════════════════════════════
+
+var FPV_MODELO = 'claude-sonnet-4-5';
+var FPV_BUCKET = 'documentos';
+var FPV_PROXY = 'https://hfgpnmayazytnjunjymi.supabase.co/functions/v1/anthropic-proxy';
+var FPV_MAX_PAGINAS = 6;
+
+// ── Utilidades (puras; se prueban aparte) ───────────────────────────────────
+function fpvNormCed(t) { return String(t == null ? '' : t).replace(/[^0-9A-Za-z]/g, ''); }
+function fpvNormCons(t) { return fpvNormCed(t).toUpperCase().replace(/^0+(?=.)/, ''); }
+// Cédula de Costa Rica: 9 dígitos física · 10 jurídica (o NITE) · 11-12 DIMEX
+function fpvCedulaInfo(t) {
+  var d = String(t == null ? '' : t).replace(/\D/g, '');
+  if (!d) return { digitos: '', ok: false, tipo: '', msg: '' };
+  if (d.length === 9) return { digitos: d, ok: true, tipo: 'Persona física', msg: '' };
+  if (d.length === 10) return { digitos: d, ok: true, tipo: 'Persona jurídica / NITE', msg: '' };
+  if (d.length === 11 || d.length === 12) return { digitos: d, ok: true, tipo: 'DIMEX', msg: '' };
+  return { digitos: d, ok: false, tipo: '', msg: d.length < 9 ? 'Faltan dígitos: la cédula tiene al menos 9.' : 'Sobran dígitos: la cédula tiene como máximo 12.' };
+}
+function fpvParseMonto(t) {
+  var s = String(t == null ? '' : t).replace(/[^\d.,\-]/g, '');
+  if (!s || !/\d/.test(s)) return null;
+  var c = s.lastIndexOf(','), p = s.lastIndexOf('.');
+  if (c >= 0 && p >= 0) { if (c > p) s = s.replace(/\./g, '').replace(',', '.'); else s = s.replace(/,/g, ''); }
+  else if (c >= 0) { s = /,\d{1,2}$/.test(s) && s.indexOf(',') === c ? s.replace(',', '.') : s.replace(/,/g, ''); }
+  else if (p >= 0) { s = (/\.\d{1,2}$/.test(s) && s.indexOf('.') === p) ? s : s.replace(/\./g, ''); }
+  var n = parseFloat(s);
+  return isFinite(n) ? Math.round(n * 100) / 100 : null;
+}
+function fpvFechaISO(t) {
+  var s = String(t == null ? '' : t).trim(), m, d, mo, y;
+  if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s))) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+  else if ((m = /^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/.exec(s))) { d = +m[1]; mo = +m[2]; y = +m[3]; if (y < 100) y += 2000; }
+  else return '';
+  var f = new Date(Date.UTC(y, mo - 1, d));
+  if (f.getUTCFullYear() !== y || f.getUTCMonth() !== mo - 1 || f.getUTCDate() !== d) return '';
+  return y + '-' + ('0' + mo).slice(-2) + '-' + ('0' + d).slice(-2);
+}
+function fpvUuid() {
+  try { if (window.crypto && crypto.randomUUID) return crypto.randomUUID().replace(/-/g, '').slice(0, 20); } catch (e) { }
+  return (Date.now().toString(36) + Math.random().toString(36).slice(2, 10)).slice(0, 20);
+}
+function fpvActividadOk(t) { return /^\d{4,6}(\.\d)?$/.test(String(t || '').trim()); }
+
+// ── IA ──────────────────────────────────────────────────────────────────────
+function _fpvPrompt(cats) {
+  return 'Eres un lector de facturas en papel de Costa Rica (régimen simplificado: peajes, hospedaje, alimentación y similares). ' +
+    'Recibes las fotos de UNA factura o tiquete (una o varias páginas). Devuelve SOLO un JSON, sin texto extra.\n' +
+    'REGLAS:\n' +
+    '1. NUNCA inventes. Si un dato no se ve o no estás seguro, pon "valor": null. Es mejor vacío que equivocado.\n' +
+    '2. Cada campo lleva "confianza": "alta" (se lee con claridad), "media" (se lee pero hay duda) o "baja" (casi ilegible o deducido).\n' +
+    '3. "cita" = el texto tal como aparece en la factura (para que una persona lo compare).\n' +
+    '4. Fechas: Costa Rica escribe día/mes/año. Devuélvelas como AAAA-MM-DD.\n' +
+    '5. Montos: devuelve un número (sin símbolo). En Costa Rica el punto o la coma pueden ser miles o decimales: decide por el contexto (₡12.500,00 = 12500). monto_total es el TOTAL A PAGAR con impuestos, no el subtotal.\n' +
+    '6. proveedor_cedula: solo dígitos (9 a 12). Si la factura trae varias cédulas, es la del que EMITE (vende), no la del cliente.\n' +
+    '7. consecutivo: el número de factura o tiquete impreso por el proveedor, tal cual (conserva los ceros).\n' +
+    '8. moneda: "CRC" (colones, ₡) o "USD" (dólares, $).\n' +
+    '9. categoria: elige UNA de estas o null si ninguna calza: ' + (cats.length ? cats.map(function (c) { return '"' + c.id + '" (' + c.nombre + ')'; }).join(', ') : '(no hay categorías configuradas)') + '.\n' +
+    '10. es_factura: false si la imagen no es una factura o tiquete de compra. legible: false si no se puede leer.\n' +
+    'FORMATO: {"es_factura":true,"legible":true,"proveedor_nombre":{"valor":"","confianza":"","cita":""},"proveedor_cedula":{...},"consecutivo":{...},"fecha":{...},"moneda":{...},"monto_total":{...},"categoria":{...},"observaciones":"texto corto si algo llama la atención"}';
+}
+function _fpvLeerJSON(texto) {
+  var t = String(texto || '').replace(/```json|```/g, '').trim(), a = t.indexOf('{'), b = t.lastIndexOf('}');
+  if (a < 0 || b < a) throw new Error('La IA no devolvió datos legibles.');
+  return JSON.parse(t.slice(a, b + 1));
+}
+function _fpvBase64(blob) {
+  return new Promise(function (ok, no) { var r = new FileReader(); r.onload = function () { ok(String(r.result).split(',')[1]); }; r.onerror = no; r.readAsDataURL(blob); });
+}
+async function _fpvLlamarIA(blobs, cats) {
+  var contenido = [];
+  for (var i = 0; i < Math.min(blobs.length, 4); i++) contenido.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: await _fpvBase64(blobs[i]) } });
+  contenido.push({ type: 'text', text: 'Lee esta factura y devuelve el JSON.' });
+  var ultimo = null;
+  for (var intento = 0; intento < 2; intento++) {
+    try {
+      var resp = await fetch(FPV_PROXY, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (window.__ERP_TOKEN || SUPABASE_KEY), 'apikey': SUPABASE_KEY },
+        body: JSON.stringify({ model: FPV_MODELO, max_tokens: 1500, temperature: 0, system: _fpvPrompt(cats), messages: [{ role: 'user', content: contenido }] })
+      });
+      var data = await resp.json();
+      if (data && data.error) { var m = typeof data.error === 'string' ? data.error : (data.error.message || 'Error de la IA'); var er = new Error(m); er.reintentar = (resp.status === 429 || resp.status >= 500); throw er; }
+      var texto = (data.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
+      return _fpvLeerJSON(texto);
+    } catch (e) { ultimo = e; if (e && e.reintentar === false) break; await new Promise(function (r) { setTimeout(r, 2500); }); }
+  }
+  throw ultimo || new Error('No se pudo leer la factura.');
+}
+// De la respuesta de la IA al formulario. Lo dudoso se marca para que la persona lo revise.
+function fpvMapearIA(ia, cats) {
+  ia = ia && typeof ia === 'object' ? ia : {};
+  var f = { nombre: '', cedula: '', actividad: '', consecutivo: '', fecha: '', moneda: 'CRC', monto: '', categoria: '' }, conf = {}, cita = {};
+  function campo(k) { var x = ia[k]; return x && typeof x === 'object' ? x : { valor: x == null ? null : x, confianza: 'baja' }; }
+  function nivel(x) { return x.confianza === 'alta' || x.confianza === 'media' || x.confianza === 'baja' ? x.confianza : 'baja'; }
+  var n = campo('proveedor_nombre'); if (n.valor) { f.nombre = String(n.valor).trim(); conf.nombre = nivel(n); cita.nombre = n.cita || ''; }
+  var c = campo('proveedor_cedula'); if (c.valor) { var ci = fpvCedulaInfo(c.valor); if (ci.digitos) { f.cedula = ci.digitos; conf.cedula = ci.ok ? nivel(c) : 'baja'; cita.cedula = c.cita || ''; } }
+  var s = campo('consecutivo'); if (s.valor) { f.consecutivo = String(s.valor).trim(); conf.consecutivo = nivel(s); cita.consecutivo = s.cita || ''; }
+  var d = campo('fecha'); if (d.valor) { var iso = fpvFechaISO(d.valor); if (iso) { f.fecha = iso; conf.fecha = nivel(d); cita.fecha = d.cita || ''; } }
+  var mo = campo('moneda'); if (mo.valor === 'USD' || mo.valor === 'CRC') { f.moneda = mo.valor; conf.moneda = nivel(mo); } else conf.moneda = 'baja';
+  var t = campo('monto_total'); if (t.valor != null && t.valor !== '') { var num = typeof t.valor === 'number' ? t.valor : fpvParseMonto(t.valor); if (num != null && num > 0) { f.monto = String(num); conf.monto = nivel(t); cita.monto = t.cita || ''; } }
+  var k = campo('categoria'); if (k.valor && cats.some(function (x) { return x.id === k.valor; })) { f.categoria = k.valor; conf.categoria = nivel(k); }
+  return { f: f, conf: conf, cita: cita, esFactura: ia.es_factura !== false, legible: ia.legible !== false, obs: String(ia.observaciones || '') };
+}
+
+// ── Estado de la pantalla ───────────────────────────────────────────────────
+var _fps = null;
+function _fpsNuevo(empId) {
+  return { empId: empId, fase: 'captura', paginas: [], foto: null, esq: null, encontrado: false, arrastre: -1, calidad: [], previa: null,
+    f: { nombre: '', cedula: '', actividad: '', consecutivo: '', fecha: '', moneda: 'CRC', monto: '', categoria: '' }, conf: {}, cita: {}, ia: null, iaError: '',
+    provs: [], hac: null, hacCargando: false, dup: { igual: null, distinto: [] }, dupToken: 0, confirmaDistinto: false, guardando: false, editarId: null, msg: '' };
+}
+function _fpsOv() {
+  var ov = document.getElementById('fpo-ov');
+  if (!ov) {
+    if (!document.getElementById('fpo-css')) { var s = document.createElement('style'); s.id = 'fpo-css'; s.textContent = FPO_CSS; document.head.appendChild(s); }
+    ov = document.createElement('div'); ov.id = 'fpo-ov'; document.body.appendChild(ov);
+  }
+  return ov;
+}
+function _fpsCats() { var c = (typeof _fpv !== 'undefined' && _fpv.config && _fpv.config[_fps.empId]) || {}; return Array.isArray(c.categorias) ? c.categorias.filter(function (x) { return x && x.nombre; }) : []; }
+
+function fpvEscanear() {
+  if (!_fpv.empId) { toast('⚠ Elija una empresa activa.'); return; }
+  _fps = _fpsNuevo(_fpv.empId);
+  _fpsCargarProveedores();
+  _fpsPintar();
+}
+async function _fpsCargarProveedores() {
+  try { var r = await DB.from('fprov_proveedores').select('*').order('nombre').limit(2000); if (!r.error) _fps.provs = r.data || []; } catch (e) { }
+}
+function fpsCerrar() {
+  if (_fps && !_fps.editarId && _fps.paginas.length && !confirm('Hay una factura sin guardar. ¿Salir y perderla?')) return;
+  var ov = document.getElementById('fpo-ov'); if (ov) ov.remove();
+  _fps = null;
+  if (typeof _fpvCargarFilas === 'function') _fpvCargarFilas().then(function () { fpvRender(); }).catch(function () { });
+}
+
+function _fpsPintar() {
+  var ov = _fpsOv(), h = '<div class="fpo"><div class="fpo-top"><b>📷 Escanear factura</b> <span class="fpo-emp">' + _fpvEsc((_fpvEmpresa() || {}).nombre_comercial) + '</span><button class="fpo-x" onclick="fpsCerrar()">✖ Cerrar</button></div><div class="fpo-cuerpo">';
+  if (_fps.fase === 'captura') h += _fpsHtmlCaptura();
+  else if (_fps.fase === 'bordes') h += _fpsHtmlBordes();
+  else if (_fps.fase === 'revision') h += _fpsHtmlRevision();
+  else if (_fps.fase === 'leyendo') h += '<div class="fpo-c"><div class="fpo-spin"></div><b>Leyendo la factura…</b><div class="fpo-s">Esto tarda unos segundos.</div></div>';
+  else if (_fps.fase === 'validar') h += _fpsHtmlValidar();
+  ov.innerHTML = h + '</div></div>';
+  if (_fps.fase === 'bordes') _fpsEditorIniciar();
+  if (_fps.fase === 'validar') _fpsPintarEstado();
+}
+
+// ── 1. Captura ──────────────────────────────────────────────────────────────
+function _fpsHtmlCaptura() {
+  var p = _fps.paginas, h = '';
+  if (_fps.msg) h += '<div class="fpo-aviso">' + _fpvEsc(_fps.msg) + '</div>';
+  h += '<div class="fpo-s" style="margin-bottom:10px">Ponga la factura sobre una superficie <b>oscura y lisa</b>, con buena luz y sin sombras. Tómela de frente y completa.</div>';
+  h += '<div class="fpo-fila"><label class="fpo-btn grande">📷 Tomar foto<input id="fpo-cam" type="file" accept="image/*" capture="environment" onchange="fpsArchivo(this)"></label>' +
+    '<label class="fpo-btn gris grande">🖼 Elegir de la galería<input id="fpo-gal" type="file" accept="image/*" onchange="fpsArchivo(this)"></label></div>';
+  if (p.length) {
+    h += '<h4>Páginas de esta factura (' + p.length + ')</h4><div class="fpo-mini">' + p.map(function (x, i) {
+      return '<div class="fpo-pg"><img src="' + x.url + '" alt="Página ' + (i + 1) + '" onclick="fpsVerPagina(' + i + ')"><div>Pág. ' + (i + 1) + '</div><button onclick="fpsQuitarPagina(' + i + ')">✖ Quitar</button></div>';
+    }).join('') + '</div>';
+    h += '<div class="fpo-s">Si la factura tiene más de una hoja, agregue otra foto. Todas se unirán en un solo PDF.</div>';
+    h += '<div class="fpo-fila" style="margin-top:12px"><button class="fpo-btn verde grande" onclick="fpsLeer()">🔍 Leer la factura →</button></div>';
+  }
+  return h;
+}
+function fpsQuitarPagina(i) { var p = _fps.paginas.splice(i, 1)[0]; if (p && p.url) URL.revokeObjectURL(p.url); _fps.msg = ''; _fpsPintar(); }
+function fpsVerPagina(i) {
+  var p = _fps.paginas[i] || (_fps.imgs && _fps.imgs[i]); if (!p) return;
+  var z = document.createElement('div'); z.className = 'fpo-zoom'; z.innerHTML = '<img src="' + p.url + '"><button onclick="this.parentNode.remove()">✖ Cerrar</button>'; z.onclick = function (e) { if (e.target === z) z.remove(); };
+  document.body.appendChild(z);
+}
+async function fpsArchivo(inp) {
+  var file = inp.files && inp.files[0]; inp.value = '';
+  if (!file) return;
+  if (_fps.paginas.length >= FPV_MAX_PAGINAS) { _fps.msg = 'Máximo ' + FPV_MAX_PAGINAS + ' páginas por factura.'; _fpsPintar(); return; }
+  _fps.msg = '';
+  try {
+    var bmp;
+    try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e1) { bmp = await createImageBitmap(file); }
+    var e = Math.min(1, 2400 / Math.max(bmp.width, bmp.height)), w = Math.round(bmp.width * e), h = Math.round(bmp.height * e);
+    var cv = document.createElement('canvas'); cv.width = w; cv.height = h; var cx = cv.getContext('2d', { willReadFrequently: true });
+    cx.drawImage(bmp, 0, 0, w, h);
+    var id = cx.getImageData(0, 0, w, h);
+    var det = fpsDetectarEsquinas(id.data, w, h);
+    _fps.foto = { canvas: cv, w: w, h: h, data: id.data }; _fps.esq = det.esquinas.map(function (p) { return { x: p.x, y: p.y }; }); _fps.encontrado = det.encontrado;
+    _fps.fase = 'bordes'; _fpsPintar();
+  } catch (er) { _fps.msg = 'No se pudo abrir esa imagen: ' + (er.message || er); _fpsPintar(); }
+}
+
+// ── 2. Ajustar esquinas ─────────────────────────────────────────────────────
+function _fpsHtmlBordes() {
+  return '<div class="fpo-s" style="margin-bottom:8px">' + (_fps.encontrado
+    ? '✅ Se encontró la factura. Si alguna esquina no calza, <b>arrástrela</b> con el dedo.'
+    : '⚠ No se distinguió bien el papel del fondo. <b>Arrastre las 4 esquinas</b> hasta las orillas de la factura.') + '</div>' +
+    '<div class="fpo-lienzo"><canvas id="fpo-cv"></canvas></div>' +
+    '<div class="fpo-fila" style="margin-top:10px"><button class="fpo-btn verde grande" onclick="fpsRecortar()">✔ Recortar y enderezar</button>' +
+    '<button class="fpo-btn gris" onclick="fpsOtraFoto()">↩ Otra foto</button></div>';
+}
+function fpsOtraFoto() { _fps.fase = 'captura'; _fps.foto = null; _fpsPintar(); }
+function _fpsEditorIniciar() {
+  var cv = document.getElementById('fpo-cv'), F = _fps.foto; if (!cv || !F) return;
+  var maxW = Math.min(window.innerWidth - 24, 900), maxH = Math.max(260, window.innerHeight - 260), e = Math.min(maxW / F.w, maxH / F.h);
+  cv.width = Math.round(F.w * e); cv.height = Math.round(F.h * e); cv.style.touchAction = 'none'; _fps.escala = e;
+  function pos(ev) { var r = cv.getBoundingClientRect(); return { x: (ev.clientX - r.left) * (cv.width / r.width), y: (ev.clientY - r.top) * (cv.height / r.height) }; }
+  cv.onpointerdown = function (ev) {
+    var p = pos(ev), mejor = -1, md = 40;
+    _fps.esq.forEach(function (q, i) { var d = Math.hypot(q.x * e - p.x, q.y * e - p.y); if (d < md) { md = d; mejor = i; } });
+    if (mejor >= 0) { _fps.arrastre = mejor; try { cv.setPointerCapture(ev.pointerId); } catch (x) { } ev.preventDefault(); }
+  };
+  cv.onpointermove = function (ev) {
+    if (_fps.arrastre < 0) return; var p = pos(ev);
+    _fps.esq[_fps.arrastre] = { x: Math.max(0, Math.min(F.w - 1, p.x / e)), y: Math.max(0, Math.min(F.h - 1, p.y / e)) }; _fps.encontrado = true; _fpsEditorDibujar();
+  };
+  cv.onpointerup = cv.onpointercancel = function () { _fps.arrastre = -1; };
+  _fpsEditorDibujar();
+}
+function _fpsEditorDibujar() {
+  var cv = document.getElementById('fpo-cv'), F = _fps.foto; if (!cv || !F) return;
+  var cx = cv.getContext('2d'), e = _fps.escala; cx.clearRect(0, 0, cv.width, cv.height); cx.drawImage(F.canvas, 0, 0, cv.width, cv.height);
+  cx.fillStyle = 'rgba(0,0,0,.35)'; cx.beginPath(); cx.rect(0, 0, cv.width, cv.height);
+  cx.moveTo(_fps.esq[0].x * e, _fps.esq[0].y * e); for (var i = 3; i >= 0; i--) cx.lineTo(_fps.esq[i].x * e, _fps.esq[i].y * e); cx.closePath(); cx.fill('evenodd');
+  cx.strokeStyle = '#18d36b'; cx.lineWidth = 3; cx.beginPath(); _fps.esq.forEach(function (q, k) { if (k) cx.lineTo(q.x * e, q.y * e); else cx.moveTo(q.x * e, q.y * e); }); cx.closePath(); cx.stroke();
+  _fps.esq.forEach(function (q) { cx.fillStyle = '#fff'; cx.strokeStyle = '#E31837'; cx.lineWidth = 4; cx.beginPath(); cx.arc(q.x * e, q.y * e, 15, 0, 7); cx.fill(); cx.stroke(); });
+}
+function fpsRecortar() {
+  var F = _fps.foto, end = fpsEnderezar(F.data, F.w, F.h, _fps.esq, 1700);
+  if (!end) { _fps.msg = 'Las esquinas quedaron mal puestas. Vuelva a ajustarlas.'; return; }
+  var cal = fpsCalidad(end.d, end.w, end.h, _fps.esq, F.w, F.h), mej = fpsMejorar(end.d, end.w, end.h);
+  var cv = document.createElement('canvas'); cv.width = end.w; cv.height = end.h;
+  cv.getContext('2d').putImageData(new ImageData(mej, end.w, end.h), 0, 0);
+  cv.toBlob(function (blob) {
+    _fps.previa = { blob: blob, url: URL.createObjectURL(blob), w: end.w, h: end.h }; _fps.calidad = cal; _fps.fase = 'revision'; _fpsPintar();
+  }, 'image/jpeg', 0.85);
+}
+
+// ── 3. Revisión de la página ────────────────────────────────────────────────
+function _fpsHtmlRevision() {
+  var c = _fps.calidad, graves = c.some(function (x) { return x.grave; });
+  var h = c.length
+    ? '<div class="fpo-aviso">' + c.map(function (x) { return '<div>⚠ ' + _fpvEsc(x.msg) + '</div>'; }).join('') + '</div>'
+    : '<div class="fpo-bien">✅ La foto se ve bien: nítida, con luz y completa.</div>';
+  h += '<div class="fpo-prev"><img src="' + _fps.previa.url + '" alt="Vista previa"></div>';
+  h += '<div class="fpo-fila" style="margin-top:10px">' +
+    (graves ? '<button class="fpo-btn verde grande" onclick="fpsOtraFoto()">📷 Tomar otra foto (recomendado)</button><button class="fpo-btn gris" onclick="fpsUsarPagina()">Usar así de todos modos</button>'
+      : '<button class="fpo-btn verde grande" onclick="fpsUsarPagina()">✔ Usar esta página</button><button class="fpo-btn gris" onclick="fpsOtraFoto()">↩ Repetir foto</button>') + '</div>';
+  return h;
+}
+function fpsUsarPagina() {
+  _fps.paginas.push({ blob: _fps.previa.blob, url: _fps.previa.url, w: _fps.previa.w, h: _fps.previa.h, calidad: _fps.calidad.map(function (x) { return x.id; }) });
+  _fps.previa = null; _fps.foto = null; _fps.fase = 'captura'; _fpsPintar();
+}
+
+// ── 4. Lectura con IA ───────────────────────────────────────────────────────
+async function fpsLeer() {
+  _fps.fase = 'leyendo'; _fps.iaError = ''; _fpsPintar();
+  var cats = _fpsCats(), m;
+  try { var ia = await _fpvLlamarIA(_fps.paginas.map(function (p) { return p.blob; }), cats); _fps.ia = ia; m = fpvMapearIA(ia, cats); }
+  catch (e) { _fps.iaError = String((e && e.message) || e); _fps.ia = null; m = fpvMapearIA({}, cats); }
+  _fps.f = m.f; _fps.conf = m.conf; _fps.cita = m.cita; _fps.leida = m;
+  var prov = _fpsBuscarProveedor(_fps.f.cedula);
+  if (prov) { if (!_fps.f.nombre) _fps.f.nombre = prov.nombre; if (prov.actividad_economica) _fps.f.actividad = prov.actividad_economica; if (!_fps.f.categoria && prov.categoria_default) { _fps.f.categoria = prov.categoria_default; _fps.conf.categoria = 'media'; } }
+  _fps.fase = 'validar'; _fps.imgs = _fps.paginas; _fpsPintar();
+  if (fpvCedulaInfo(_fps.f.cedula).ok) fpsConsultarHacienda(true);
+  _fpsRevisarDup();
+}
+function _fpsBuscarProveedor(ced) { var n = fpvNormCed(ced); if (!n) return null; for (var i = 0; i < _fps.provs.length; i++) if (_fps.provs[i].identificacion_norm === n) return _fps.provs[i]; return null; }
+
+// ── 5. Validación ───────────────────────────────────────────────────────────
+function _fpsCampoClase(k) { var c = _fps.conf[k]; return c === 'baja' ? 'dudoso' : c === 'media' ? 'revisar' : (!_fps.f[k] && k !== 'moneda' && k !== 'actividad' && k !== 'categoria') ? 'vacio' : ''; }
+function _fpsHtmlValidar() {
+  var f = _fps.f, L = _fps.leida || {}, h = '';
+  if (_fps.editarId) h += '<div class="fpo-s" style="margin-bottom:8px">✏ Editando un borrador. Las fotos no se pueden cambiar; para otras fotos, cree una factura nueva.</div>';
+  if (_fps.iaError) h += '<div class="fpo-aviso">⚠ No se pudo leer con la IA (' + _fpvEsc(_fps.iaError) + '). Llene los datos a mano mirando la foto.</div>';
+  else if (_fps.ia && L.esFactura === false) h += '<div class="fpo-aviso">⚠ La IA cree que esta imagen no es una factura. Revise las fotos.</div>';
+  else if (_fps.ia && L.legible === false) h += '<div class="fpo-aviso">⚠ La IA tuvo dificultad para leerla. Revise cada dato con cuidado.</div>';
+  if (L.obs) h += '<div class="fpo-s" style="margin-bottom:6px">🛈 ' + _fpvEsc(L.obs) + '</div>';
+  h += '<div class="fpo-leyenda"><span class="fpo-pt vacio"></span> No se pudo leer <span class="fpo-pt dudoso"></span> La IA duda: revise <span class="fpo-pt revisar"></span> Confianza media</div>';
+  h += '<div class="fpo-dos"><div class="fpo-fotos"><div class="fpo-mini">' + (_fps.imgs || _fps.paginas).map(function (x, i) {
+    return '<div class="fpo-pg"><img src="' + x.url + '" onclick="fpsVerPagina(' + i + ')" alt="Página ' + (i + 1) + '"><div>Pág. ' + (i + 1) + ' · toque para ampliar</div></div>'; }).join('') + '</div></div>';
+  h += '<div class="fpo-form">';
+  // proveedor
+  h += '<label>Proveedor</label><input id="fpo-nombre" class="' + _fpsCampoClase('nombre') + '" type="text" value="' + _fpvEsc(f.nombre) + '" autocomplete="off" oninput="fpsSet(\'nombre\',this.value)" placeholder="Nombre del proveedor">' +
+    '<div id="fpo-sug"></div>';
+  h += '<label>Cédula del proveedor</label><div class="fpo-fila"><input id="fpo-cedula" class="' + _fpsCampoClase('cedula') + '" type="text" inputmode="numeric" value="' + _fpvEsc(f.cedula) + '" oninput="fpsSet(\'cedula\',this.value)" onblur="fpsConsultarHacienda(false)" placeholder="Solo números" style="flex:1">' +
+    '<button class="fpo-btn gris" onclick="fpsConsultarHacienda(false)">🔎 Hacienda</button></div><div id="fpo-ced-msg"></div><div id="fpo-hac"></div>';
+  h += '<label>Consecutivo (número de la factura)</label><input id="fpo-cons" class="' + _fpsCampoClase('consecutivo') + '" type="text" value="' + _fpvEsc(f.consecutivo) + '" oninput="fpsSet(\'consecutivo\',this.value)" placeholder="Como aparece impreso">';
+  h += '<div class="fpo-fila"><div style="flex:1"><label>Fecha</label><input id="fpo-fecha" class="' + _fpsCampoClase('fecha') + '" type="date" value="' + _fpvEsc(f.fecha) + '" oninput="fpsSet(\'fecha\',this.value)"></div>' +
+    '<div style="flex:1"><label>Monto total</label><input id="fpo-monto" class="' + _fpsCampoClase('monto') + '" type="text" inputmode="decimal" value="' + _fpvEsc(f.monto) + '" oninput="fpsSet(\'monto\',this.value)" placeholder="0.00"></div></div>';
+  h += '<label>Moneda</label><div class="fpo-fila" id="fpo-mon"></div>';
+  h += '<label>Categoría</label><div class="fpo-fila" id="fpo-cat"></div>';
+  h += '<div id="fpo-dup"></div><div id="fpo-botones"></div></div></div>';
+  return h;
+}
+// Pinta lo que cambia mientras se escribe, sin perder el cursor
+function _fpsPintarEstado() {
+  var f = _fps.f, el;
+  if ((el = document.getElementById('fpo-mon'))) el.innerHTML = ['CRC', 'USD'].map(function (m) { return '<button class="fpo-chip' + (f.moneda === m ? ' sel' : '') + '" onclick="fpsSet(\'moneda\',\'' + m + '\',true)">' + (m === 'CRC' ? '₡ Colones' : '$ Dólares') + '</button>'; }).join('');
+  var cats = _fpsCats();
+  if ((el = document.getElementById('fpo-cat'))) el.innerHTML = cats.length ? cats.map(function (c) { return '<button class="fpo-chip' + (f.categoria === c.id ? ' sel' : '') + '" onclick="fpsSet(\'categoria\',\'' + _fpvEsc(c.id) + '\',true)">' + _fpvEsc(c.nombre) + '</button>'; }).join('')
+    : '<span class="fpo-s">No hay categorías configuradas. El superadmin las crea en ⚙ Configuración.</span>';
+  var ci = fpvCedulaInfo(f.cedula);
+  if ((el = document.getElementById('fpo-ced-msg'))) el.innerHTML = !f.cedula ? '<div class="fpo-s">Sin cédula no se puede emitir la factura de compra.</div>' : ci.ok ? '<div class="fpo-s ok">✔ ' + ci.tipo + '</div>' : '<div class="fpo-s mal">✖ ' + _fpvEsc(ci.msg) + '</div>';
+  if ((el = document.getElementById('fpo-sug'))) el.innerHTML = _fpsSugerencias();
+  if ((el = document.getElementById('fpo-hac'))) el.innerHTML = _fpsHtmlHacienda();
+  if ((el = document.getElementById('fpo-dup'))) el.innerHTML = _fpsHtmlDup();
+  if ((el = document.getElementById('fpo-botones'))) el.innerHTML = _fpsHtmlBotones();
+}
+function _fpsSugerencias() {
+  var q = String(_fps.f.nombre || '').trim().toLowerCase(); if (q.length < 2 || _fps.sugOculta) return '';
+  var lista = _fps.provs.filter(function (p) { return String(p.nombre).toLowerCase().indexOf(q) >= 0 && String(p.nombre).toLowerCase() !== q; }).slice(0, 5);
+  return lista.length ? '<div class="fpo-sug">' + lista.map(function (p) { return '<button onclick="fpsElegirProveedor(\'' + _fpvEsc(p.identificacion_norm) + '\')">' + _fpvEsc(p.nombre) + ' <small>' + _fpvEsc(p.identificacion) + '</small></button>'; }).join('') + '</div>' : '';
+}
+function fpsElegirProveedor(norm) {
+  var p = _fps.provs.filter(function (x) { return x.identificacion_norm === norm; })[0]; if (!p) return;
+  _fps.f.nombre = p.nombre; _fps.f.cedula = p.identificacion_norm; if (p.actividad_economica) _fps.f.actividad = p.actividad_economica; if (p.categoria_default && !_fps.f.categoria) _fps.f.categoria = p.categoria_default;
+  _fps.conf.nombre = _fps.conf.cedula = 'manual'; _fps.sugOculta = true; _fpsPintar(); fpsConsultarHacienda(true); _fpsRevisarDup();
+}
+function fpsSet(k, v, repintar) {
+  _fps.f[k] = v; _fps.conf[k] = 'manual';
+  if (k === 'nombre') _fps.sugOculta = false;
+  if (k === 'cedula') { _fps.hac = null; var p = _fpsBuscarProveedor(v); if (p && !_fps.f.actividad && p.actividad_economica) _fps.f.actividad = p.actividad_economica; }
+  if (k === 'monto' || k === 'cedula' || k === 'consecutivo') { _fps.confirmaDistinto = false; _fpsRevisarDupEspera(); }
+  if (k === 'actividad' && !repintar) { var b = document.getElementById('fpo-botones'); if (b) b.innerHTML = _fpsHtmlBotones(); return; }   // no se redibuja la casilla en la que se escribe
+  _fpsPintarEstado();
+}
+
+// Hacienda: nombre y actividad económica del proveedor
+async function fpsConsultarHacienda(silencioso) {
+  var ci = fpvCedulaInfo(_fps.f.cedula); if (!ci.ok) { if (!silencioso) toast('⚠ Escriba primero una cédula válida.'); return; }
+  if (_fps.hacCargando) return;
+  _fps.hacCargando = true; _fpsPintarEstado();
+  var out;
+  try {
+    var r = await fetch('/api/fprov-hacienda?identificacion=' + ci.digitos, { headers: { 'Authorization': 'Bearer ' + (window.__ERP_TOKEN || '') }, cache: 'no-store' });
+    out = await r.json();
+  } catch (e) { out = { ok: false, error: 'No se pudo consultar a Hacienda en este momento.' }; }
+  _fps.hacCargando = false;
+  if (!_fps || _fps.f.cedula !== ci.digitos && fpvNormCed(_fps.f.cedula) !== ci.digitos) return;
+  _fps.hac = out;
+  if (out.ok) {
+    if (!_fps.f.nombre) { _fps.f.nombre = out.nombre; _fps.conf.nombre = 'media'; var n = document.getElementById('fpo-nombre'); if (n) { n.value = out.nombre; n.className = 'revisar'; } }
+    var act = out.actividades.filter(function (a) { return a.estado === 'A'; });
+    if (!fpvActividadOk(_fps.f.actividad) && act.length) _fps.f.actividad = act[0].codigo;
+  }
+  _fpsPintarEstado();
+}
+function _fpsHtmlHacienda() {
+  var H = _fps.hac, f = _fps.f, h = '';
+  if (_fps.hacCargando) return '<div class="fpo-s">Consultando a Hacienda…</div>';
+  if (H && H.ok) {
+    h += '<div class="fpo-hac"><div>🏛 Hacienda: <b>' + _fpvEsc(H.nombre) + '</b></div>';
+    if (String(H.nombre).trim().toLowerCase() !== String(f.nombre).trim().toLowerCase()) h += '<button class="fpo-btn gris" onclick="fpsUsarNombreHacienda()">Usar este nombre</button>';
+    if (H.actividades.length) {
+      h += '<div class="fpo-s" style="margin-top:6px">Actividad económica (la exige la factura de compra):</div>' + H.actividades.map(function (a) {
+        return '<button class="fpo-chip fpo-act' + (f.actividad === a.codigo ? ' sel' : '') + '" onclick="fpsSet(\'actividad\',\'' + _fpvEsc(a.codigo) + '\',true)">' + _fpvEsc(a.codigo) + ' · ' + _fpvEsc(a.descripcion) + (a.estado && a.estado !== 'A' ? ' (inactiva)' : '') + '</button>'; }).join('');
+    } else h += '<div class="fpo-s">Hacienda no tiene actividades registradas para esta cédula.</div>';
+    h += '</div>';
+  } else {
+    if (H && !H.ok) h += '<div class="fpo-s mal">' + _fpvEsc(H.error || 'No se pudo consultar a Hacienda.') + '</div>';
+    if (H || fpvActividadOk(f.actividad) || fpvCedulaInfo(f.cedula).ok)
+      h += '<div class="fpo-s" style="margin-top:6px">Actividad económica (4 a 6 dígitos, ej. 4390.0):</div><input id="fpo-act" type="text" value="' + _fpvEsc(f.actividad) + '" oninput="fpsSet(\'actividad\',this.value)" placeholder="Ej. 4390.0">' +
+        (f.actividad && !fpvActividadOk(f.actividad) ? '<div class="fpo-s mal">Formato no válido. Debe ser 4 a 6 dígitos, con un decimal opcional.</div>' : '');
+  }
+  return h;
+}
+function fpsUsarNombreHacienda() { _fps.f.nombre = _fps.hac.nombre; _fps.conf.nombre = 'manual'; var n = document.getElementById('fpo-nombre'); if (n) { n.value = _fps.f.nombre; n.className = ''; } _fpsPintarEstado(); }
+
+// Duplicados (el servidor lo vuelve a revisar al guardar)
+var _fpsDupT = null;
+function _fpsRevisarDupEspera() { clearTimeout(_fpsDupT); _fpsDupT = setTimeout(_fpsRevisarDup, 450); }
+async function _fpsRevisarDup() {
+  if (!_fps) return; var f = _fps.f, ci = fpvCedulaInfo(f.cedula), monto = fpvParseMonto(f.monto), tok = ++_fps.dupToken;
+  if (!ci.ok || !fpvNormCons(f.consecutivo) || monto == null) { _fps.dup = { igual: null, distinto: [] }; _fpsPintarEstado(); return; }
+  var r;
+  try { r = await DB.rpc('fprov_buscar_duplicado', { p_empresa: _fps.empId, p_cedula: ci.digitos, p_consecutivo: f.consecutivo, p_monto: monto, p_excluir: _fps.editarId || null }); } catch (e) { r = { error: e }; }
+  if (!_fps || tok !== _fps.dupToken) return;
+  var rows = (r && r.data) || [];
+  _fps.dup = { igual: rows.filter(function (x) { return x.tipo === 'igual'; })[0] || null, distinto: rows.filter(function (x) { return x.tipo === 'monto_distinto'; }) };
+  _fps.dupError = r && r.error ? 'No se pudo revisar si la factura ya existe; se volverá a revisar al guardar.' : '';
+  _fpsPintarEstado();
+}
+function _fpsFecha(t) { try { return new Date(t).toLocaleDateString('es-CR', { day: '2-digit', month: '2-digit', year: 'numeric' }); } catch (e) { return String(t).slice(0, 10); } }
+function _fpsMon(n) { return (_fps.f.moneda === 'USD' ? '$' : '₡') + Number(n).toLocaleString('es-CR', { minimumFractionDigits: 2 }); }
+function _fpsHtmlDup() {
+  var d = _fps.dup, h = '';
+  if (d.igual) h += '<div class="fpo-bloq">⛔ <b>Esta factura ya fue registrada el ' + _fpvEsc(_fpsFecha(d.igual.fecha)) + ' por ' + _fpvEsc(d.igual.usuario || 'otro usuario') + '.</b><div class="fpo-s">Mismo proveedor, mismo consecutivo y mismo monto. No se puede registrar otra vez.</div></div>';
+  else if (d.distinto.length) h += '<div class="fpo-aviso"><b>⚠ Ya hay una factura de este proveedor con el mismo consecutivo pero otro monto.</b>' +
+    d.distinto.map(function (x) { return '<div class="fpo-cmp"><div><small>Ya registrada (' + _fpvEsc(_fpsFecha(x.fecha)) + ', ' + _fpvEsc(x.usuario || '') + ')</small><b>' + _fpvEsc(_fpsMon(x.monto)) + '</b></div><div><small>Esta factura</small><b>' + _fpvEsc(_fpsMon(fpvParseMonto(_fps.f.monto))) + '</b></div></div>'; }).join('') +
+    '<label class="fpo-chk"><input type="checkbox" ' + (_fps.confirmaDistinto ? 'checked' : '') + ' onchange="fpsConfirmarDistinto(this.checked)"> Confirmo que es una factura distinta</label></div>';
+  if (_fps.dupError) h += '<div class="fpo-s">' + _fpvEsc(_fps.dupError) + '</div>';
+  return h;
+}
+function fpsConfirmarDistinto(v) { _fps.confirmaDistinto = !!v; _fpsPintarEstado(); }
+
+function _fpsHtmlBotones() {
+  var d = _fps.dup, bloqueado = !!d.igual || (d.distinto.length && !_fps.confirmaDistinto) || _fps.guardando;
+  return '<div class="fpo-fila" style="margin-top:14px"><button class="fpo-btn verde grande" ' + (bloqueado ? 'disabled' : '') + ' onclick="fpsGuardar()">' + (_fps.guardando ? 'Guardando…' : '💾 Guardar como borrador (Por validar)') + '</button></div>' +
+    '<div class="fpo-s" style="margin-top:6px">Quedará en «Por validar». La emisión de la factura de compra a Hacienda se activa en la Etapa C.</div>';
+}
+
+// ── Guardar ─────────────────────────────────────────────────────────────────
+async function fpsGuardar() {
+  if (!_fps || _fps.guardando) return;
+  var f = _fps.f, ses = _fpvSes(), ci = fpvCedulaInfo(f.cedula), monto = fpvParseMonto(f.monto), esNuevo = !_fps.editarId;
+  if (f.cedula && !ci.ok) { toast('⚠ La cédula no es válida: ' + ci.msg); return; }
+  if (f.monto && monto == null) { toast('⚠ El monto no se entiende. Escríbalo como 12500.00'); return; }
+  if (f.fecha && !fpvFechaISO(f.fecha)) { toast('⚠ La fecha no es válida.'); return; }
+  if (f.actividad && !fpvActividadOk(f.actividad)) { toast('⚠ La actividad económica debe tener 4 a 6 dígitos (ej. 4390.0).'); return; }
+  _fps.guardando = true; _fpsPintarEstado();
+  if (!_fps.editarId && !_fps.idNuevo) _fps.idNuevo = 'fps-' + fpvUuid();   // el mismo id en cada intento: si falla, al reintentar se sobreescriben las fotos y no se acumulan
+  var id = _fps.editarId || _fps.idNuevo, imagenes = _fps.editarId ? (_fps.imagenesGuardadas || []) : [];
+  try {
+    if (esNuevo) {
+      var base = 'fprov/' + _fps.empId + '/' + ses.id + '/' + id + '/', jpegs = [];
+      for (var i = 0; i < _fps.paginas.length; i++) {
+        var p = _fps.paginas[i], ruta = base + 'pagina-' + (i + 1) + '.jpg', up = await DB.storage.from(FPV_BUCKET).upload(ruta, p.blob, { contentType: 'image/jpeg', upsert: true });
+        if (up.error) throw new Error('No se pudo subir la foto ' + (i + 1) + ': ' + up.error.message);
+        imagenes.push({ tipo: 'foto', pagina: i + 1, path: ruta, w: p.w, h: p.h });
+        jpegs.push({ bytes: new Uint8Array(await p.blob.arrayBuffer()), w: p.w, h: p.h });
+      }
+      var pdf = fpsPdf(jpegs), rpdf = base + 'factura.pdf', up2 = await DB.storage.from(FPV_BUCKET).upload(rpdf, new Blob([pdf], { type: 'application/pdf' }), { contentType: 'application/pdf', upsert: true });
+      if (up2.error) throw new Error('No se pudo subir el PDF: ' + up2.error.message);
+      imagenes.push({ tipo: 'pdf', path: rpdf });
+    }
+    var norm = fpvNormCed(f.cedula), fila = {
+      empresa_id: _fps.empId, estado: 'Por validar', proveedor_id: norm ? 'prov-' + norm : null, proveedor_cedula: ci.digitos || null, proveedor_nombre: f.nombre || null,
+      actividad_economica: f.actividad || null, consecutivo: f.consecutivo || null, fecha_factura: fpvFechaISO(f.fecha) || null, moneda: f.moneda, monto_total: monto, categoria: f.categoria || null,
+      imagenes: imagenes, duplicado_aviso: (_fps.dup.distinto.length && _fps.confirmaDistinto) ? { confirmado: true, de: _fps.dup.distinto.map(function (x) { return { id: x.id, fecha: x.fecha, usuario: x.usuario, monto: x.monto }; }) } : null
+    };
+    if (esNuevo) { fila.id = id; fila.usuario_id = ses.id; fila.usuario_nombre = ses.nombre || ''; fila.lectura_ia = _fps.ia ? { campos: _fps.ia, confianza: _fps.conf } : null; }
+    var r = esNuevo ? await DB.from('fprov_simplificado').insert(fila) : await DB.from('fprov_simplificado').update(fila).eq('id', id);
+    if (r.error) {
+      if (r.error.code === '23505' || /fprov_simpl_unica|duplicate key/i.test(r.error.message || '')) { _fps.guardando = false; await _fpsRevisarDup(); toast('⛔ Esa factura ya estaba registrada.'); _fpsPintarEstado(); return; }
+      throw new Error(r.error.message || 'No se pudo guardar.');
+    }
+    if (norm && ci.ok && f.nombre) {
+      var prov = { id: 'prov-' + norm, identificacion: ci.digitos, identificacion_norm: norm, tipo_identificacion: ci.tipo, nombre: f.nombre };
+      if (f.actividad) prov.actividad_economica = f.actividad; if (f.categoria) prov.categoria_default = f.categoria;
+      if (!_fpsBuscarProveedor(norm)) { prov.usuario_id = ses.id; prov.usuario_nombre = ses.nombre || ''; }
+      await DB.from('fprov_proveedores').upsert(prov, { onConflict: 'identificacion_norm' });
+    }
+    await DB.from('fprov_eventos').insert({ empresa_id: _fps.empId, tabla: 'fprov_simplificado', registro_id: id, tipo: esNuevo ? 'creada' : 'editada', detalle: esNuevo ? 'Escaneada y guardada como borrador (Por validar)' : 'Borrador editado', usuario_id: ses.id, usuario_nombre: ses.nombre || '' });
+    _fps.guardando = false;
+    var ov = document.getElementById('fpo-ov'); if (ov) ov.remove(); _fps = null;
+    toast('✅ Factura guardada como borrador (Por validar)');
+    if (typeof _fpvCargarFilas === 'function') { await _fpvCargarFilas(); fpvRender(); }
+  } catch (e) { _fps.guardando = false; _fpsPintarEstado(); toast('⚠ ' + (e.message || e)); }
+}
+
+// Abrir un borrador para completarlo
+async function fpvAbrirBorrador(id) {
+  var fila = _fpv.filas.filter(function (x) { return x.id === id; })[0]; if (!fila) return;
+  _fps = _fpsNuevo(fila.empresa_id); _fps.editarId = id; _fps.imagenesGuardadas = Array.isArray(fila.imagenes) ? fila.imagenes : [];
+  _fps.f = { nombre: fila.proveedor_nombre || '', cedula: fila.proveedor_cedula || '', actividad: fila.actividad_economica || '', consecutivo: fila.consecutivo || '', fecha: fila.fecha_factura || '', moneda: fila.moneda || 'CRC', monto: fila.monto_total != null ? String(fila.monto_total) : '', categoria: fila.categoria || '' };
+  var lec = fila.lectura_ia && fila.lectura_ia.confianza ? fila.lectura_ia.confianza : {}; _fps.conf = {}; Object.keys(lec).forEach(function (k) { _fps.conf[k] = lec[k]; });
+  _fps.imgs = []; _fps.fase = 'validar'; _fps.leida = { esFactura: true, legible: true, obs: '' };
+  _fpsCargarProveedores(); _fpsPintar();
+  var fotos = _fps.imagenesGuardadas.filter(function (x) { return x.tipo === 'foto'; });
+  for (var i = 0; i < fotos.length; i++) { try { var u = await DB.storage.from(FPV_BUCKET).createSignedUrl(fotos[i].path, 900); if (u && u.data) _fps.imgs.push({ url: u.data.signedUrl }); } catch (e) { } }
+  if (_fps && _fps.editarId === id) { _fpsPintar(); if (fpvCedulaInfo(_fps.f.cedula).ok) fpsConsultarHacienda(true); _fpsRevisarDup(); }
+}
+
+var FPO_CSS =
+  '#fpo-ov{position:fixed;inset:0;z-index:99990;background:#f3f4f6;overflow:auto;font-family:var(--sans,Arial,sans-serif);color:#111}' +
+  '.fpo{max-width:1000px;margin:0 auto;padding:0 12px 40px}.fpo-top{position:sticky;top:0;background:#fff;border-bottom:2px solid #E31837;padding:12px 6px;display:flex;align-items:center;gap:10px;z-index:2;font-size:calc(15px*var(--fs,1))}' +
+  '.fpo-emp{background:#fff1f2;border:1.5px solid #E31837;border-radius:20px;padding:2px 10px;font-weight:800;font-size:calc(11px*var(--fs,1))}.fpo-x{margin-left:auto;border:1.5px solid #bbb;background:#fff;border-radius:8px;padding:8px 12px;font-weight:700;cursor:pointer;color:#111}' +
+  '.fpo-cuerpo{padding-top:14px}.fpo h4{margin:16px 0 6px}.fpo-s{font-size:calc(12px*var(--fs,1));color:#333;line-height:1.4}.fpo-s.ok{color:#0b5a26;font-weight:700}.fpo-s.mal{color:#8a1010;font-weight:700}' +
+  '.fpo-fila{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.fpo-btn{display:inline-block;border:0;border-radius:10px;padding:12px 16px;font-weight:800;cursor:pointer;background:#E31837;color:#fff;font-size:calc(13px*var(--fs,1));text-align:center;width:auto}' +
+  '.fpo-btn.grande{padding:16px 20px;font-size:calc(15px*var(--fs,1))}.fpo-btn.gris{background:#e8e8e8;color:#111;border:1.5px solid #bbb}.fpo-btn.verde{background:#0f7a3a}.fpo-btn:disabled{opacity:.45;cursor:not-allowed}.fpo-btn input{display:none}' +
+  '.fpo-mini{display:flex;flex-wrap:wrap;gap:10px}.fpo-pg{width:130px;font-size:calc(11px*var(--fs,1));text-align:center}.fpo-pg img{width:130px;height:170px;object-fit:contain;border:2px solid #bbb;border-radius:6px;background:#fff;cursor:zoom-in}.fpo-pg button{border:1px solid #bbb;background:#fff;border-radius:6px;padding:4px 8px;cursor:pointer;margin-top:3px;color:#111}' +
+  '.fpo-lienzo{text-align:center}.fpo-lienzo canvas{max-width:100%;border:2px solid #333;border-radius:6px;background:#222}.fpo-prev{text-align:center}.fpo-prev img{max-width:100%;max-height:70vh;border:2px solid #bbb;border-radius:6px;background:#fff}' +
+  '.fpo-aviso{background:#fff1c9;border:1.5px solid #e3c25c;color:#5a3d00;border-radius:8px;padding:10px 12px;font-size:calc(13px*var(--fs,1));margin-bottom:10px;font-weight:700}.fpo-bien{background:#d9f2e1;border:1.5px solid #7fc99a;color:#0b5a26;border-radius:8px;padding:10px 12px;font-weight:700;margin-bottom:10px}' +
+  '.fpo-bloq{background:#fde0e0;border:2px solid #c0392b;color:#7a0d0d;border-radius:8px;padding:10px 12px;margin-top:10px;font-size:calc(13px*var(--fs,1))}.fpo-c{text-align:center;padding:60px 10px}.fpo-spin{width:42px;height:42px;border:5px solid #ddd;border-top-color:#E31837;border-radius:50%;margin:0 auto 12px;animation:fpospin 1s linear infinite}@keyframes fpospin{to{transform:rotate(360deg)}}' +
+  '.fpo-dos{display:grid;grid-template-columns:1fr;gap:14px}@media(min-width:900px){.fpo-dos{grid-template-columns:320px 1fr}}' +
+  '.fpo-form label{display:block;font-weight:800;font-size:calc(12px*var(--fs,1));margin:12px 0 4px;color:#222}.fpo-form input[type=text],.fpo-form input[type=date]{width:100%;box-sizing:border-box;padding:11px 12px;border:2px solid #bbb;border-radius:8px;font-size:calc(15px*var(--fs,1));background:#fff;color:#111}' +
+  '.fpo-form input.vacio{border-color:#c0392b;background:#fff3f3}.fpo-form input.dudoso{border-color:#e08a00;background:#fff6e0}.fpo-form input.revisar{border-color:#e3c25c;background:#fffdf0}' +
+  '.fpo-leyenda{font-size:calc(11px*var(--fs,1));margin-bottom:8px;color:#333}.fpo-pt{display:inline-block;width:11px;height:11px;border-radius:50%;margin:0 3px 0 8px;vertical-align:middle;border:2px solid}.fpo-pt.vacio{border-color:#c0392b;background:#fff3f3}.fpo-pt.dudoso{border-color:#e08a00;background:#fff6e0}.fpo-pt.revisar{border-color:#e3c25c;background:#fffdf0}' +
+  '.fpo-chip{border:2px solid #bbb;background:#fff;color:#111;border-radius:22px;padding:10px 16px;font-weight:800;cursor:pointer;font-size:calc(13px*var(--fs,1));margin:2px;width:auto;text-align:left}.fpo-chip.sel{border-color:#E31837;background:#fff0f2}.fpo-act{display:block;border-radius:10px}' +
+  '.fpo-sug{border:2px solid #bbb;border-radius:8px;background:#fff;margin-top:2px}.fpo-sug button{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid #eee;background:#fff;padding:10px 12px;cursor:pointer;font-size:calc(13px*var(--fs,1));color:#111}.fpo-sug small{color:#555}' +
+  '.fpo-hac{border:1.5px solid #9bb8ee;background:#eef4ff;border-radius:8px;padding:8px 10px;margin-top:6px;font-size:calc(13px*var(--fs,1))}.fpo-cmp{display:flex;gap:16px;margin:8px 0}.fpo-cmp div{flex:1;background:#fff;border:1.5px solid #e3c25c;border-radius:8px;padding:8px}.fpo-cmp small{display:block;color:#5a3d00}.fpo-cmp b{font-size:calc(16px*var(--fs,1))}.fpo-chk{display:flex!important;gap:8px;align-items:center;margin-top:6px!important;font-weight:800}' +
+  '.fpo-zoom{position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.85);overflow:auto;text-align:center;padding:14px}.fpo-zoom img{max-width:100%;background:#fff}.fpo-zoom button{display:block;margin:10px auto;padding:12px 18px;border-radius:10px;border:0;font-weight:800;background:#fff;color:#111}';
+
+
 /* FPROV:UI */
 // ══════════════════════════════════════════════════════════════════════════════
 // FACTURAS DE PROVEEDORES — Etapa A (base)
@@ -5972,7 +6671,7 @@ function _fpvMonto(f) {
 function fpvRender() {
   var root = _fpv.root; if (!root) return;
   var vis = _fpvSubsVisibles(), sa = _fpvEsSA();
-  var h = '<div class="fpv"><h2>🧾 Facturas de Proveedores <span class="chip amar">Etapa A</span></h2>' +
+  var h = '<div class="fpv"><h2>🧾 Facturas de Proveedores <span class="chip amar">Etapa B</span></h2>' +
     '<div class="sub">Registro de las facturas que reciben nuestras empresas: las electrónicas que llegan por correo y las de régimen simplificado escaneadas con el teléfono.</div>';
   if (!vis.length) {
     root.innerHTML = h + '<div class="aviso">Esta pestaña no tiene ninguna subpestaña habilitada para su usuario. Pídale al superadmin que se la active.</div></div>'; return;
@@ -6006,18 +6705,24 @@ function _fpvListaHtml(sa) {
     h += '<div class="aviso">ℹ La carpeta de Drive de esta empresa todavía no se ha creado. Se hace en ⚙ Configuración.</div>';
   if (!simp && !sa)
     return h + '<div class="tarj">Las facturas electrónicas llegan solas por correo y las ve el superadmin.</div>';
+  if (simp) h += '<div class="fila"><button class="btn" onclick="fpvEscanear()">📷 Escanear factura</button><span class="sub" style="margin:0">Factura en papel de un proveedor del régimen simplificado.</span></div>';
   if (!_fpv.filas.length) {
-    return h + '<div class="tarj"><b>Todavía no hay facturas ' + (simp ? 'de régimen simplificado' : 'electrónicas recibidas') + ' de ' + _fpvEsc(e.nombre_comercial) + '.</b><div class="sub" style="margin:6px 0 0">' +
-      (simp ? 'El escáner con la cámara llega en la Etapa B.' : 'La lectura automática del correo llega en la Etapa D.') + '</div></div>';
+    return h + '<div class="tarj"><b>Todavía no hay facturas ' + (simp ? 'de régimen simplificado' : 'electrónicas recibidas') + ' de ' + _fpvEsc(e.nombre_comercial) + '.</b>' +
+      (simp ? '' : '<div class="sub" style="margin:6px 0 0">La lectura automática del correo llega en la Etapa D.</div>') + '</div>';
   }
   h += '<div class="tarj"><table><thead><tr><th>Fecha</th><th>Proveedor</th><th>Consecutivo</th><th class="num">Monto</th>' + (simp ? '<th>Categoría</th>' : '') +
-    '<th>Estado</th>' + (sa && simp ? '<th>Subida por</th>' : '') + '</tr></thead><tbody>' +
+    '<th>Estado</th>' + (sa && simp ? '<th>Subida por</th>' : '') + (simp ? '<th></th>' : '') + '</tr></thead><tbody>' +
     _fpv.filas.map(function (f) {
       return '<tr><td>' + _fpvFecha(simp ? (f.fecha_factura || f.creado) : (f.fecha_emision || f.creado)) + '</td><td>' + _fpvEsc(simp ? f.proveedor_nombre : f.emisor_nombre) + '</td>' +
-        '<td>' + _fpvEsc(f.consecutivo) + '</td><td class="num">' + _fpvMonto(f) + '</td>' + (simp ? '<td>' + _fpvEsc(f.categoria) + '</td>' : '') +
-        '<td>' + _fpvChip(f.estado) + '</td>' + (sa && simp ? '<td>' + _fpvEsc(f.usuario_nombre) + '</td>' : '') + '</tr>';
+        '<td>' + _fpvEsc(f.consecutivo) + '</td><td class="num">' + _fpvMonto(f) + '</td>' + (simp ? '<td>' + _fpvEsc(_fpvCategoriaNombre(f)) + '</td>' : '') +
+        '<td>' + _fpvChip(f.estado) + '</td>' + (sa && simp ? '<td>' + _fpvEsc(f.usuario_nombre) + '</td>' : '') +
+        (simp ? '<td>' + (f.estado === 'Por validar' ? '<button class="btn2" onclick="fpvAbrirBorrador(\'' + _fpvEsc(f.id) + '\')">✏ Completar</button>' : '') + '</td>' : '') + '</tr>';
     }).join('') + '</tbody></table></div>';
   return h;
+}
+function _fpvCategoriaNombre(f) {
+  var c = ((_fpv.config[f.empresa_id] || {}).categorias || []).filter(function (x) { return x.id === f.categoria; })[0];
+  return c ? c.nombre : (f.categoria || '');
 }
 
 // ── Configuración (solo superadmin) ─────────────────────────────────────────
@@ -6165,6 +6870,8 @@ var FPV_CSS =
   '.fpv .verde{background:#d9f2e1;color:#0b5a26;border:1px solid #7fc99a}.fpv .rojo{background:#fde0e0;color:#8a1010;border:1px solid #e39a9a}.fpv .gris{background:#eee;color:#333;border:1px solid #bbb}.fpv .amar{background:#fff1c9;color:#5a3d00;border:1px solid #e3c25c}.fpv .azul{background:#e1ecff;color:#0f2f6b;border:1px solid #9bb8ee}' +
   '.fpv .aviso{background:#fff1c9;border:1.5px solid #e3c25c;color:#5a3d00;border-radius:8px;padding:9px 12px;font-size:calc(12px*var(--fs,1));margin-bottom:10px;font-weight:700}' +
   '.fpv .bien{background:#d9f2e1;border:1.5px solid #7fc99a;color:#0b5a26;border-radius:8px;padding:9px 12px;font-size:calc(12px*var(--fs,1));font-weight:700}';
+
+
 
 
 // ── NOTIFICATION BELL ──
