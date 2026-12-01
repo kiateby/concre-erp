@@ -98,6 +98,17 @@ async function subir(c, padre, nombre, mime, bytes) {
   return j;
 }
 
+// Reemplaza el contenido de un archivo que ya existe en Drive (así el Excel del mes se actualiza en el mismo archivo)
+async function reemplazar(c, id, mime, bytes) {
+  const t = await token(c);
+  const r = await fetch('https://www.googleapis.com/upload/drive/v3/files/' + encodeURIComponent(id) + '?uploadType=media&supportsAllDrives=true&fields=id,name', {
+    method: 'PATCH', headers: { Authorization: 'Bearer ' + t, 'Content-Type': mime }, body: bytes, signal: AbortSignal.timeout(25000),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error('Drive respondió: ' + ((j.error && (j.error.message || j.error.status)) || r.status)); e.status = r.status; throw e; }
+  return j;
+}
+
 // Baja un archivo del almacén privado de Supabase con la llave de servicio
 async function bajar(bucket, ruta) {
   const r = await fetch((process.env.SUPABASE_URL || '') + '/storage/v1/object/' + bucket + '/' + ruta.split('/').map(encodeURIComponent).join('/'), {
@@ -230,3 +241,8 @@ async function handler(req, res) {
 module.exports = handler;
 module.exports.operar = operar;
 module.exports.asegurar = asegurar;
+module.exports.cuenta = cuenta;
+module.exports.subir = subir;
+module.exports.bajar = bajar;
+module.exports.reemplazar = reemplazar;
+module.exports.limpioNombre = limpioNombre;
