@@ -13,7 +13,7 @@
 //                       (así sale la FEC real que Kia emitió desde el portal de GTI)
 //
 // Cómo se usa (dos pasos por variante):
-//   1) /api/fprov-probar-iva?llave=LA_PALABRA            (emite las cuatro variantes con nodo de impuestos)
+//   1) /api/fprov-probar-iva?llave=LA_PALABRA            (emite las tres variantes de la referencia: ref_numero, ref_ceros, ref_letras)
 //        → devuelve los consecutivos que dio GTI.  (también variante=sin_nodo|tarifa10|tarifa11 para una sola)
 //   2) esperar ~1 minuto y abrir
 //      /api/fprov-probar-iva?llave=LA_PALABRA&consecutivo=<los de arriba, separados por coma>
@@ -26,12 +26,19 @@ const G = require('./_gti');
 const P = require('./_gti_payload');
 
 const AMBIENTE = 'pruebas';
-const VARIANTES = ['sin_nodo', 'tarifa10', 'tarifa11', 'nosujeto11', 'nosujeto10'];
+// Número de la factura del proveedor en la «Referencia» de la FEC. El ERP manda hoy un consecutivo inventado de 20 dígitos;
+// la FEC 1488 que Kia hizo en el portal lleva el número real del proveedor (18304). Variantes (todas con el IVA ya aceptado, nosujeto11):
+//   ref_numero  NumeroRef = '18304'   (solo dígitos, corto, como la FEC 1488)
+//   ref_ceros   NumeroRef = '0846'    (dígitos con ceros a la izquierda, como la factura real de Pollos Don Miguel)
+//   ref_letras  NumeroRef = 'A-0846'  (con letra y guion: hay proveedores que numeran así)
+const VARIANTES_REF = { ref_numero: '18304', ref_ceros: '0846', ref_letras: 'A-0846' };
+const VARIANTES = ['sin_nodo', 'tarifa10', 'tarifa11', 'nosujeto11', 'nosujeto10'].concat(Object.keys(VARIANTES_REF));
 // «sin_nodo» ya se probó el 30-nov: GTI contestó «Los Impuestos son obligatorios».
 // La factura de compra real que Kia emitió desde el portal de GTI (FEC 1488, CONCRE producción) sale con
 // «Total No Sujeto», no con «Total Exento»: por eso se prueban también las variantes «nosujeto»,
 // que además de la tarifa mueven el monto de los totales de «exento» a «no sujeto».
-const TODAS = ['nosujeto11', 'tarifa11', 'tarifa10', 'nosujeto10'];
+// (el IVA «no sujeto» ya quedó resuelto el 30-nov; ahora lo que se prueba por defecto es la referencia)
+const TODAS = Object.keys(VARIANTES_REF);
 
 const hoyCR = () => new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 10);
 
@@ -59,6 +66,11 @@ function documentoPrueba(emp, n) {
 function aplicarVariante(cuerpo, variante) {
   const d = cuerpo.Documentos[0], L = d.Lineas[0];
   if (variante === 'sin_nodo') { delete L.Impuestos; return cuerpo; }
+  if (VARIANTES_REF[variante] != null) {
+    cuerpo = aplicarVariante(cuerpo, 'nosujeto11');
+    d.Referencia.NumeroRef = VARIANTES_REF[variante];
+    return cuerpo;
+  }
   const tarifa = /10$/.test(variante) ? 10 : 11;
   L.Impuestos = [{ CodigoImp: P.IMP_IVA, PorcentajeImp: 0, MontoImp: 0, CodigoTarifa: tarifa }];
   if (/^nosujeto/.test(variante)) {
@@ -112,7 +124,7 @@ module.exports = async function handler(req, res) {
       const r = await G.llamarGTI(cred, P.METODOS.emitir, { cuerpo });
       const e = P.leerEmision(r.datos);
       return { variante: v, ok: r.ok && !!e.consecutivo, http: r.status, consecutivo: e.consecutivo || null, mensaje: e.mensaje || null,
-        linea_enviada: G.sinSecretos(cuerpo.Documentos[0].Lineas[0]), respuesta_de_gti: G.sinSecretos(r.datos) };
+        linea_enviada: G.sinSecretos(cuerpo.Documentos[0].Lineas[0]), referencia_enviada: G.sinSecretos(cuerpo.Documentos[0].Referencia || null), respuesta_de_gti: G.sinSecretos(r.datos) };
     };
     const vs = variante === 'todas' ? TODAS : [variante];
     const res1 = [];
