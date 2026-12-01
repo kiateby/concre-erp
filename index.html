@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261130221500';
+var APP_BUILD='20261130235500';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -5055,7 +5055,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = PLM;
 //  Requiere sql/planos-1-tablas.sql corrido en Supabase ANTES de subir el index.html.
 // ═══════════════════════════════════════════════════════════════════════════
 var PL_PROXY = 'https://hfgpnmayazytnjunjymi.supabase.co/functions/v1/anthropic-proxy';
-var PL_MODELO = 'claude-sonnet-4-5';
+var PL_MODELO = 'claude-sonnet-5-5';
 var PL_BUCKET = 'documentos';
 var PL_PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js';
 var PL_WORKER = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
@@ -6065,7 +6065,7 @@ function fpsPdf(paginas) {
 //  5. «Guardar como borrador» = estado «Por validar». La emisión llega en la Etapa C.
 // ══════════════════════════════════════════════════════════════════════════════
 
-var FPV_MODELO = 'claude-sonnet-4-5';
+var FPV_MODELO = 'claude-sonnet-5-5';
 var FPV_BUCKET = 'documentos';
 var FPV_PROXY = 'https://hfgpnmayazytnjunjymi.supabase.co/functions/v1/anthropic-proxy';
 var FPV_MAX_PAGINAS = 6;
@@ -6168,6 +6168,61 @@ function fpvMapearIA(ia, cats) {
   return { f: f, conf: conf, cita: cita, esFactura: ia.es_factura !== false, legible: ia.legible !== false, obs: String(ia.observaciones || '') };
 }
 
+// ── Recorte inteligente: la IA señala las 4 esquinas del papel ─────────────
+// Devuelve las esquinas en píxeles de la foto (orden: sup-izq, sup-der, inf-der, inf-izq)
+// o null si la respuesta no sirve. Nunca bloquea: si falla, queda la detección simple.
+function fpvEsquinasIA(ia, w, h) {
+  try {
+    if (!ia || ia.encontrada === false || !Array.isArray(ia.esquinas) || ia.esquinas.length !== 4) return null;
+    var q = ia.esquinas.map(function (c) { return { x: Number(c && c.x), y: Number(c && c.y) }; });
+    for (var i = 0; i < 4; i++) if (!isFinite(q[i].x) || !isFinite(q[i].y) || q[i].x < -20 || q[i].x > 1020 || q[i].y < -20 || q[i].y > 1020) return null;
+    q = q.map(function (c) { return { x: Math.max(0, Math.min(1000, c.x)), y: Math.max(0, Math.min(1000, c.y)) }; });
+    // Se ordenan por posición, así no importa en qué orden las devuelva la IA
+    function ext(f, mayor) { var b = q[0]; q.forEach(function (c) { if (mayor ? f(c) > f(b) : f(c) < f(b)) b = c; }); return b; }
+    var o = [ext(function (c) { return c.x + c.y; }, false), ext(function (c) { return c.x - c.y; }, true), ext(function (c) { return c.x + c.y; }, true), ext(function (c) { return c.x - c.y; }, false)];
+    if (o[0] === o[1] || o[1] === o[2] || o[2] === o[3] || o[3] === o[0] || o[0] === o[2] || o[1] === o[3]) return null;
+    // Debe ser un cuadrilátero convexo, con área razonable y lados que no sean una rayita
+    var signo = 0, area = 0;
+    for (var k = 0; k < 4; k++) {
+      var a = o[k], b = o[(k + 1) % 4], c = o[(k + 2) % 4];
+      var cr = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+      if (Math.abs(cr) < 1) return null; var sg = cr > 0 ? 1 : -1; if (signo && sg !== signo) return null; signo = sg;
+      area += a.x * b.y - b.x * a.y;
+      if (Math.hypot(b.x - a.x, b.y - a.y) < 60) return null;
+    }
+    area = Math.abs(area) / 2 / 1e6;
+    if (area < 0.06 || area > 0.995) return null;
+    return o.map(function (c) { return { x: Math.min(w - 1, c.x * w / 1000), y: Math.min(h - 1, c.y * h / 1000) }; });
+  } catch (e) { return null; }
+}
+var _FPV_BORDES_PROMPT = 'Eres un detector de bordes de documentos. En la foto hay una factura en papel (a veces con mano, mesa u otras cosas alrededor). ' +
+  'Señala las 4 esquinas del PAPEL de la factura completo, no solo de la tabla impresa. ' +
+  'Responde SOLO con JSON, sin texto ni comillas invertidas: {"encontrada":true,"esquinas":[{"x":0,"y":0},{"x":0,"y":0},{"x":0,"y":0},{"x":0,"y":0}]}. ' +
+  'Las coordenadas van en milésimas de la foto: x de 0 (borde izquierdo) a 1000 (borde derecho), y de 0 (borde de arriba) a 1000 (borde de abajo). ' +
+  'Orden: superior-izquierda, superior-derecha, inferior-derecha, inferior-izquierda, tal como se ve la foto. ' +
+  'Si una esquina del papel queda cortada por el borde de la foto, ponla en el borde. Si el papel está doblado o arrugado, sigue su contorno visible. ' +
+  'Si no hay una factura o papel claro, responde {"encontrada":false}. No inventes.';
+async function _fpvBordesIA(cv) {
+  var e = Math.min(1, 1000 / Math.max(cv.width, cv.height)), c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(cv.width * e)); c.height = Math.max(1, Math.round(cv.height * e));
+  c.getContext('2d').drawImage(cv, 0, 0, c.width, c.height);
+  var blob = await new Promise(function (ok) { c.toBlob(ok, 'image/jpeg', 0.8); });
+  if (!blob) return null;
+  var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null, t = setTimeout(function () { if (ctl) ctl.abort(); }, 25000);
+  try {
+    var resp = await fetch(FPV_PROXY, {
+      method: 'POST', signal: ctl ? ctl.signal : undefined,
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (window.__ERP_TOKEN || SUPABASE_KEY), 'apikey': SUPABASE_KEY },
+      body: JSON.stringify({ model: FPV_MODELO, max_tokens: 300, temperature: 0, system: _FPV_BORDES_PROMPT,
+        messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: await _fpvBase64(blob) } }, { type: 'text', text: 'Devuelve el JSON con las esquinas del papel.' }] }] })
+    });
+    var data = await resp.json();
+    if (!data || data.error) return null;
+    var texto = (data.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
+    return fpvEsquinasIA(_fpvLeerJSON(texto), cv.width, cv.height);
+  } catch (er) { return null; } finally { clearTimeout(t); }
+}
+
 // ── Estado de la pantalla ───────────────────────────────────────────────────
 var _fps = null;
 function _fpsNuevo(empId) {
@@ -6204,6 +6259,7 @@ function fpsCerrar() {
 function _fpsPintar() {
   var ov = _fpsOv(), h = '<div class="fpo"><div class="fpo-top"><b>📷 Escanear factura</b> <span class="fpo-emp">' + _fpvEsc((_fpvEmpresa() || {}).nombre_comercial) + '</span><button class="fpo-x" onclick="fpsCerrar()">✖ Cerrar</button></div><div class="fpo-cuerpo">';
   if (_fps.fase === 'captura') h += _fpsHtmlCaptura();
+  else if (_fps.fase === 'buscando') h += '<div class="fpo-c"><div class="fpo-spin"></div><b>🤖 Buscando los bordes de la factura…</b><div class="fpo-s">Unos segundos. Después podrá ajustar las esquinas.</div></div>';
   else if (_fps.fase === 'bordes') h += _fpsHtmlBordes();
   else if (_fps.fase === 'revision') h += _fpsHtmlRevision();
   else if (_fps.fase === 'leyendo') h += '<div class="fpo-c"><div class="fpo-spin"></div><b>Leyendo la factura…</b><div class="fpo-s">Esto tarda unos segundos.</div></div>';
@@ -6249,14 +6305,20 @@ async function fpsArchivo(inp) {
     var id = cx.getImageData(0, 0, w, h);
     var det = fpsDetectarEsquinas(id.data, w, h);
     _fps.foto = { canvas: cv, w: w, h: h, data: id.data }; _fps.esq = det.esquinas.map(function (p) { return { x: p.x, y: p.y }; }); _fps.encontrado = det.encontrado;
+    _fps.origenBordes = 'local';
+    // Recorte inteligente: la IA señala el papel; si falla o no convence, queda la detección simple
+    var tok = _fps.fotoTok = {}; _fps.fase = 'buscando'; _fpsPintar();
+    var qia = await _fpvBordesIA(cv);
+    if (!_fps || _fps.fotoTok !== tok || _fps.fase !== 'buscando') return;
+    if (qia) { _fps.esq = qia; _fps.encontrado = true; _fps.origenBordes = 'ia'; }
     _fps.fase = 'bordes'; _fpsPintar();
-  } catch (er) { _fps.msg = 'No se pudo abrir esa imagen: ' + (er.message || er); _fpsPintar(); }
+  } catch (er) { if (_fps) { _fps.fase = 'captura'; _fps.msg = 'No se pudo abrir esa imagen: ' + (er.message || er); _fpsPintar(); } }
 }
 
 // ── 2. Ajustar esquinas ─────────────────────────────────────────────────────
 function _fpsHtmlBordes() {
   return '<div class="fpo-s" style="margin-bottom:8px">' + (_fps.encontrado
-    ? '✅ Se encontró la factura. Si alguna esquina no calza, <b>arrástrela</b> con el dedo.'
+    ? (_fps.origenBordes === 'ia' ? '🤖 La IA recortó la factura. ' : '✅ Se encontró la factura. ') + 'Si alguna esquina no calza, <b>arrástrela</b> con el dedo.'
     : '⚠ No se distinguió bien el papel del fondo. <b>Arrastre las 4 esquinas</b> hasta las orillas de la factura.') + '</div>' +
     '<div class="fpo-lienzo"><canvas id="fpo-cv"></canvas></div>' +
     '<div class="fpo-fila" style="margin-top:10px"><button class="fpo-btn verde grande" onclick="fpsRecortar()">✔ Recortar y enderezar</button>' +
@@ -27115,7 +27177,7 @@ async function icActualizar(){
       // puede exigir que quien llama sea un usuario del ERP.
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+(window.__ERP_TOKEN||SUPABASE_KEY),'apikey':SUPABASE_KEY},
       body:JSON.stringify({
-        model:'claude-sonnet-4-5',
+        model:'claude-sonnet-5-5',
         // 8000: con 4000 una búsqueda con muchos proyectos se cortaba a media
         // respuesta y no se podía leer nada de ella.
         max_tokens:8000,
