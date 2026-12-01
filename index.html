@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261130235500';
+var APP_BUILD='20261201002000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -5346,7 +5346,7 @@ async function _plLlamarIA(contenido) {
       var resp = await fetch(PL_PROXY, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (window.__ERP_TOKEN || SUPABASE_KEY), 'apikey': SUPABASE_KEY },
-        body: JSON.stringify({ model: PL_MODELO, max_tokens: 8000, temperature: 0, system: PL_SISTEMA, messages: [{ role: 'user', content: contenido }] })
+        body: JSON.stringify({ model: PL_MODELO, max_tokens: 8000, thinking: { type: 'between_tools' }, system: PL_SISTEMA, messages: [{ role: 'user', content: contenido }] })
       });
       var data = await resp.json();
       if (data && data.error) { var m = typeof data.error === 'string' ? data.error : (data.error.message || 'Error de la IA'); var er = new Error(m); er.reintentar = (resp.status === 429 || resp.status >= 500); throw er; }
@@ -6142,7 +6142,7 @@ async function _fpvLlamarIA(blobs, cats) {
       var resp = await fetch(FPV_PROXY, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (window.__ERP_TOKEN || SUPABASE_KEY), 'apikey': SUPABASE_KEY },
-        body: JSON.stringify({ model: FPV_MODELO, max_tokens: 1500, temperature: 0, system: _fpvPrompt(cats), messages: [{ role: 'user', content: contenido }] })
+        body: JSON.stringify({ model: FPV_MODELO, max_tokens: 1500, thinking: { type: 'between_tools' }, system: _fpvPrompt(cats), messages: [{ role: 'user', content: contenido }] })
       });
       var data = await resp.json();
       if (data && data.error) { var m = typeof data.error === 'string' ? data.error : (data.error.message || 'Error de la IA'); var er = new Error(m); er.reintentar = (resp.status === 429 || resp.status >= 500); throw er; }
@@ -6213,7 +6213,7 @@ async function _fpvBordesIA(cv) {
     var resp = await fetch(FPV_PROXY, {
       method: 'POST', signal: ctl ? ctl.signal : undefined,
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (window.__ERP_TOKEN || SUPABASE_KEY), 'apikey': SUPABASE_KEY },
-      body: JSON.stringify({ model: FPV_MODELO, max_tokens: 300, temperature: 0, system: _FPV_BORDES_PROMPT,
+      body: JSON.stringify({ model: FPV_MODELO, max_tokens: 300, thinking: { type: 'between_tools' }, system: _FPV_BORDES_PROMPT,
         messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: await _fpvBase64(blob) } }, { type: 'text', text: 'Devuelve el JSON con las esquinas del papel.' }] }] })
     });
     var data = await resp.json();
@@ -27181,6 +27181,7 @@ async function icActualizar(){
         // 8000: con 4000 una búsqueda con muchos proyectos se cortaba a media
         // respuesta y no se podía leer nada de ella.
         max_tokens:8000,
+        thinking:{type:'between_tools'},
         tools:[{type:'web_search_20250305',name:'web_search'}],
         messages:[{role:'user',content:prompt}]
       })
