@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261201023000';
+var APP_BUILD='20261201033000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -6699,19 +6699,50 @@ function _fpsHtmlDup() {
 function fpsConfirmarDistinto(v) { _fps.confirmaDistinto = !!v; _fpsPintarEstado(); }
 
 function _fpsHtmlBotones() {
-  var d = _fps.dup, bloqueado = !!d.igual || (d.distinto.length && !_fps.confirmaDistinto) || _fps.guardando;
-  return '<div class="fpo-fila" style="margin-top:14px"><button class="fpo-btn verde grande" ' + (bloqueado ? 'disabled' : '') + ' onclick="fpsGuardar()">' + (_fps.guardando ? 'Guardando…' : '💾 Guardar como borrador (Por validar)') + '</button></div>' +
-    '<div class="fpo-s" style="margin-top:6px">Quedará en «Por validar». La emisión de la factura de compra a Hacienda se activa en la Etapa C.</div>';
+  var d = _fps.dup, bloqueado = !!d.igual || (d.distinto.length && !_fps.confirmaDistinto) || _fps.guardando, faltas = fpsFaltasEmitir();
+  var h = '<div class="fpo-fila" style="margin-top:14px"><button class="fpo-btn verde grande" ' + (bloqueado ? 'disabled' : '') + ' onclick="fpsGuardar(true)">' + (_fps.guardando ? 'Guardando…' : '✅ Validar y emitir a Hacienda') + '</button></div>';
+  if (faltas.length) h += '<div class="fpo-s" style="margin-top:6px;color:#7a1a1a">Para emitir falta: ' + _fpvEsc(faltas.join(', ')) + '.</div>';
+  else h += '<div class="fpo-s" style="margin-top:6px">Se emite la factura de compra a Hacienda (sin IVA, régimen simplificado). Revise bien los datos: una vez aceptada no se borra.</div>';
+  h += '<div class="fpo-fila" style="margin-top:10px"><button class="fpo-btn gris" ' + (bloqueado ? 'disabled' : '') + ' onclick="fpsGuardar(false)">💾 Guardar como borrador (Por validar)</button></div>' +
+    '<div class="fpo-s" style="margin-top:6px">El borrador queda en «Por validar» y se completa o emite después con «✏ Completar».</div>';
+  return h;
 }
 
+// Lo que le falta a la factura para poder emitirse (el servidor lo vuelve a revisar)
+function fpsFaltasEmitir() {
+  var f = _fps.f, ci = fpvCedulaInfo(f.cedula), fa = [];
+  if (!ci.ok) fa.push('la cédula del proveedor');
+  if (!String(f.nombre || '').trim()) fa.push('el nombre registrado en Hacienda (consulte la cédula)');
+  if (!fpvActividadOk(f.actividad)) fa.push('la actividad económica');
+  if (!String(f.consecutivo || '').trim()) fa.push('el número de factura');
+  if (!fpvFechaISO(f.fecha)) fa.push('la fecha');
+  var m = fpvParseMonto(f.monto); if (!(m > 0)) fa.push('el monto');
+  if (!fpvCabysOk(f.cabys)) fa.push('el CABYS');
+  return fa;
+}
+// ¿Cuántos días hace que es la factura? (0 = de hoy o futura). Hacienda puede rechazar por extemporánea.
+function fpvDiasVieja(iso) {
+  var hoy = new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 10), f = String(iso || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(f) || f >= hoy) return 0;
+  return Math.round((Date.parse(hoy) - Date.parse(f)) / 86400000);
+}
+function fpvMontoTxt(moneda, n) { return (moneda === 'USD' ? 'US$' : '₡') + Number(n || 0).toLocaleString('es-CR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+
 // ── Guardar ─────────────────────────────────────────────────────────────────
-async function fpsGuardar() {
+async function fpsGuardar(emitir) {
   if (!_fps || _fps.guardando) return;
   var f = _fps.f, ses = _fpvSes(), ci = fpvCedulaInfo(f.cedula), monto = fpvParseMonto(f.monto), esNuevo = !_fps.editarId;
   if (f.cedula && !ci.ok) { toast('⚠ La cédula no es válida: ' + ci.msg); return; }
   if (f.monto && monto == null) { toast('⚠ El monto no se entiende. Escríbalo como 12500.00'); return; }
   if (f.fecha && !fpvFechaISO(f.fecha)) { toast('⚠ La fecha no es válida.'); return; }
   if (f.actividad && !fpvActividadOk(f.actividad)) { toast('⚠ La actividad económica debe tener 4 a 6 dígitos (ej. 4390.0).'); return; }
+  if (emitir === true) {
+    var fa = fpsFaltasEmitir(); if (fa.length) { toast('⚠ Para emitir falta: ' + fa[0] + (fa.length > 1 ? ' (y ' + (fa.length - 1) + ' más)' : '')); return; }
+    var dias = fpvDiasVieja(fpvFechaISO(f.fecha));
+    if (!confirm('Se va a emitir la factura de compra a Hacienda:\n\n' + (f.nombre || '') + '\nFactura N° ' + f.consecutivo + ' del ' + fpvFechaISO(f.fecha).split('-').reverse().join('/') + '\nMonto: ' + fpvMontoTxt(f.moneda, monto) + ' (sin IVA)\nCABYS: ' + f.cabys + '\n\n' +
+      (dias ? '⚠ LA FACTURA ES DE HACE ' + dias + (dias === 1 ? ' DÍA' : ' DÍAS') + '. Hacienda puede rechazar la factura de compra por extemporánea.\n\n' : '') +
+      'Es un documento fiscal: una vez aceptado por Hacienda no se puede borrar, se corrige con una nota de crédito.\n\n¿Emitir?')) return;
+  }
   _fps.guardando = true; _fpsPintarEstado();
   if (!_fps.editarId && !_fps.idNuevo) _fps.idNuevo = 'fps-' + fpvUuid();   // el mismo id en cada intento: si falla, al reintentar se sobreescriben las fotos y no se acumulan
   var id = _fps.editarId || _fps.idNuevo, imagenes = _fps.editarId ? (_fps.imagenesGuardadas || []) : [];
@@ -6729,12 +6760,12 @@ async function fpsGuardar() {
       imagenes.push({ tipo: 'pdf', path: rpdf });
     }
     var norm = ci.digitos, fila = {
-      empresa_id: _fps.empId, estado: 'Por validar', proveedor_id: norm ? 'prov-' + norm : null, proveedor_cedula: ci.digitos || null, proveedor_nombre: f.nombre || null, proveedor_nombre_comercial: f.comercial || null,
+      empresa_id: _fps.empId, proveedor_id: norm ? 'prov-' + norm : null, proveedor_cedula: ci.digitos || null, proveedor_nombre: f.nombre || null, proveedor_nombre_comercial: f.comercial || null,
       actividad_economica: f.actividad || null, consecutivo: f.consecutivo || null, fecha_factura: fpvFechaISO(f.fecha) || null, moneda: f.moneda, monto_total: monto, categoria: f.categoria || null,
       cabys: fpvCabysOk(f.cabys) ? f.cabys : null, cabys_descripcion: (fpvCabysOk(f.cabys) && f.cabysDesc) ? f.cabysDesc : null, cabys_origen: fpvCabysOk(f.cabys) ? (_fps.cabysOrigen || null) : null,
       imagenes: imagenes, duplicado_aviso: (_fps.dup.distinto.length && _fps.confirmaDistinto) ? { confirmado: true, de: _fps.dup.distinto.map(function (x) { return { id: x.id, fecha: x.fecha, usuario: x.usuario, monto: x.monto }; }) } : null
     };
-    if (esNuevo) { fila.id = id; fila.usuario_id = ses.id; fila.usuario_nombre = ses.nombre || ''; fila.lectura_ia = _fps.ia ? { campos: _fps.ia, confianza: _fps.conf } : null; }
+    if (esNuevo) { fila.estado = 'Por validar'; fila.id = id; fila.usuario_id = ses.id; fila.usuario_nombre = ses.nombre || ''; fila.lectura_ia = _fps.ia ? { campos: _fps.ia, confianza: _fps.conf } : null; }
     var r = esNuevo ? await DB.from('fprov_simplificado').insert(fila) : await DB.from('fprov_simplificado').update(fila).eq('id', id);
     if (r.error) {
       if (r.error.code === '23505' || /fprov_simpl_unica|duplicate key/i.test(r.error.message || '')) { _fps.guardando = false; await _fpsRevisarDup(); toast('⛔ Esa factura ya estaba registrada.'); _fpsPintarEstado(); return; }
@@ -6752,9 +6783,31 @@ async function fpsGuardar() {
     await DB.from('fprov_eventos').insert({ empresa_id: _fps.empId, tabla: 'fprov_simplificado', registro_id: id, tipo: esNuevo ? 'creada' : 'editada', detalle: esNuevo ? 'Escaneada y guardada como borrador (Por validar)' : 'Borrador editado', usuario_id: ses.id, usuario_nombre: ses.nombre || '' });
     _fps.guardando = false;
     var ov = document.getElementById('fpo-ov'); if (ov) ov.remove(); _fps = null;
+    if (emitir === true) { toast('Guardada. Enviando a Hacienda…'); await fpvEmitir(id); return; }
     toast('✅ Factura guardada como borrador (Por validar)');
     if (typeof _fpvCargarFilas === 'function') { await _fpvCargarFilas(); fpvRender(); }
   } catch (e) { _fps.guardando = false; _fpsPintarEstado(); toast('⚠ ' + (e.message || e)); }
+}
+
+// Emitir la factura de compra (FEC) a Hacienda por el servidor. Si falla, la factura queda guardada.
+async function fpvEmitir(id) {
+  var ses = _fpvSes(), msg = '';
+  try {
+    var r = await fetch('/api/fprov-emitir', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (window.__ERP_TOKEN || '') }, body: JSON.stringify({ id: id }) });
+    var j = await r.json().catch(function () { return null; });
+    if (!j) msg = 'El servidor no contestó (' + r.status + '). La factura quedó guardada; vuelva a intentarlo desde «✏ Completar».';
+    else if (!j.ok) msg = j.error || 'No se pudo emitir.';
+    else {
+      var e = j.emisor || {}, quien = e.tipo === 'gey' ? e.nombre + ' (' + (j.subio || '') + ')' : (e.nombre || '');
+      toast('✅ Enviada a Hacienda' + (quien ? ' · emite ' + quien : ''));
+      try { fetch('/api/gti-procesar', { method: 'POST', headers: { 'Authorization': 'Bearer ' + (window.__ERP_TOKEN || '') } }).catch(function () { }); } catch (e2) { }
+      // Copia de las fotos y el PDF a Google Drive (sin esperar; si falla no afecta la factura y se puede repetir)
+      try { fetch('/api/fprov-drive', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (window.__ERP_TOKEN || '') }, body: JSON.stringify({ accion: 'copiar', id: id }) }).catch(function () { }); } catch (e4) { }
+    }
+  } catch (er) { msg = 'No se pudo comunicar con el servidor. La factura quedó guardada; vuelva a intentarlo.'; }
+  if (msg) toast('⚠ ' + msg);
+  if (typeof _fpvCargarFilas === 'function') { try { await _fpvCargarFilas(); } catch (e3) { } fpvRender(); if (typeof fpvPollear === 'function') fpvPollear(); }
+  if (msg) alert('La factura NO se emitió.\n\n' + msg + '\n\nQuedó guardada; puede completarla o reintentar con «✏ Completar» en la lista.');
 }
 
 // Abrir un borrador para completarlo
@@ -6888,7 +6941,7 @@ function initFprov(rootId) {
   _fpv.cargando = true; fpvRender();
   _fpvCargarBase().then(function () { return _fpvCargarFilas(); })
     .catch(function (e) { _fpv.error = (_fpvFalta(e).message || String(e)); })
-    .then(function () { _fpv.cargando = false; fpvRender(); });
+    .then(function () { _fpv.cargando = false; fpvRender(); fpvPollear(); });
 }
 
 async function fpvEmpresa(id) {
@@ -6896,13 +6949,13 @@ async function fpvEmpresa(id) {
   if (!e || !e.activa) return;
   _fpv.empId = id; _fpv.cargando = true; fpvRender();
   try { await _fpvCargarFilas(); } catch (er) { _fpv.error = _fpvFalta(er).message; }
-  _fpv.cargando = false; fpvRender();
+  _fpv.cargando = false; fpvRender(); fpvPollear();
 }
 async function fpvSub(s) {
   if (_fpvSubsVisibles().indexOf(s) < 0) return;
   _fpv.sub = s; _fpv.cargando = true; fpvRender();
   try { await _fpvCargarFilas(); } catch (er) { _fpv.error = _fpvFalta(er).message; }
-  _fpv.cargando = false; fpvRender();
+  _fpv.cargando = false; fpvRender(); fpvPollear();
 }
 
 // ── Pantalla ────────────────────────────────────────────────────────────────
@@ -6917,7 +6970,7 @@ function _fpvMonto(f) {
 function fpvRender() {
   var root = _fpv.root; if (!root) return;
   var vis = _fpvSubsVisibles(), sa = _fpvEsSA();
-  var h = '<div class="fpv"><h2>🧾 Facturas de Proveedores <span class="chip amar">Etapa B</span></h2>' +
+  var h = '<div class="fpv"><h2>🧾 Facturas de Proveedores <span class="chip amar">Etapa C</span></h2>' +
     '<div class="sub">Registro de las facturas que reciben nuestras empresas: las electrónicas que llegan por correo y las de régimen simplificado escaneadas con el teléfono.</div>';
   if (!vis.length) {
     root.innerHTML = h + '<div class="aviso">Esta pestaña no tiene ninguna subpestaña habilitada para su usuario. Pídale al superadmin que se la active.</div></div>'; return;
@@ -6957,15 +7010,44 @@ function _fpvListaHtml(sa) {
       (simp ? '' : '<div class="sub" style="margin:6px 0 0">La lectura automática del correo llega en la Etapa D.</div>') + '</div>';
   }
   h += '<div class="tarj"><table><thead><tr><th>Fecha</th><th>Proveedor</th><th>Consecutivo</th><th class="num">Monto</th>' + (simp ? '<th>Categoría</th>' : '') +
-    '<th>Estado</th>' + (sa && simp ? '<th>Subida por</th>' : '') + (simp ? '<th></th>' : '') + '</tr></thead><tbody>' +
+    '<th>Estado</th>' + (simp ? '<th>Emitida por</th>' : '') + (sa && simp ? '<th>Subida por</th>' : '') + (simp ? '<th></th>' : '') + '</tr></thead><tbody>' +
     _fpv.filas.map(function (f) {
       return '<tr><td>' + _fpvFecha(simp ? (f.fecha_factura || f.creado) : (f.fecha_emision || f.creado)) + '</td><td>' + (simp ? _fpvEsc(f.proveedor_nombre || f.proveedor_nombre_comercial || '') + (f.proveedor_nombre_comercial && f.proveedor_nombre && f.proveedor_nombre_comercial !== f.proveedor_nombre ? '<br><small style="color:#667">' + _fpvEsc(f.proveedor_nombre_comercial) + '</small>' : '') : _fpvEsc(f.emisor_nombre)) + '</td>' +
         '<td>' + _fpvEsc(f.consecutivo) + '</td><td class="num">' + _fpvMonto(f) + '</td>' + (simp ? '<td>' + _fpvEsc(_fpvCategoriaNombre(f)) + '</td>' : '') +
-        '<td>' + _fpvChip(f.estado) + '</td>' + (sa && simp ? '<td>' + _fpvEsc(f.usuario_nombre) + '</td>' : '') +
-        (simp ? '<td>' + (f.estado === 'Por validar' ? '<button class="btn2" onclick="fpvAbrirBorrador(\'' + _fpvEsc(f.id) + '\')">✏ Completar</button>' : '') + '</td>' : '') + '</tr>';
+        '<td>' + _fpvChip(f.estado) + (simp ? _fpvMensajeEstado(f) : '') + '</td>' + (simp ? '<td>' + _fpvEsc(fpvEmisorTxt(f)) + '</td>' : '') + (sa && simp ? '<td>' + _fpvEsc(f.usuario_nombre) + '</td>' : '') +
+        (simp ? '<td>' + (f.estado === 'Por validar' ? '<button class="btn2" onclick="fpvAbrirBorrador(\'' + _fpvEsc(f.id) + '\')">✏ Completar</button>' : (f.estado === 'Rechazada' || f.estado === 'Error') ? '<button class="btn2" onclick="fpvAbrirBorrador(\'' + _fpvEsc(f.id) + '\')">✏ Corregir y emitir</button>' : '') + '</td>' : '') + '</tr>';
     }).join('') + '</tbody></table></div>';
   return h;
 }
+// Quién la emitió en GTI: «Gey (Ana)» si salió por el usuario por defecto, el nombre si salió por el suyo
+function fpvEmisorTxt(f) {
+  if (!f.emitido_por) return '';
+  return f.emisor_tipo === 'gey' && f.usuario_nombre ? f.emitido_por + ' (' + f.usuario_nombre + ')' : f.emitido_por;
+}
+// Lo que Hacienda o el sistema dijeron, pequeño, debajo del estado
+function _fpvMensajeEstado(f) {
+  var m = '';
+  if (f.estado === 'Por validar' && f.emision_error) m = 'No se pudo emitir: ' + f.emision_error;
+  else if ((f.estado === 'Rechazada' || f.estado === 'Error') && (f.hacienda_mensaje || f.emision_error)) m = f.hacienda_mensaje || f.emision_error;
+  else if (f.estado === 'Pendiente' || f.estado === 'Enviada') m = 'En camino a Hacienda…';
+  return m ? '<div class="sub" style="margin:2px 0 0;font-size:.85em;color:' + (f.estado === 'Pendiente' || f.estado === 'Enviada' ? '#555' : '#8a1010') + '">' + _fpvEsc(String(m).slice(0, 220)) + '</div>' : '';
+}
+
+// Mientras haya facturas en camino, se empuja la cola y se refresca la lista cada 15 s
+var _fpvPoll = null;
+function fpvPollear() {
+  if (_fpvPoll) { clearTimeout(_fpvPoll); _fpvPoll = null; }
+  var enCamino = _fpv.sub === 'simplificado' && (_fpv.filas || []).some(function (f) { return f.estado === 'Pendiente' || f.estado === 'Enviada'; });
+  if (!enCamino || !_fpv.root || !document.body.contains(_fpv.root)) return;
+  _fpvPoll = setTimeout(async function () {
+    _fpvPoll = null;
+    if (!_fpv.root || !document.body.contains(_fpv.root) || _fpv.sub !== 'simplificado' || document.getElementById('fpo-ov')) { fpvPollear(); return; }
+    try { await fetch('/api/gti-procesar', { method: 'POST', headers: { 'Authorization': 'Bearer ' + (window.__ERP_TOKEN || '') } }); } catch (e) { }
+    try { await _fpvCargarFilas(); fpvRender(); } catch (e) { }
+    fpvPollear();
+  }, 15000);
+}
+
 function _fpvCategoriaNombre(f) {
   var c = ((_fpv.config[f.empresa_id] || {}).categorias || []).filter(function (x) { return x.id === f.categoria; })[0];
   return c ? c.nombre : (f.categoria || '');
@@ -7001,6 +7083,7 @@ function _fpvConfigHtml() {
       '<div class="campo"><b>Carpeta en Drive</b>' + (cfg.drive_carpeta_id
         ? '✅ Creada <small style="color:#444">(' + _fpvEsc(cfg.drive_carpeta_id) + ')</small>'
         : '<button class="btn2" onclick="fpvCrearCarpeta(\'' + id + '\')"' + (_fpv.ocupado === 'carpeta' + id ? ' disabled' : '') + '>📁 Crear carpeta de ' + _fpvEsc(e.nombre_comercial) + '</button>') + '</div>' +
+      '<div class="campo"><b>Emite si quien escanea no tiene usuario de GTI</b>' + _fpvEsc(cfg.emisor_defecto_nombre || cfg.emisor_defecto_id || 'Sin configurar') + ' <small style="color:#444">(usuario ' + _fpvEsc(cfg.emisor_defecto_id || '—') + ')</small></div>' +
       '<div class="campo"><b>Correo de la impresora (Epson Connect)</b><input type="text" value="' + _fpvEsc(ed.correo_impresora) + '" placeholder="ejemplo@print.epsonconnect.com" oninput="fpvEd(\'' + id + '\',\'correo_impresora\',this.value)"></div>' +
       '</div>' +
       '<div style="margin:10px 0 4px"><b>Categorías de gasto y su CABYS</b> <span class="sub">(el CABYS es el código de 13 dígitos que Hacienda pide en la factura de compra; si no lo sabe, déjelo vacío y lo consulta con el contador)</span></div>' +
