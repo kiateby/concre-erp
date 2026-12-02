@@ -40,8 +40,13 @@ function armarConfirmacion(tipo, rec, emp, variante, opc) {
     TipoDoc: Number(tipo),
     Sucursal: Number(emp && emp.casa_matriz) || 1,
     Terminal: Number(emp && emp.punto_venta) || 1,
+    CondicionVenta: 1,
+    Moneda: monedaCod,
     SituacionEnvio: 1,
     CodigoActividad: /^\d+$/.test(actividad) ? actividad + '.0' : actividad,
+    FechaFactura: fecha,
+    // GTI exige el apartado de medios de pago en todo documento (lo contestó así la prueba del 1-dic-2026)
+    MedioPagos: [{ TipoMedioPago: '1', TotalMedioPago: Math.round(total * 100) / 100 }],
   };
   const Referencia = {
     TipoDocRef: rec.tipo_doc === 'NC' ? P.TIPO_DOC_REF.NC : rec.tipo_doc === 'ND' ? P.TIPO_DOC_REF.ND : P.TIPO_DOC_REF.FE,
@@ -56,7 +61,6 @@ function armarConfirmacion(tipo, rec, emp, variante, opc) {
   if (variante === '2' || variante === '3') {
     // El «receptor» de este documento es el proveedor que emitió la factura
     Encabezado.Receptor = { TipoIdentificacion: cifras(rec.emisor_cedula).length === 9 ? 1 : 2, NumeroIdentificacion: cifras(rec.emisor_cedula), Nombre: solo(rec.emisor_nombre).slice(0, 100) };
-    Encabezado.Moneda = monedaCod;
     documento.Totales = { TotalImpuesto: Math.round(impuesto * 100) / 100, TotalMontoImpuesto: Math.round(impuesto * 100) / 100, TotalComprobante: Math.round(total * 100) / 100 };
   }
   if (variante === '3') {
