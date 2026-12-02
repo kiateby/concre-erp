@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261202120654';
+var APP_BUILD='20261202110146';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -5144,28 +5144,6 @@ var PLM = (function () {
               if (par.length === 1) { absorber(par[0], D, 'misma', 'El nombre «' + D.nombre + '» contiene al de «' + par[0].nombre + '»: es la misma losa vista en otra lámina.'); cambio = true; continue; }
             }
           }
-          // (2b) el proyecto mide UNA sola losa: toda lámina de detalles (placas, andén, tablas de espesor…) que no trae área, ejes ni código propios habla de esa losa, no de otra
-          if (areaProv(D) == null && !D.cod && !D.ejes && conA.length === 1 && conA[0] !== D && nivelCompat(D.nivel, conA[0].nivel)) {
-            absorber(conA[0], D, 'general', '«' + D.nombre + '» no trae área, ejes ni código propios y el proyecto solo mide una losa con área («' + conA[0].nombre + '»): se toma como detalle de esa losa (con menos peso que sus propios datos).'); cambio = true; continue;
-          }
-        }
-        if (cambio) continue;
-        // (3b) misma ZONA = misma losa: dos «losas» de láminas distintas con los mismos ejes (y letras), nivel compatible y áreas parecidas son la misma losa vista dos veces
-        // (típico: la lámina de juntas titulada «Planta de juntas y control de piso» y la losa «Bodega El Armenio» con los mismos ejes 1-11 / A-G)
-        for (var a2 = 0; a2 < losas.length && !cambio; a2++) for (var b2 = a2 + 1; b2 < losas.length && !cambio; b2++) {
-          var X2 = losas[a2], Y2 = losas[b2]; if (!X2.ejes || !Y2.ejes || !nivelCompat(X2.nivel, Y2.nivel)) continue;
-          if (X2.cod && Y2.cod && X2.cod !== Y2.cod) continue;
-          if (X2.laminas.some(function (l) { return Y2.laminas.indexOf(l) >= 0; })) continue;   // dentro de una lámina son zonas distintas
-          var e2 = ejesParecidos(X2.ejes, Y2.ejes), rx = ejesRango(X2.ejes), ry = ejesRango(Y2.ejes);
-          if (!e2 || !e2.igual || !rx.l0 || !ry.l0) continue;   // exige ejes numéricos Y de letras idénticos: sin letras no hay certeza de que sea la misma zona
-          var vx = (X2.obs.area || []).map(function (o) { return o.valor; }), vy = (Y2.obs.area || []).map(function (o) { return o.valor; });
-          var par2 = vx.some(function (u) { return vy.some(function (w) { return Math.abs(u - w) / Math.max(u, w) <= 0.10; }); });
-          if (!par2) continue;
-          var dest2 = (X2.obs.area || []).length >= (Y2.obs.area || []).length ? X2 : Y2, src2 = dest2 === X2 ? Y2 : X2;
-          absorber(dest2, src2, 'misma', 'Mismos ejes (' + dest2.ejes + ') y área parecida en dos láminas: «' + src2.nombre + '» y «' + dest2.nombre + '» son la misma losa; el nombre de una lámina de juntas o de columnas no define una losa distinta.');
-          // las áreas de la otra lámina SÍ cuentan como medidas de la misma losa (confirman o contradicen)
-          (src2.obs.area || []).forEach(function (o) { (dest2.obs.area = dest2.obs.area || []).push(o); });
-          cambio = true;
         }
         if (cambio) continue;
         // (4) dos losas con área y mismo código: ¿la misma (mismo tamaño y ejes), una zona dentro de la otra, o zonas distintas?
@@ -5223,8 +5201,6 @@ var PLM = (function () {
     juntasObs.forEach(function (o) {
       var j = o.j; if (j.losa && excluidas[norm(j.losa)]) return;
       var cod = String(j.codigo || '').trim(), ck = cod ? codKey(cod) : '', D = ck ? leyenda[ck] : null;
-      // la IA a veces pone el código («JUNTA TIPO 1») en la descripción o el id en vez de en «codigo»: si coincide con un tipo de la leyenda, es ese tipo
-      if (!D) [j.id, j.descripcion, j.ubicacion, j.tipo].some(function (t) { if (!t || String(t).length > 40) return false; var k2 = codKey(t); if (leyenda[k2]) { ck = k2; cod = leyenda[k2].cod; D = leyenda[k2]; return true; } return false; });
       var T = tipoFinal(j);
       if (D && D.T) T = D.T;
       var L = losaPorNombre(j.losa), idL = L ? L.id : 'GEN';
@@ -5408,12 +5384,9 @@ var PLM = (function () {
     var envolventes = [];
     (function () {
       var cand = losas.filter(function (L) { return ejesRango(L.ejes) && (L.area.valor != null || discrepancias.some(function (q) { return q.id === L.id + '|area'; })); }), hechos = {};
-      // valores posibles del área de una losa: el resuelto o, si está pendiente, cada una de sus opciones (la envolvente también puede estar «por elegir»)
-      var valsArea = function (L) { if (L.area.valor != null) return [L.area.valor]; var d = discrepancias.filter(function (q) { return q.id === L.id + '|area'; })[0]; return d ? d.opciones.map(function (o) { return o.valor; }).filter(function (v) { return v > 0; }) : []; };
-      var masCerca = function (vs, t) { return vs.slice().sort(function (a, b) { return Math.abs(a - t) - Math.abs(b - t); })[0]; };
-      cand.sort(function (a, b) { return Math.max.apply(null, valsArea(b).concat([0])) - Math.max.apply(null, valsArea(a).concat([0])); });
+      cand.sort(function (a, b) { return (b.area.valor || 0) - (a.area.valor || 0); });
       cand.forEach(function (X) {
-        var xv = valsArea(X); if (hechos[X.id] || !xv.length) return;
+        if (hechos[X.id] || X.area.valor == null) return;
         var RX = ejesRango(X.ejes), spanX = RX.n1 - RX.n0;
         var hijos = cand.filter(function (Y) {
           if (Y === X || hechos[Y.id]) return false; var RY = ejesRango(Y.ejes);
@@ -5432,8 +5405,7 @@ var PLM = (function () {
         });
         if (vals.some(function (x) { return !x.length; })) return;
         var combos = [[]]; vals.forEach(function (vs) { var nc = []; combos.forEach(function (c) { vs.forEach(function (o) { nc.push(c.concat([o])); }); }); combos = nc; });
-        var sumaC = function (c) { return c.reduce(function (t, o) { return t + o.v; }, 0); };
-        var difC = function (c) { var sm = sumaC(c), xb = masCerca(xv, sm); return Math.abs(sm - xb) / xb; };
+        var difC = function (c) { return Math.abs(c.reduce(function (t, o) { return t + o.v; }, 0) - X.area.valor) / X.area.valor; };
         var buenos = combos.filter(function (c) { return difC(c) <= 0.03; }).sort(function (a, b) { return difC(a) - difC(b); });
         // si varias combinaciones cuadran, gana la que cuadra con claridad (≤ 1,5 % y menos de 0,4 veces la diferencia de la siguiente)
         if (buenos.length > 1 && !(difC(buenos[0]) <= 0.015 && difC(buenos[0]) <= 0.4 * difC(buenos[1]))) buenos = buenos.slice(0, 2);
@@ -5441,9 +5413,7 @@ var PLM = (function () {
         if (!buenos.length) {
           // con las medidas actuales: ¿cerca (≤ 8 %)? entonces es la misma losa aunque no confirme cuál medida
           var act = hijos.every(function (Y) { return Y.area.valor != null; }) ? hijos.reduce(function (t, Y) { return t + Y.area.valor; }, 0) : null;
-          // los ejes de las partes llenan EXACTO los de la envolvente y con las mismas letras: es una evidencia fuerte (el plano lo dibuja así), se acepta hasta 25 % de diferencia de medidas y se avisa
-          var fuerte = !!RX.l0 && hijos.every(function (Y) { var RY2 = ejesRango(Y.ejes); return RY2.l0 === RX.l0 && RY2.l1 === RX.l1; });
-          if (act == null || Math.abs(act - masCerca(xv, act)) / masCerca(xv, act) > (fuerte ? 0.25 : 0.08)) return;
+          if (act == null || Math.abs(act - X.area.valor) / X.area.valor > 0.08) return;
         }
         // las partes pendientes se resuelven con la combinación que cuadra con la envolvente (solo si es única)
         var notas = [];
@@ -5453,14 +5423,14 @@ var PLM = (function () {
           discrepancias.splice(discrepancias.indexOf(d), 1);
           var otras = d.opciones.filter(function (x, k) { return k !== o.i; }).map(function (x) { return x.txt; }).join(' / ');
           Y.area = { campo: 'area', valor: op.valor, estado: 'ok', conf: 'gris', fuentes: op.fuentes, metodos: op.metodos, op: op.op, alt: [], porJerarquia: true,
-            motivo: 'Se usó ' + op.txt + ' porque con esa medida las partes de «' + X.nombre + '» (ejes ' + X.ejes + ') suman ' + fx(buenos[0].reduce(function (t, q) { return t + q.v; }, 0), 2) + ' m², casi igual a los ' + fx(masCerca(xv, buenos[0].reduce(function (t, q) { return t + q.v; }, 0)), 2) + ' m² de la lámina estructural. Con ' + otras + ' no cuadraría.' };
+            motivo: 'Se usó ' + op.txt + ' porque con esa medida las partes de «' + X.nombre + '» (ejes ' + X.ejes + ') suman ' + fx(buenos[0].reduce(function (t, q) { return t + q.v; }, 0), 2) + ' m², casi igual a los ' + fx(X.area.valor, 2) + ' m² de la lámina estructural. Con ' + otras + ' no cuadraría.' };
         });
-        var sumaFin = hijos.reduce(function (t, Y) { return t + (Y.area.valor || 0); }, 0), areaX = X.area.valor != null ? X.area.valor : masCerca(xv, sumaFin);
+        var sumaFin = hijos.reduce(function (t, Y) { return t + (Y.area.valor || 0); }, 0);
         // la envolvente deja de contarse; sus datos pasan a las partes
         Object.keys(X.obs).forEach(function (k) { if (k === 'area') return; hijos.forEach(function (Y) { (Y.obs[k] = Y.obs[k] || []).push.apply(Y.obs[k], X.obs[k]); }); });
         hijos.forEach(function (Y) { X.acabados.forEach(function (a) { if (!Y.acabados.some(function (z) { return z.k === a.k; })) Y.acabados.push(a); }); (X.refDet || []).forEach(function (q) { Y.refDet.push(q); }); hechos[Y.id] = 1; });
         hechos[X.id] = 1;
-        envolventes.push({ nombre: X.nombre, ejes: X.ejes, area: areaX, hijos: hijos.map(function (Y) { return { nombre: Y.nombre, area: Y.area.valor }; }), suma: sumaFin, difPct: sumaFin ? Math.abs(sumaFin - areaX) / areaX * 100 : null, laminas: X.laminas.filter(function (l, i, a) { return a.indexOf(l) === i; }) });
+        envolventes.push({ nombre: X.nombre, ejes: X.ejes, area: X.area.valor, hijos: hijos.map(function (Y) { return { nombre: Y.nombre, area: Y.area.valor }; }), suma: sumaFin, difPct: sumaFin ? Math.abs(sumaFin - X.area.valor) / X.area.valor * 100 : null, laminas: X.laminas.filter(function (l, i, a) { return a.indexOf(l) === i; }) });
         losas.splice(losas.indexOf(X), 1);
         // las discrepancias de la envolvente ya no se piden
         for (var qi = discrepancias.length - 1; qi >= 0; qi--) if (discrepancias[qi].id.indexOf(X.id + '|') === 0) discrepancias.splice(qi, 1);
@@ -5857,9 +5827,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = PLM;
 //  Requiere sql/planos-1-tablas.sql corrido en Supabase ANTES de subir el index.html.
 // ═══════════════════════════════════════════════════════════════════════════
 var PL_PROXY = 'https://hfgpnmayazytnjunjymi.supabase.co/functions/v1/anthropic-proxy';
-var PL_MODELO = 'claude-opus-5-5';            // modelo más avanzado: razona mejor al juntar detalles, cotas y notas de una lámina
-var PL_MODELO_RESPALDO = 'claude-sonnet-5-5';  // si el servidor no acepta el avanzado, se lee con este (y queda anotado en el archivo exportado)
-var _plModeloUsado = PL_MODELO;
+var PL_MODELO = 'claude-sonnet-5-5';
 var PL_BUCKET = 'documentos';
 var PL_PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js';
 var PL_WORKER = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
@@ -6164,15 +6132,10 @@ async function _plLlamarIA(contenido) {
       var resp = await fetch(PL_PROXY, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (window.__ERP_TOKEN || SUPABASE_KEY), 'apikey': SUPABASE_KEY },
-        body: JSON.stringify({ model: _plModeloUsado, max_tokens: 8000, thinking: { type: 'between_tools' }, system: PL_SISTEMA, messages: [{ role: 'user', content: contenido }] })
+        body: JSON.stringify({ model: PL_MODELO, max_tokens: 8000, thinking: { type: 'between_tools' }, system: PL_SISTEMA, messages: [{ role: 'user', content: contenido }] })
       });
       var data = await resp.json();
-      if (data && data.error) {
-        var m = typeof data.error === 'string' ? data.error : (data.error.message || 'Error de la IA'); var er = new Error(m); er.reintentar = (resp.status === 429 || resp.status >= 500);
-        // el modelo avanzado no está permitido o no existe en el servidor (error 400/403/404): se sigue con el de respaldo, sin perder la lámina
-        if (!er.reintentar && _plModeloUsado !== PL_MODELO_RESPALDO && (resp.status === 400 || resp.status === 403 || resp.status === 404)) { _plModeloUsado = PL_MODELO_RESPALDO; intento--; continue; }
-        throw er;
-      }
+      if (data && data.error) { var m = typeof data.error === 'string' ? data.error : (data.error.message || 'Error de la IA'); var er = new Error(m); er.reintentar = (resp.status === 429 || resp.status >= 500); throw er; }
       var texto = (data.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
       var d = _plLimpiar(_plLeerJSON(texto));
       if (data.stop_reason === 'max_tokens') d._incompleta = true;
@@ -6531,33 +6494,18 @@ function _plInforme(p, pags, imprimir) {
   // ── 1 · resumen, en lenguaje sencillo ──
   h += tit('Resumen');
   if (RES.pendientes) h += '<div class="aviso">Hay ' + RES.pendientes + ' dato(s) que los planos dicen de dos formas distintas. Mientras no elija, ese dato NO entra en las cantidades. Vaya a «Diferencias a elegir».</div>';
-  (RES.envolventes || []).forEach(function (E) { h += '<div class="fuente" style="margin:6px 0">ℹ «' + _plEsc(E.nombre) + '» (ejes ' + _plEsc(String(E.ejes).replace(/^ejes?\s+/i, '')) + ', ' + m2(E.area) + ') es la misma losa que ' + E.hijos.map(function (x) { return '«' + _plEsc(x.nombre) + '»' + (x.area != null ? ' (' + m2(x.area) + ')' : ''); }).join(' + ') + (E.difPct != null ? ' = ' + m2(E.suma) + ' (' + fx(E.difPct, 1) + ' % de diferencia)' : '') + ': se cuenta una sola vez y sus datos (espesor, refuerzo, subbase…) pasan a las partes.</div>'; });
+  (RES.envolventes || []).forEach(function (E) { h += '<div class="fuente" style="margin:6px 0">ℹ «' + _plEsc(E.nombre) + '» (ejes ' + _plEsc(E.ejes) + ', ' + m2(E.area) + ') es la misma losa que ' + E.hijos.map(function (x) { return '«' + _plEsc(x.nombre) + '»' + (x.area != null ? ' (' + m2(x.area) + ')' : ''); }).join(' + ') + (E.difPct != null ? ' = ' + m2(E.suma) + ' (' + fx(E.difPct, 1) + ' % de diferencia)' : '') + ': se cuenta una sola vez y sus datos (espesor, refuerzo, subbase…) pasan a las partes.</div>'; });
   if (RES.resueltosAuto && RES.resueltosAuto.length) h += '<div class="fuente" style="margin:6px 0">ℹ ' + RES.resueltosAuto.length + ' dato(s) se resolvieron solos: cuando el plano trae el dato escrito (área con cotas o rótulo, o refuerzo en el detalle) vale más que lo medido sobre el dibujo o que una lámina que no lo menciona. Cada uno dice su razón en «Ver de dónde sale».</div>';
   var nCol = R.columnas.reduce(function (t, K) { return t + (K.cant.valor || 0); }, 0), nRom = 0, nCir = 0;
   R.columnas.forEach(function (K) { if (K.forma === 'rombo') nRom += K.cant.valor || 0; else if (K.forma === 'círculo') nCir += K.cant.valor || 0; });
-  var contadas = R.losas.filter(function (L) { return L.area && L.area.valor != null; }); if (!contadas.length) contadas = R.losas;
-  var sinAreaN = R.losas.filter(function (L) { return !L.area || L.area.valor == null; }).length; if (contadas === R.losas) sinAreaN = 0;
-  var uniqC = function (f) { var o = {}, a = []; contadas.forEach(function (L) { var v = f(L); if (v && !o[v]) { o[v] = 1; a.push(v); } }); return a; };
-  var esps = uniqC(function (L) { return L.esp.valor != null ? fx(L.esp.valor, 1) + ' cm' : ''; });
+  var esps = uniq(function (L) { return L.esp.valor != null ? fx(L.esp.valor, 1) + ' cm' : ''; });
   var fibraKg = R.losas.reduce(function (t, L) { return t + (L.fibra ? L.fibra.valor : 0); }, 0);
   var tarj = '';
-  // ── tarjetas del resumen: pocas, directas y con el total de cada cosa (lo que se cotiza) ──
-  var TJt = R.totJuntas || {}, mlDe = function (t) { return TJt[t] ? TJt[t].ml || 0 : 0; }, pendDe = function (t) { return TJt[t] ? (TJt[t].pend || 0) + (TJt[t].sinLargo || 0) : 0; };
-  var mlContr = mlDe('contraccion'), mlConst = mlDe('construccion'), mlOtras = mlDe('otra'), mlContorno = Math.max(0, (RES.mlCorte || 0) - mlContr - mlConst);
-  var pendJ = pendDe('contraccion') + pendDe('construccion') + pendDe('blindada');
-  var undDov = (R.lista || []).filter(function (x) { return /^Dovelas/.test(x.concepto); }).reduce(function (t, x) { return t + (x.total || 0); }, 0);
-  var dovTxt = (R.dovelas || []).filter(function (d) { return d.cant && d.cant.length; }).map(function (d) { return (/placa|diamante/i.test((d.cita || '') + ' ' + d.tipo) ? 'placa ' : '') + (d.diametro ? 'Ø ' + fx(d.diametro, d.diametro % 1 ? 1 : 0) + ' mm ' : '') + (d.sep ? '@ ' + fx(d.sep, 0) + ' cm' : ''); }).filter(function (x, i, a) { return x && a.indexOf(x) === i; }).join(' · ');
-  var refTxt = uniqC(function (L) { return L.refTipo.valor ? String(L.refTipo.valor) : ''; }).filter(function (x, i, a) { return x !== 'ninguno' || a.length === 1; }).join(' / ');
-  var stC = R.sellos && R.sellos.control, selloTxt = !stC ? '' : stC.estado === 'pendiente' ? 'tipo por elegir' : (stC.clase === 'semirrigido' ? 'epóxico semirrígido' : stC.clase === 'flexible' ? 'flexible' : 'el indicado en planos');
-  if (RES.m2Total > 0) tarj += tarjeta('Área de losa', m2(RES.m2Total), contadas.length + ' losa(s)' + (RES.pisos.length > 1 ? ' en ' + RES.pisos.length + ' niveles' : '') + (sinAreaN ? ' · ' + sinAreaN + ' sin área medida (no suman)' : '') + ((RES.envolventes || []).length ? ' · sin duplicar la losa envolvente' : ''));
-  if (RES.vol > 0) tarj += tarjeta('Concreto', fx(RES.vol, 1) + ' m³', esps.length ? 'Espesor ' + esps.join(' / ') : '');
-  if (RES.mlCorte > 0) tarj += tarjeta('Juntas aserradas', fx(RES.mlCorte, 0) + ' ml', [mlContr > 0 ? 'Contracción ' + fx(mlContr, 0) : '', mlConst > 0 ? 'Construcción sin perfil ' + fx(mlConst, 0) : '', mlContorno > 0.5 ? 'Contorno de columnas ' + fx(mlContorno, 0) : ''].filter(Boolean).join(' · ') + (pendJ ? ' · ' + pendJ + ' junta(s) sin largo' : ''));
-  else if (pendJ) tarj += tarjeta('Juntas aserradas', 'sin medir', pendJ + ' junta(s) sin largo: ver «Juntas»');
-  if (RES.nBlindadas > 0) tarj += tarjeta('Juntas blindadas', fx(RES.mlBlindadas, 0) + ' ml', 'Perfil metálico · ' + RES.nBlindadas + ' junta(s) · no se cortan ni se sellan');
-  if (mlOtras > 0) tarj += tarjeta('Juntas sin clasificar', fx(mlOtras, 0) + ' ml', 'El plano no dice si se cortan o llevan perfil: revise «Juntas»');
-  if (undDov > 0) tarj += tarjeta('Dovelas', fx(undDov, 0) + ' und', dovTxt);
-  if (RES.mlSello > 0) tarj += tarjeta('Sello de juntas', fx(RES.mlSello, 0) + ' ml', selloTxt);
-  if (refTxt || fibraKg > 0) tarj += tarjeta('Refuerzo', fibraKg > 0 ? fx(fibraKg, 0) + ' kg de fibra' : _plEsc(refTxt), fibraKg > 0 ? (refTxt && refTxt !== 'fibra' ? _plEsc(refTxt) : '') : '');
+  if (RES.m2Total > 0) tarj += tarjeta('Área de losa', m2(RES.m2Total), R.losas.length + ' losa(s)' + (RES.pisos.length > 1 ? ' en ' + RES.pisos.length + ' pisos' : ''));
+  if (RES.vol > 0) tarj += tarjeta('Concreto', fx(RES.vol, 2) + ' m³', esps.length ? 'Espesor ' + esps.join(' / ') : '');
+  if (fibraKg > 0) tarj += tarjeta('Fibra', fx(fibraKg, 0) + ' kg', '');
+  if (RES.mlCorte > 0) tarj += tarjeta('Cortes y sello', fx(RES.mlCorte, 0) + ' ml', 'Juntas aserradas' + (nCol ? ' + contorno de rombos y círculos' : '') + '. Se cortan y se sellan.');
+  if (RES.nBlindadas > 0) tarj += tarjeta('Juntas blindadas', RES.nBlindadas + ' · ' + fx(RES.mlBlindadas, 0) + ' ml', 'Con perfil metálico: no se cortan ni se sellan.');
   if (nCol > 0) tarj += tarjeta('Columnas con aislamiento', fx(nCol, 0) + ' und', (nRom ? nRom + ' rombo(s)' : '') + (nRom && nCir ? ' · ' : '') + (nCir ? nCir + ' círculo(s)' : '') + (RES.mlColumnas > 0 ? ' · ' + fx(RES.mlColumnas, 1) + ' ml a abrir y sellar' : ''));
   if (tarj) h += '<div class="tarj"><div class="rej">' + tarj + '</div></div>';
   // vínculos entre láminas: qué losas se reconocieron como la misma (y por qué)
@@ -6580,7 +6528,7 @@ function _plInforme(p, pags, imprimir) {
     if (c('agr')) t.push('agregado máx. ' + c('agr') + ' mm'); if (c('ac')) t.push('a/c máx. ' + c('ac'));
     if (t.length) li.push('<b>Concreto' + (g.grupo !== 'Concreto de la losa' ? ' (' + _plEsc(g.grupo) + ')' : '') + ':</b> ' + _plEsc(t.join(' · ')));
   });
-  var lis = function (tt, f) { var a = uniqC(f).filter(function (x, i, arr) { return !arr.some(function (y, j) { return j !== i && y.length > x.length && y.indexOf(x) === 0; }); }); if (a.length) li.push('<b>' + tt + ':</b> ' + a.map(_plEsc).join(' / ')); };
+  var lis = function (tt, f) { var a = uniq(f); if (a.length) li.push('<b>' + tt + ':</b> ' + a.map(_plEsc).join(' / ')); };
   lis('Capa de fricción', function (L) { return L.friccion.valor; });
   lis('Barrera de vapor', function (L) { return L.barrera.valor; });
   lis('Subbase / base', function (L) { return L.subbase.valor; });
@@ -6588,7 +6536,7 @@ function _plInforme(p, pags, imprimir) {
   if (RES.mlSello > 0) { var st = R.sellos.control, sc = st.estado === 'pendiente' ? 'tipo por elegir' : (st.clase === 'semirrigido' ? 'epóxico semirrígido' : st.clase === 'flexible' ? 'flexible (elastomérico)' : 'el indicado en planos') + (st.origen === 'norma' ? ' (lo normal; los planos no indican otro)' : ' (indicado en los planos)'); li.push('<b>Sello de juntas:</b> ' + sc); }
   R.aislantes.forEach(function (A) { li.push('<b>Aislante:</b> ' + _plEsc((A.material || 'sin material indicado') + (A.espesor_mm ? ' de ' + fx(A.espesor_mm, 1) + ' mm' : '') + (A.donde === 'columnas' ? ', alrededor de columnas' : A.donde === 'muros' ? ', contra muros' : A.donde === 'ambos' ? ', contra columnas y muros' : ''))); });
   if (li.length) h += '<div class="tarj"><b style="font-size:calc(14px*var(--fs,1))">Lo que dicen los planos</b><ul style="margin:6px 0 0 18px;padding:0">' + li.map(function (x) { return '<li style="margin:3px 0">' + x + '</li>'; }).join('') + '</ul></div>';
-  if (RES.pisos.length > 1) h += '<details class="tarj"' + (imprimir || RES.pisos.length <= 4 ? ' open' : '') + '><summary><b style="font-size:calc(14px*var(--fs,1))">Área por piso / nivel (' + RES.pisos.length + ')</b></summary><table><thead><tr><th>Piso / nivel</th><th>Losas</th><th class="num">m²</th></tr></thead><tbody>' + RES.pisos.map(function (x) { return '<tr><td>' + _plEsc(x.nivel) + '</td><td>' + x.n + (x.pendientes ? ' <span class="fuente">(' + x.pendientes + ' sin área)</span>' : '') + '</td><td class="num">' + fx(x.m2, 2) + '</td></tr>'; }).join('') + '</tbody></table></details>';
+  if (RES.pisos.length > 1) h += '<div class="tarj"><table><thead><tr><th>Piso / nivel</th><th>Losas</th><th class="num">m²</th></tr></thead><tbody>' + RES.pisos.map(function (x) { return '<tr><td>' + _plEsc(x.nivel) + '</td><td>' + x.n + (x.pendientes ? ' <span class="fuente">(' + x.pendientes + ' sin área)</span>' : '') + '</td><td class="num">' + fx(x.m2, 2) + '</td></tr>'; }).join('') + '</tbody></table></div>';
   if (RES.parqueos.length) h += '<div class="tarj"><b>Parqueos</b><table><thead><tr><th>Zona</th><th>Tipo</th><th class="num">m²</th></tr></thead><tbody>' + RES.parqueos.map(function (x) { return '<tr><td>' + _plEsc(x.losa) + '</td><td>' + _plEsc(x.tipo) + '</td><td class="num">' + (x.m2 != null ? fx(x.m2, 2) : '—') + '</td></tr>'; }).join('') + '</tbody></table></div>';
   h += '<div class="fuente">Se leyeron ' + RES.leidas + ' lámina(s) con datos' + (RES.descartadas.length ? '; ' + RES.descartadas.length + ' sin información de losas se descartaron' : '') + (RES.errores.length ? '; ' + RES.errores.length + ' con error' : '') + '.</div>';
 
@@ -6721,7 +6669,7 @@ function _plInforme(p, pags, imprimir) {
 function plExportar() {
   var p = _pl.proy; if (!p) return;
   var pags = _plListaPaginas().map(function (x) { return { archivo: x.archivo, nombre: x.archivoNombre || '', pagina: x.pagina, estado: x.estado, error: x.error || null, datos: x.datos || null, geo: x.geo || null }; });
-  var obj = { formato: 'concre-lectura-planos', lector: PL_VERSION, modelo: _plModeloUsado, creado: new Date().toISOString(),
+  var obj = { formato: 'concre-lectura-planos', lector: PL_VERSION, modelo: PL_MODELO, creado: new Date().toISOString(),
     proyecto: { nombre: p.nombre, cliente: p.cliente || '', archivos: (p.archivos || []).map(function (a) { return { id: a.id, nombre: a.nombre, paginas: a.paginas, bytes: a.bytes }; }), decisiones: p.decisiones || {} }, paginas: pags };
   var blob = new Blob([JSON.stringify(obj)], { type: 'application/json' }), url = URL.createObjectURL(blob), a = document.createElement('a');
   a.href = url; a.download = 'lectura_' + String(p.nombre || 'proyecto').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 40) + '.json';
@@ -20171,7 +20119,7 @@ function renderLiqSinLigar(){
   var kAnt=_liqAnteriorPeriodo(base), kSig=_liqSiguientePeriodo(base);
   var subs=getLiqSubs()||[], subSel=LIQ_SUB?subs.filter(function(x){return x.id===LIQ_SUB;}):subs;
   var filas=[];
-  [kAnt,base,kSig].forEach(function(k){
+  [kAnt,kSig].forEach(function(k){
     if(!k) return;
     subSel.forEach(function(sb){
       var pd=(getLiqData(sb.id)||{})[k]; if(!pd) return;
@@ -20180,9 +20128,9 @@ function renderLiqSinLigar(){
   });
   filas.sort(function(a,b){return a.k.localeCompare(b.k)||String(a.pr.fecha||'').localeCompare(String(b.pr.fecha||''));});
   window._liqVecFilas=filas.map(function(x){return {sid:x.sub.id,k:x.k,pid:x.pr.id};});
-  if(tit) tit.textContent='Proyectos de la quincena anterior ('+kAnt+'), la que está viendo ('+base+') y la siguiente ('+kSig+')';
+  if(tit) tit.textContent='Proyectos de la quincena anterior ('+kAnt+') y de la siguiente ('+kSig+') a la que está viendo ('+base+')';
   if(sub) sub.textContent=(LIQ_SUB?'Subcontratista: '+((subs.find(function(x){return x.id===LIQ_SUB;})||{}).nombre||'')+'. ':'Todos los subcontratistas. ')+'Elija a qué quincena va el proyecto y pulse «Mover». Las quincenas cerradas no admiten cambios: ábralas primero.';
-  if(!filas.length){ lst.innerHTML='<div style="color:var(--text3);font-size:calc(12px*var(--fs,1));padding:6px 0">Esas tres quincenas no tienen proyectos.</div>'; return; }
+  if(!filas.length){ lst.innerHTML='<div style="color:var(--text3);font-size:calc(12px*var(--fs,1));padding:6px 0">Esas dos quincenas no tienen proyectos.</div>'; return; }
   lst.innerHTML='<div style="overflow-x:auto"><table class="atbl" style="width:100%"><thead><tr><th>Quincena</th><th>Encargado</th><th>Fecha</th><th>Proyecto</th><th>Tipo</th><th style="text-align:right">A depositar</th><th>Mover a</th><th></th></tr></thead><tbody>'+filas.map(function(x,i){
     var cerr=!!(x.pd.cerrada||x.pd.pagado), opts=_liqKeysAlrededor(base,2,2), c;
     try{ c=calcProject(x.pr); }catch(e){ c={aDepositar:0}; }
@@ -20190,7 +20138,7 @@ function renderLiqSinLigar(){
       var adm=_liqDestinoAdmite(x.sub.id,k), pd=(getLiqData(x.sub.id)||{})[k];
       return '<option value="'+k+'"'+(adm.ok?'':' disabled')+'>'+k+(adm.ok?(pd&&(pd.proyectos||[]).length?' · abierta':' · nueva'):' · cerrada')+'</option>';
     }).join('')+'</select>';
-    return '<tr'+(x.k===base?' style="background:rgba(37,99,235,.06)"':'')+'><td style="white-space:nowrap">'+(cerr?(x.pd.pagado?'✅ ':'🔒 '):'🟡 ')+x.k+(x.k===base?' <span style="font-size:calc(9.5px*var(--fs,1));font-weight:800;color:var(--blue)">viendo</span>':'')+'</td><td>'+escHtml(x.sub.nombre||'')+'</td><td style="white-space:nowrap">'+formatDate(parseDate(x.pr.fecha))+'</td><td style="font-weight:700">'+escHtml(x.pr.nombre||'—')+'</td><td style="font-size:calc(11px*var(--fs,1))">'+escHtml(x.pr.tipoNombre||'')+'</td><td style="text-align:right;font-family:var(--cond)">'+fmt(c.aDepositar||0)+'</td><td>'+sel+'</td><td>'+(cerr?'<span style="font-size:calc(11px*var(--fs,1));color:var(--text3)">Quincena cerrada</span>':'<button class="liq-new-pill" onclick="liqMoverDesdeTabla('+i+')">Mover</button>')+'</td></tr>';
+    return '<tr><td style="white-space:nowrap">'+(cerr?(x.pd.pagado?'✅ ':'🔒 '):'🟡 ')+x.k+'</td><td>'+escHtml(x.sub.nombre||'')+'</td><td style="white-space:nowrap">'+formatDate(parseDate(x.pr.fecha))+'</td><td style="font-weight:700">'+escHtml(x.pr.nombre||'—')+'</td><td style="font-size:calc(11px*var(--fs,1))">'+escHtml(x.pr.tipoNombre||'')+'</td><td style="text-align:right;font-family:var(--cond)">'+fmt(c.aDepositar||0)+'</td><td>'+sel+'</td><td>'+(cerr?'<span style="font-size:calc(11px*var(--fs,1));color:var(--text3)">Quincena cerrada</span>':'<button class="liq-new-pill" onclick="liqMoverDesdeTabla('+i+')">Mover</button>')+'</td></tr>';
   }).join('')+'</tbody></table></div>';
 }
 // Mueve un proyecto de una quincena a cualquier otra (conserva id y todos sus datos; solo cambia la quincena)
@@ -47810,6 +47758,11 @@ window.initLosas = initLosas;
 
           <!-- ══ ASIGNACIÓN DE PROYECTOS A QUINCENAS (solo superadmin) ══ -->
           <div style="margin-top:24px;display:none" id="liq-sinligar-wrap">
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+              <div style="font-size:calc(13px*var(--fs,1));font-weight:800;color:var(--text2);text-transform:uppercase;letter-spacing:.6px">📥 Asignación de proyectos a quincenas</div>
+              <div style="flex:1;height:1px;background:var(--border)"></div>
+            </div>
+            <div style="font-size:calc(12px*var(--fs,1));color:var(--text3);margin-bottom:10px">Los proyectos nuevos se asignan solos a la quincena que les toca por fecha. Aquí puede cambiar cualquiera a la quincena que necesite y ligar los que quedaron sin asignar.</div>
             <div id="liq-sl-sin" style="display:none;margin-bottom:16px">
               <div style="font-weight:800;margin-bottom:6px">Sin asignar a ninguna quincena</div>
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
