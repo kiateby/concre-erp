@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261202131239';
+var APP_BUILD='20261202134055';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -20162,8 +20162,9 @@ function renderLiqSinLigar(){
   wrap.style.display='block';
   // ── A) sin asignar a ninguna quincena ──
   var todos=_liqSinLigar(), boxSin=document.getElementById('liq-sl-sin');
-  if(boxSin) boxSin.style.display=todos.length?'block':'none';
-  if(todos.length){
+  // Kia (2-dic): la tabla «Sin asignar a ninguna quincena» NO se muestra. Los datos de origen no se tocan; solo se oculta.
+  if(boxSin) boxSin.style.display='none';
+  if(false&&todos.length){
     var selM=document.getElementById('liq-sl-mes'), prev=selM?selM.value:'';
     var meses={}; todos.forEach(function(r){ var m=String(r.fecha||'').slice(0,7); meses[m]=(meses[m]||0)+1; });
     var NOM=['','Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Setiembre','Octubre','Noviembre','Diciembre'];
@@ -47842,7 +47843,7 @@ window.initLosas = initLosas;
 
           <!-- ══ ASIGNACIÓN DE PROYECTOS A QUINCENAS (solo superadmin) ══ -->
           <div style="margin-top:24px;display:none" id="liq-sinligar-wrap">
-            <div id="liq-sl-sin" style="display:none;margin-bottom:16px">
+            <div id="liq-sl-sin" style="display:none!important;margin-bottom:16px">
               <div style="font-weight:800;margin-bottom:6px">Sin asignar a ninguna quincena</div>
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
                 <select id="liq-sl-mes" class="form-inp" style="width:auto;min-width:160px" onchange="renderLiqSinLigar()"></select>
