@@ -10,12 +10,15 @@
 // a la clave de 50 dígitos de la factura que se confirma.
 //
 // Variantes (de la más simple a la más completa; la que funcione será la única):
-//   1 · factura-like + Referencia          2 · igual sin Receptor          3 · variante 1 + nodo Confirmacion
+//   1 · factura-like + Referencia   2 · igual sin Receptor   3 · variante 1 + nodo Confirmacion
+//   4 · como la 1 pero TipoDoc en texto «5»   5 · como la 1 pero TipoDoc «05»   ctrl · como la 1 pero TipoDoc 1 (control)
+// 1-dic-2026: con todo lo anterior bien armado GTI contestó «No se ha indicado ningún valor válido en (TipoDoc)» para el 5.
 // ═════════════════════════════════════════════════════════════════════════════════
 const P = require('./_gti_payload');
 
 const TIPO_CONFIRMACION = { 5: { mensaje: 1, nombre: 'Aceptación' }, 6: { mensaje: 2, nombre: 'Aceptación parcial' }, 7: { mensaje: 3, nombre: 'Rechazo' } };
-const VARIANTES = ['1', '2', '3'];
+const VARIANTES = ['1', '2', '3', '4', '5'];
+const CONTROL = 'ctrl';   // solo a pedido: el mismo documento como factura normal (TipoDoc 1), para saber si el problema es el tipo
 const CABYS_RESUMEN = '6332000000000';   // el mismo de las pruebas de compra; la línea resume el monto, no detalla productos
 const solo = (t) => String(t == null ? '' : t).trim();
 const cifras = (t) => solo(t).replace(/\D/g, '');
@@ -66,6 +69,9 @@ function armarConfirmacion(tipo, rec, emp, variante, opc) {
     UsaClaveExterna: true,
   };
   if (variante === '2') delete d.Encabezado.Receptor;
+  if (variante === '4') d.Encabezado.TipoDoc = String(Number(tipo));
+  if (variante === '5') d.Encabezado.TipoDoc = '0' + Number(tipo);
+  if (variante === CONTROL) { d.Encabezado.TipoDoc = 1; delete d.Referencia; }
   if (variante === '3') {
     // Los nombres del MensajeReceptor de Hacienda, por si GTI los espera tal cual
     d.Confirmacion = {
@@ -82,4 +88,4 @@ function armarConfirmacion(tipo, rec, emp, variante, opc) {
   return cuerpo;
 }
 
-module.exports = { armarConfirmacion, TIPO_CONFIRMACION, VARIANTES, CABYS_RESUMEN };
+module.exports = { armarConfirmacion, TIPO_CONFIRMACION, VARIANTES, CONTROL, CABYS_RESUMEN };

@@ -147,7 +147,7 @@ module.exports = async function handler(req, res) {
       const rec = (await G.sbGet('fprov_recibidas', q))[0];
       if (!rec) return res.status(404).json({ ok: false, error: 'No se encontró la factura recibida' + (clave ? ' con esa clave.' : ' «Por aceptar».') });
       const vv = String(req.query.variante || 'todas');
-      if (vv !== 'todas' && C.VARIANTES.indexOf(vv) < 0) return res.status(400).json({ ok: false, error: 'variante debe ser «todas», 1, 2 o 3.' });
+      if (vv !== 'todas' && vv !== C.CONTROL && C.VARIANTES.indexOf(vv) < 0) return res.status(400).json({ ok: false, error: 'variante debe ser «todas», 1 a 5 o «ctrl».' });
       const salida = [];
       for (const v of (vv === 'todas' ? C.VARIANTES : [vv])) {
         let cuerpo; try { cuerpo = C.armarConfirmacion(tipo, rec, emp, v, { numCuenta: cred.cuenta, motivo: req.query.motivo || (tipo === '5' ? '' : 'Prueba') }); }
