@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261202093802';
+var APP_BUILD='20261202094640';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -21944,8 +21944,10 @@ function saveGastoProyecto(){
 
   setGastosData(uid,registros);
 
-  // Auto-sync to liquidaciones
-  syncGastoToLiquidaciones(reg);
+  // Liquidaciones: desde el 13-nov (seguridad etapa D) solo un admin puede escribir en liq_proyectos, así que cuando
+  // registra un usuario normal el ligado falla en silencio. Ese proyecto queda en «Proyectos sin ligar» (pestaña
+  // Liquidaciones) y el superadmin elige la quincena. Si registra un admin, se liga solo como antes.
+  if(SESSION&&(SESSION.rol==='admin'||SESSION.rol==='superadmin')) syncGastoToLiquidaciones(reg);
 
   cancelGastosForm();
   renderGastosTable();
