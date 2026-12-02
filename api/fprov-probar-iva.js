@@ -25,6 +25,7 @@
 // ══════════════════════════════════════════════════════════════════════════════
 const G = require('./_gti');
 const P = require('./_gti_payload');
+const C = require('./_confirmacion');
 
 const AMBIENTE = 'pruebas';
 // Número de la factura del proveedor en la «Referencia» de la FEC. El ERP manda hoy un consecutivo inventado de 20 dígitos;
@@ -130,6 +131,35 @@ module.exports = async function handler(req, res) {
       }
       if (lista.length === 1) return res.status(200).json(Object.assign({ ok: true, ambiente: AMBIENTE }, out[0]));
       return res.status(200).json({ ok: true, ambiente: AMBIENTE, resultados: out });
+    }
+
+    // Etapa D (parte 2): confirmación de una factura RECIBIDA (TipoDoc 5 aceptación · 6 parcial · 7 rechazo), SOLO en pruebas.
+    //   /api/fprov-probar-iva?llave=…&confirmacion=5[&variante=1|2|3|todas][&clave=<50 dígitos>][&motivo=texto]
+    // Toma los datos de una factura recibida real (la que se indique, o la primera «Por aceptar») y los manda al GTI de PRUEBAS.
+    // No cambia nada en fprov_recibidas.
+    if (req.query && req.query.confirmacion) {
+      const tipo = String(req.query.confirmacion);
+      if (!C.TIPO_CONFIRMACION[tipo]) return res.status(400).json({ ok: false, error: 'confirmacion debe ser 5, 6 o 7.' });
+      const emp = (await G.sbGet('fact_empresas', 'id=eq.' + encodeURIComponent(empresaId) + '&limit=1'))[0];
+      if (!emp) return res.status(404).json({ ok: false, error: 'No existe la empresa ' + empresaId });
+      const clave = String(req.query.clave || '').replace(/\D/g, '');
+      const q = 'empresa_id=eq.' + encodeURIComponent(empresaId) + (clave ? '&clave=eq.' + encodeURIComponent(clave) : '&estado=eq.Pendiente&order=creado.asc') + '&limit=1';
+      const rec = (await G.sbGet('fprov_recibidas', q))[0];
+      if (!rec) return res.status(404).json({ ok: false, error: 'No se encontró la factura recibida' + (clave ? ' con esa clave.' : ' «Por aceptar».') });
+      const vv = String(req.query.variante || 'todas');
+      if (vv !== 'todas' && C.VARIANTES.indexOf(vv) < 0) return res.status(400).json({ ok: false, error: 'variante debe ser «todas», 1, 2 o 3.' });
+      const salida = [];
+      for (const v of (vv === 'todas' ? C.VARIANTES : [vv])) {
+        let cuerpo; try { cuerpo = C.armarConfirmacion(tipo, rec, emp, v, { numCuenta: cred.cuenta, motivo: req.query.motivo || (tipo === '5' ? '' : 'Prueba') }); }
+        catch (e) { salida.push({ variante: v, ok: false, error: String(e.message || e) }); continue; }
+        const r = await G.llamarGTI(cred, P.METODOS.emitir, { cuerpo });
+        const e = P.leerEmision(r.datos);
+        salida.push({ variante: v, ok: r.ok && !!e.consecutivo, http: r.status, consecutivo: e.consecutivo || null, mensaje: e.mensaje || null,
+          respuesta_de_gti: G.sinSecretos(r.datos), enviado: G.sinSecretos(cuerpo.Documentos[0]) });
+      }
+      const cons = salida.filter((x) => x.consecutivo).map((x) => x.consecutivo);
+      return res.status(200).json({ ok: cons.length > 0, ambiente: AMBIENTE, tipo_documento: Number(tipo), factura: { proveedor: rec.emisor_nombre, consecutivo: rec.consecutivo, total: rec.total }, resultados: salida,
+        siguiente_paso: cons.length ? 'Espere ~1 minuto y abra: /api/fprov-probar-iva?llave=…&consecutivo=' + cons.join(',') : 'GTI no recibió ninguna variante: mande este resultado completo.' });
     }
 
     // Paso 1: emitir la prueba (una variante, o «todas» = las dos con nodo de impuestos)
