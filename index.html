@@ -1912,6 +1912,8 @@ async function loadAllDataFromDB(){
           var _ov=row.valor||{};
           if(_ov&&_ov.__key) window._cxcOverridesCache[_ov.__key]=_ov;
         }
+        if(row.clave==='cli_alias'){ window._cliAlias=(row.valor&&typeof row.valor==='object'&&!Array.isArray(row.valor))?row.valor:{}; }
+        if(row.clave==='cli_merge_log'){ window._cliMergeLog=Array.isArray(row.valor)?row.valor:[]; }
         if(row.clave&&row.clave.startsWith('abonos_cliente_')){
           if(!window._abonosCache) window._abonosCache={};
           window._abonosCache[row.clave.replace('abonos_cliente_','')]=Array.isArray(row.valor)?row.valor:[];
@@ -2039,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261202103728';
+var APP_BUILD='20261202110146';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -13995,6 +13997,87 @@ function _saveSingleVenta(uid, v, mk){
   });
 }
 
+// ══════════════════════════════════════════════════════════════
+//  PROFORMA → FACTURA: el número de la línea de Ventas se actualiza
+//  Cuando una proforma se convierte en factura, las ventas que salieron de
+//  ella traen el número de la proforma en «Factura». Aquí se cambia SOLO ese
+//  número por el de la factura. No se toca ningún otro dato de la venta.
+//  - Solo cambia la venta cuyo número actual es exactamente el de la proforma
+//    (si alguien ya lo corrigió a mano, se respeta).
+//  - Las cuentas por cobrar (abonos, cobrado, TC manual) viven bajo una clave
+//    que incluye el número de factura: se copian a la clave nueva para que no
+//    se pierdan. La clave vieja se deja intacta.
+// ══════════════════════════════════════════════════════════════
+async function ventasActualizarNumeroDoc(docId, numViejo, numNuevo){
+  var res={cambiadas:0, errores:0};
+  try{
+    numViejo=String(numViejo||'').trim(); numNuevo=String(numNuevo||'').trim();
+    if(!docId||!numViejo||!numNuevo||numViejo===numNuevo) return res;
+    var visto={};      // id → {uid, mk, v}
+    // 1) Las que están en memoria (cubre también las que solo viven en el respaldo)
+    var cache=window._ventasCache||{};
+    Object.keys(cache).forEach(function(uid){
+      var vd=cache[uid]||{};
+      Object.keys(vd).forEach(function(mk){
+        ((vd[mk]&&vd[mk].ventas)||[]).forEach(function(v){
+          if(v&&v.factDocId===docId) visto[v.id]={uid:uid,mk:mk,v:v};
+        });
+      });
+    });
+    // 2) Las que están en la nube y no se cargaron en esta sesión
+    try{
+      var r=await DB.from('ventas').select('id,uid,factura,cliente,pago').eq('fact_doc_id',docId);
+      if(!r.error&&r.data) r.data.forEach(function(row){
+        if(!visto[row.id]) visto[row.id]={uid:row.uid, mk:null, v:null, row:row};
+      });
+    }catch(e){ console.warn('ventasActualizarNumeroDoc consulta:',e); }
+
+    var ids=Object.keys(visto);
+    for(var i=0;i<ids.length;i++){
+      var id=ids[i], it=visto[id];
+      var actual=String(it.v?it.v.factura:(it.row&&it.row.factura)||'').trim();
+      if(actual!==numViejo) continue;            // ya fue corregida a mano: no se toca
+      var cliente=String(it.v?it.v.cliente:(it.row&&it.row.cliente)||'');
+      var esCredito=it.v?(it.v.tipoPago==='CREDITO'):((it.row&&it.row.pago)==='CREDITO');
+      // a) la tabla ventas: solo la columna factura
+      var u=await DB.from('ventas').update({factura:numNuevo}).eq('id',id);
+      if(u.error){ console.warn('ventasActualizarNumeroDoc update:',u.error.message); res.errores++; }
+      // b) el respaldo en configuracion (si no se actualiza, el respaldo pisa el cambio al cargar)
+      try{
+        if(!window._ventaEditsCache) window._ventaEditsCache={};
+        var ed=window._ventaEditsCache[id];
+        if(!ed){
+          var rb=await DB.from('configuracion').select('valor').eq('clave','cc_venta_v_'+id).maybeSingle();
+          if(rb&&rb.data&&rb.data.valor) ed=rb.data.valor;
+        }
+        if(ed){
+          ed=Object.assign({}, ed, {factura:numNuevo});
+          window._ventaEditsCache[id]=ed;
+          DB.from('configuracion').upsert({clave:'cc_venta_v_'+id, valor:ed, updated_at:new Date().toISOString()},{onConflict:'clave'})
+            .then(function(rr){ if(rr.error) console.error('respaldo venta factura:',rr.error); });
+        }
+      }catch(e){ console.warn('ventasActualizarNumeroDoc respaldo:',e); }
+      // c) la copia en memoria
+      if(it.v) it.v.factura=numNuevo;
+      // d) cuentas por cobrar: mover lo ya registrado a la clave nueva
+      if(esCredito){
+        try{
+          var kv=_cxcGrupoKey({id:id, factura:numViejo, cliente:cliente});
+          var kn=_cxcGrupoKey({id:id, factura:numNuevo, cliente:cliente});
+          var ov=_cxcOv();
+          if(ov[kv]&&!ov[kn]){
+            var copia=Object.assign({}, ov[kv], {__key:kn});
+            ov[kn]=copia;
+            _saveToSupabase('cxc_ov_'+_cxcSafe(kn), copia, '');
+          }
+        }catch(e){ console.warn('ventasActualizarNumeroDoc cxc:',e); }
+      }
+      res.cambiadas++;
+    }
+  }catch(e){ console.warn('ventasActualizarNumeroDoc:',e); res.errores++; }
+  return res;
+}
+
 // Eliminar UNA venta de Supabase
 function _deleteSingleVenta(ventaId){
   if(!ventaId) return;
@@ -14939,12 +15022,13 @@ function renderPendExecList(){
 }
 
 // ── Histórico (solo superadmin) ──────────────────────────────────────────────
-var _pendH={filas:[],error:''};
+var _pendH={filas:[],error:'',filtro:{q:'',d:'',h:'',e:'todos'},previos:0};
 function _pendNorm(s){ return String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,''); }
 function _pendDiaCR(ts){ try{ return new Date(ts).toLocaleDateString('en-CA',{timeZone:'America/Costa_Rica'}); }catch(e){ return String(ts||'').slice(0,10); } }
 async function abrirPendHistorial(){
   if(!SESSION||SESSION.rol!=='superadmin'){ toast('Solo el superadmin puede ver el histórico'); return; }
   var ex=document.getElementById('pendHistModal'); if(ex) ex.remove();
+  _pendH.filtro={q:'',d:'',h:'',e:'todos'};
   var m=document.createElement('div');
   m.id='pendHistModal'; m.className='modal-overlay'; m.style.zIndex='9999';
   m.innerHTML='<div class="modal" style="width:1050px;max-width:97vw">'
@@ -14952,14 +15036,16 @@ async function abrirPendHistorial(){
       +'<button class="modal-close" onclick="document.getElementById(\'pendHistModal\').remove()">✕</button></div>'
     +'<div class="modal-body">'
       +'<div style="font-size:calc(11.5px*var(--fs,1));color:var(--text3);margin-bottom:10px;line-height:1.6">Se conserva <b>1 año</b>. Lo que supere un año se elimina solo del histórico (las ventas no se tocan).</div>'
-      +'<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px">'
-        +'<label style="font-size:calc(11px*var(--fs,1));font-weight:700">Cliente<br><input type="text" id="pendh-q" class="form-inp" placeholder="Nombre del cliente" style="min-width:200px" oninput="_pendHistPintar()"></label>'
-        +'<label style="font-size:calc(11px*var(--fs,1));font-weight:700">Desde<br><input type="date" id="pendh-d" class="form-inp" onchange="_pendHistPintar()"></label>'
-        +'<label style="font-size:calc(11px*var(--fs,1));font-weight:700">Hasta<br><input type="date" id="pendh-h" class="form-inp" onchange="_pendHistPintar()"></label>'
-        +'<label style="font-size:calc(11px*var(--fs,1));font-weight:700">Estado<br><select id="pendh-e" class="form-inp" onchange="_pendHistPintar()">'
+      +'<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:6px">'
+        +'<label style="font-size:calc(11px*var(--fs,1));font-weight:700">Cliente<br><input type="text" id="pendh-q" class="form-inp" placeholder="Nombre del cliente" style="min-width:200px" onkeydown="if(event.key===\'Enter\'){event.preventDefault();_pendHistBuscar();}"></label>'
+        +'<label style="font-size:calc(11px*var(--fs,1));font-weight:700">Desde<br><input type="date" id="pendh-d" class="form-inp" onkeydown="if(event.key===\'Enter\'){event.preventDefault();_pendHistBuscar();}"></label>'
+        +'<label style="font-size:calc(11px*var(--fs,1));font-weight:700">Hasta<br><input type="date" id="pendh-h" class="form-inp" onkeydown="if(event.key===\'Enter\'){event.preventDefault();_pendHistBuscar();}"></label>'
+        +'<label style="font-size:calc(11px*var(--fs,1));font-weight:700">Estado<br><select id="pendh-e" class="form-inp">'
           +'<option value="todos">Todos</option><option value="ejecutado">Ejecutados</option><option value="borrado">Borrados</option><option value="revertido">Revertidos</option></select></label>'
-        +'<button class="modal-btn cancel" onclick="document.getElementById(\'pendh-q\').value=\'\';document.getElementById(\'pendh-d\').value=\'\';document.getElementById(\'pendh-h\').value=\'\';document.getElementById(\'pendh-e\').value=\'todos\';_pendHistPintar()">Limpiar filtros</button>'
+        +'<button class="modal-btn" id="pendh-buscar" onclick="_pendHistBuscar()" style="background:var(--blue);color:#fff;font-weight:800">🔍 Buscar</button>'
+        +'<button class="modal-btn cancel" onclick="_pendHistLimpiar()">Limpiar</button>'
       +'</div>'
+      +'<div style="font-size:calc(10.5px*var(--fs,1));color:var(--text3);margin-bottom:10px">Puede buscar solo por nombre, solo por fechas (fecha del evento), o por ambos. Deje vacío lo que no necesite y presione <b>Buscar</b> (o Enter).</div>'
       +'<div id="pendh-cuenta" style="font-size:calc(11px*var(--fs,1));color:var(--text3);margin-bottom:6px"></div>'
       +'<div id="pendh-body" style="overflow-x:auto;max-height:60vh;overflow-y:auto"><div style="padding:18px;text-align:center;color:var(--text3)">Cargando…</div></div>'
     +'</div>'
@@ -14968,12 +15054,59 @@ async function abrirPendHistorial(){
   document.body.appendChild(m);
   await _pendHistCargar();
 }
+// Lo que ya estaba en el sistema ANTES de que existiera el histórico: se reconstruye
+// de las banderas que las ventas siempre guardaron (ejecutado / borrado) y de la
+// papelera. Solo se agrega lo que NO está ya en pend_historial (por venta_id).
+function _pendHistPrevios(yaIds){
+  var out=[];
+  try{
+    var catMap=Object.fromEntries(getCatalogo().map(function(c){ return [c.id,c]; }));
+    var users=getUsers();
+    var vistos={};
+    function agregar(uid, v, mk, enPapelera){
+      if(!v||!v.id||yaIds[v.id]||vistos[v.id]) return;
+      var estado='', cuando='';
+      if(v.pendCanceladaChk){ estado='borrado'; cuando=v.pendCanceladaAt||''; }
+      else if(v.pendResuelta){ estado='ejecutado'; cuando=v.pendResueltaAt||''; }
+      else if(enPapelera&&(v.pendEjecutada||v.tienePendiente||v.pendFechaOriginal)){ estado='borrado'; cuando=''; }
+      if(!estado) return;
+      vistos[v.id]=1;
+      var u=users.find(function(x){ return x.id===uid; })||{};
+      var prod='';
+      try{ prod=getVentaDisplayNombre(v,catMap); }catch(e){ prod=(catMap[normalizeProdId(v.prodId)]||{}).nombre||v.prodId||''; }
+      out.push({
+        venta_id:v.id, usuario_id:uid, usuario_nombre:u.nombre||uid,
+        cliente:v.cliente||'', producto:String(prod||'').replace(/<[^>]*>/g,''), factura:v.factura||'', proyecto:v.proyecto||'',
+        fecha_venta:String(v.pendFechaOriginal||v.fecha||''), monto:Number(v.subtotal)||0, monto_pendiente:Number(v.pendMonto)||0,
+        estado:estado, origen:(enPapelera?'previo-papelera':'previo'),
+        fecha_evento:cuando||(v.fecha?String(v.fecha).slice(0,10)+'T12:00:00-06:00':'')
+      });
+    }
+    users.forEach(function(u){
+      var vd=getVentasData(u.id)||{};
+      Object.keys(vd).forEach(function(mk){
+        ((vd[mk]&&vd[mk].ventas)||[]).forEach(function(v){ agregar(u.id, v, mk, false); });
+      });
+    });
+    (getTrash()||[]).forEach(function(t){
+      if(t&&t.type==='venta'&&t.data) agregar(t.uid, t.data, '', true);
+    });
+  }catch(e){ console.warn('_pendHistPrevios:',e&&e.message||e); }
+  return out;
+}
 async function _pendHistCargar(){
   try{
     try{ await DB.rpc('pend_historial_purgar'); }catch(e){ console.warn('pend_historial_purgar:',e&&e.message||e); }
     var r=await DB.from('pend_historial').select('*').order('fecha_evento',{ascending:false}).limit(2000);
     if(r.error) throw r.error;
-    _pendH.filas=r.data||[]; _pendH.error='';
+    var reales=r.data||[];
+    var yaIds={}; reales.forEach(function(f){ yaIds[f.venta_id]=1; });
+    var previos=_pendHistPrevios(yaIds);
+    _pendH.previos=previos.length;
+    _pendH.filas=reales.concat(previos).sort(function(a,b){
+      return String(b.fecha_evento||'').localeCompare(String(a.fecha_evento||''));
+    });
+    _pendH.error='';
   }catch(e){
     var msg=String((e&&e.message)||e);
     _pendH.filas=[];
@@ -14982,21 +15115,38 @@ async function _pendHistCargar(){
   }
   _pendHistPintar();
 }
+// Lee los campos y aplica la búsqueda. Sirve solo por nombre, solo por fechas, o ambos.
+function _pendHistBuscar(){
+  var g=function(id){ return (document.getElementById(id)||{}).value||''; };
+  var d=g('pendh-d'), h=g('pendh-h');
+  if(d&&h&&d>h){ var t=d; d=h; h=t; document.getElementById('pendh-d').value=d; document.getElementById('pendh-h').value=h; }
+  _pendH.filtro={q:g('pendh-q'), d:d, h:h, e:g('pendh-e')||'todos'};
+  _pendHistPintar();
+}
+function _pendHistLimpiar(){
+  ['pendh-q','pendh-d','pendh-h'].forEach(function(id){ var el=document.getElementById(id); if(el) el.value=''; });
+  var e=document.getElementById('pendh-e'); if(e) e.value='todos';
+  _pendH.filtro={q:'',d:'',h:'',e:'todos'};
+  _pendHistPintar();
+}
 function _pendHistPintar(){
   var body=document.getElementById('pendh-body'); if(!body) return;
   if(_pendH.error){ body.innerHTML='<div style="padding:18px;color:var(--red);font-weight:700">⚠ '+escHtml(_pendH.error)+'</div>'; return; }
-  var q=_pendNorm((document.getElementById('pendh-q')||{}).value||'').trim();
-  var d=(document.getElementById('pendh-d')||{}).value||'', h=(document.getElementById('pendh-h')||{}).value||'';
-  var es=(document.getElementById('pendh-e')||{}).value||'todos';
+  var F=_pendH.filtro||{};
+  var q=_pendNorm(F.q||'').trim().replace(/\s+/g,' ');
+  var d=F.d||'', h=F.h||'', es=F.e||'todos';
   var filas=_pendH.filas.filter(function(f){
     if(es!=='todos'&&f.estado!==es) return false;
-    if(q&&_pendNorm(f.cliente).indexOf(q)<0) return false;
-    var dia=_pendDiaCR(f.fecha_evento);
-    if(d&&dia<d) return false;
-    if(h&&dia>h) return false;
+    if(F.q&&!_cliCoincide(f.cliente, F.q)) return false;
+    if(d||h){
+      var dia=f.fecha_evento?_pendDiaCR(f.fecha_evento):'';
+      if(!dia) return false;
+      if(d&&dia<d) return false;
+      if(h&&dia>h) return false;
+    }
     return true;
   });
-  var cu=document.getElementById('pendh-cuenta'); if(cu) cu.textContent=filas.length+' de '+_pendH.filas.length+' registros';
+  var cu=document.getElementById('pendh-cuenta'); if(cu) cu.textContent=filas.length+' de '+_pendH.filas.length+' registros'+(_pendH.previos?' · '+_pendH.previos+' ya estaban en el sistema antes del histórico (marcados «anterior»)':'');
   if(!filas.length){ body.innerHTML='<div style="padding:18px;text-align:center;color:var(--text3)">Sin registros con esos filtros.</div>'; return; }
   var ET={ejecutado:['✅ EJECUTADO','var(--green)'],borrado:['🗑 BORRADO','var(--red)'],revertido:['↩ REVERTIDO','var(--text3)']};
   body.innerHTML='<table class="atbl" style="min-width:900px"><thead><tr><th>Fecha</th><th>Estado</th><th>Colaborador</th><th>Cliente</th><th>Producto</th><th>Factura</th><th>Proyecto</th><th style="text-align:right">Monto</th></tr></thead><tbody>'
@@ -15004,7 +15154,7 @@ function _pendHistPintar(){
       var e=ET[f.estado]||[f.estado,'var(--text3)'];
       var cuando=''; try{ cuando=new Date(f.fecha_evento).toLocaleString('es-CR',{timeZone:'America/Costa_Rica',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}); }catch(x){ cuando=String(f.fecha_evento||''); }
       return '<tr><td style="white-space:nowrap;font-size:calc(11px*var(--fs,1))">'+escHtml(cuando)+'</td>'
-        +'<td><span style="font-weight:800;color:'+e[1]+';white-space:nowrap">'+e[0]+'</span>'+(f.origen==='eliminada'?'<div style="font-size:calc(9px*var(--fs,1));color:var(--text3)">desde la lista de ventas</div>':'')+'</td>'
+        +'<td><span style="font-weight:800;color:'+e[1]+';white-space:nowrap">'+e[0]+'</span>'+(f.origen==='eliminada'?'<div style="font-size:calc(9px*var(--fs,1));color:var(--text3)">desde la lista de ventas</div>':'')+(/^previo/.test(f.origen||'')?'<div style="font-size:calc(9px*var(--fs,1));color:var(--amber,#d97706)">anterior'+(f.origen==='previo-papelera'?' · en papelera':'')+'</div>':'')+'</td>'
         +'<td>'+escHtml(f.usuario_nombre||f.usuario_id)+'</td><td>'+escHtml(f.cliente||'—')+'</td><td>'+escHtml(f.producto||'—')+'</td>'
         +'<td style="text-align:center;font-weight:800">'+(f.factura&&String(f.factura).trim()?escHtml(f.factura):'–')+'</td>'
         +'<td>'+escHtml(f.proyecto||'')+'</td>'
@@ -18041,6 +18191,399 @@ function initAuxEquipos(){
 //  Ninguna otra tabla ni reporte del sistema cambia su comportamiento.
 // ══════════════════════════════════════════════════════════════
 
+// ══════════════════════════════════════════════════════════════
+//  CLIENTES DUPLICADOS (mayúsculas / minúsculas / puntos / acentos)
+//  1) Los filtros de Cuentas por cobrar ya no distinguen esas diferencias.
+//  2) El superadmin ve la lista de nombres que coinciden y decide cuáles
+//     unificar, con qué nombre oficial y qué datos del CRM se conservan.
+//  3) Nada se unifica solo. Lo aprobado queda en la tabla de equivalencias
+//     «cli_alias» (se puede deshacer) y las cuentas por cobrar de las
+//     variantes (abonos, cobrado) se copian a la clave del nombre oficial.
+//  Los registros del CRM que sobran van a la papelera (restaurables).
+// ══════════════════════════════════════════════════════════════
+// Clave de comparación: sin mayúsculas, acentos, puntos, comas ni espacios.
+function _cliKey(n){
+  return String(n==null?'':n).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'');
+}
+// Nombre oficial si el superadmin ya aprobó unificar esa variante; si no, el mismo nombre.
+function _cliCanon(n){
+  var s=String(n==null?'':n).trim();
+  var m=window._cliAlias;
+  if(!m||!s) return s;
+  var k=_cliKey(s);
+  return (k&&m[k])?m[k]:s;
+}
+function _cliCoincide(nombre, texto){
+  var t=String(texto||'').trim(); if(!t) return true;
+  if(String(nombre||'').toLowerCase().indexOf(t.toLowerCase())>=0) return true;
+  var kt=_cliKey(t); return !!kt && _cliKey(nombre).indexOf(kt)>=0;
+}
+function _cliAliasGuardar(){ _saveToSupabase('cli_alias', window._cliAlias||{}, ''); }
+
+// Lista de nombres que coinciden (ventas de todos los usuarios + CRM).
+function _cliScan(){
+  var porKey={};
+  function grupo(k){ return porKey[k]||(porKey[k]={key:k,nombres:{},crm:[]}); }
+  function nom(k,raw){
+    var g=grupo(k);
+    return g.nombres[raw]||(g.nombres[raw]={nombre:raw,ventas:0,subtotal:0,credPend:0,credSaldo:0,usuarios:{}});
+  }
+  getUsers().forEach(function(u){
+    var vd=getVentasData(u.id)||{};
+    Object.keys(vd).forEach(function(mk){
+      ((vd[mk]&&vd[mk].ventas)||[]).forEach(function(v){
+        var raw=String(v.cliente||'').trim(); var k=_cliKey(raw); if(!k) return;
+        var o=nom(k,raw);
+        o.ventas++; o.subtotal+=Number(v.subtotal)||0; o.usuarios[u.nombre||u.id]=1;
+        if(v.tipoPago==='CREDITO'&&v.estado!=='incompleta'){
+          var pag=false; try{ pag=!!_esCxcPagado(v); }catch(e){}
+          if(!pag){ o.credPend++; o.credSaldo+=(Number(v.total)||((Number(v.subtotal)||0)+(Number(v.ivaAmt)||0))); }
+        }
+      });
+    });
+  });
+  (getCRMClients()||[]).forEach(function(cl){
+    var raw=String(cl.nombreEmpresa||'').trim(); var k=_cliKey(raw); if(!k) return;
+    nom(k,raw); grupo(k).crm.push(cl);
+  });
+  var alias=window._cliAlias||{};
+  var out=[];
+  Object.keys(porKey).forEach(function(k){
+    var g=porKey[k];
+    var nombres=Object.keys(g.nombres).map(function(r){ return g.nombres[r]; })
+      .sort(function(a,b){ return b.ventas-a.ventas || a.nombre.localeCompare(b.nombre); });
+    if(nombres.length<2 && g.crm.length<2) return;
+    out.push({key:k, nombres:nombres, crm:g.crm, alias:alias[k]||'',
+      ventas:nombres.reduce(function(s,n){ return s+n.ventas; },0),
+      subtotal:nombres.reduce(function(s,n){ return s+n.subtotal; },0)});
+  });
+  out.sort(function(a,b){ return (a.alias?1:0)-(b.alias?1:0) || b.subtotal-a.subtotal; });
+  return out;
+}
+
+// ── Fusión de registros del CRM (función pura: se prueba sin pantalla) ──
+var _CLI_CAMPOS=['cedula','tipoCedula','tipoCliente','tipoClienteOtro','direccion'];
+function _ctIdentidad(a,b){
+  var tel=function(x){ return String((x&&x.tel)||'').replace(/\D/g,''); };
+  var em=function(x){ return String((x&&x.email)||'').trim().toLowerCase(); };
+  var nm=function(x){ return _cliKey((x&&x.nombre)||''); };
+  if(tel(a)&&tel(a)===tel(b)) return true;
+  if(em(a)&&em(a)===em(b)) return true;
+  return !!nm(a)&&nm(a)===nm(b);
+}
+// recs: registros del CRM del grupo. primaryId: el que se conserva.
+// camposDe: {campo: idDelRegistro} de dónde sale cada dato. contactos: [{recId, ct}] elegidos.
+// Devuelve {registro, mapaContactos:{'recId|ctId':ctIdFinal}, descartados:[ids]}
+function _cliFusionarCRM(recs, primaryId, camposDe, contactos, nombreOficial){
+  var prim=recs.find(function(r){ return r.id===primaryId; })||recs[0];
+  var porId={}; recs.forEach(function(r){ porId[r.id]=r; });
+  var reg=Object.assign({}, prim);
+  _CLI_CAMPOS.forEach(function(c){
+    var de=porId[(camposDe||{})[c]]||prim;
+    reg[c]=de[c]==null?'':de[c];
+  });
+  if(nombreOficial) reg.nombreEmpresa=nombreOficial;
+  var kept=[], mapa={}, usados={};
+  (contactos||[]).forEach(function(it){
+    var ct=it.ct, clave=it.recId+'|'+ct.id;
+    var dup=kept.find(function(k){ return _ctIdentidad(k,ct); });
+    if(dup){
+      // Mismo contacto: se unen los datos que faltan, sin pisar los que ya hay
+      ['rol','rolOtro','tel','email'].forEach(function(f){ if(!dup[f]&&ct[f]) dup[f]=ct[f]; });
+      mapa[clave]=dup.id; return;
+    }
+    var nuevo=Object.assign({}, ct);
+    if(!nuevo.id||usados[nuevo.id]) nuevo.id='ct'+Date.now()+'_'+kept.length+'m';
+    usados[nuevo.id]=1; kept.push(nuevo); mapa[clave]=nuevo.id;
+  });
+  reg.contactos=kept;
+  reg.updatedAt=new Date().toISOString();
+  return {registro:reg, mapaContactos:mapa,
+    descartados:recs.filter(function(r){ return r.id!==prim.id; }).map(function(r){ return r.id; })};
+}
+// Une dos listas de abonos sin repetir (por id; si no tienen, por monto+depósito+fecha).
+function _cliUnirAbonos(a,b){
+  var out=[], vistos={};
+  (a||[]).concat(b||[]).forEach(function(x){
+    if(!x) return;
+    var k=x.id?('i'+x.id):('m'+x.monto+'|'+(x.deposito||'')+'|'+(x.fecha||''));
+    if(vistos[k]) return; vistos[k]=1; out.push(x);
+  });
+  return out;
+}
+
+// ── Pantalla ──
+window._cliDup={grupos:[]};
+function _cliMon(n){ try{ return fmt(n); }catch(e){ return String(Math.round(n||0)); } }
+function abrirClientesDuplicados(){
+  if(!SESSION||SESSION.rol!=='superadmin'){ toast('Solo el superadmin puede unificar clientes'); return; }
+  var ex=document.getElementById('cliDupModal'); if(ex) ex.remove();
+  var m=document.createElement('div');
+  m.id='cliDupModal'; m.className='modal-overlay'; m.style.zIndex='9999';
+  m.innerHTML='<div class="modal" style="width:1100px;max-width:97vw">'
+    +'<div class="modal-hdr"><span class="modal-title">👥 Clientes que se repiten (mismo nombre con otra forma de escribirlo)</span>'
+      +'<button class="modal-close" onclick="document.getElementById(\'cliDupModal\').remove()">✕</button></div>'
+    +'<div class="modal-body">'
+      +'<div style="font-size:calc(11.5px*var(--fs,1));color:var(--text3);line-height:1.6;margin-bottom:10px">'
+        +'Aquí aparecen los nombres que solo se diferencian en <b>mayúsculas, minúsculas, acentos, puntos, comas o espacios</b> (por ejemplo «Acme S.A.» y «ACME SA»). '
+        +'<b>Nada se unifica solo</b>: usted decide grupo por grupo. Al unificar, las tablas de Cuentas por cobrar los tratan como un solo cliente; no se borra ni se cambia ninguna venta. '
+        +'Lo aprobado se puede deshacer.</div>'
+      +'<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">'
+        +'<button class="modal-btn" onclick="cliDupCSV()" style="font-weight:800">⬇ Descargar la lista (Excel/CSV)</button>'
+      +'</div>'
+      +'<div id="cliDup-cuenta" style="font-size:calc(11px*var(--fs,1));color:var(--text3);margin-bottom:6px"></div>'
+      +'<div id="cliDup-body" style="max-height:62vh;overflow-y:auto"></div>'
+    +'</div>'
+    +'<div class="modal-footer"><button class="modal-btn cancel" onclick="document.getElementById(\'cliDupModal\').remove()">Cerrar</button></div>'
+  +'</div>';
+  document.body.appendChild(m);
+  cliDupPintar();
+}
+function cliDupPintar(){
+  var body=document.getElementById('cliDup-body'); if(!body) return;
+  var gs=_cliScan(); window._cliDup.grupos=gs;
+  var pend=gs.filter(function(g){ return !g.alias; }).length;
+  var cu=document.getElementById('cliDup-cuenta');
+  if(cu) cu.textContent=gs.length+' grupo(s) · '+pend+' por decidir · '+(gs.length-pend)+' ya unificado(s)';
+  if(!gs.length){ body.innerHTML='<div style="padding:18px;text-align:center;color:var(--text3)">No se encontraron nombres repetidos. 👍</div>'; return; }
+  body.innerHTML=gs.map(function(g,i){
+    var filas=g.nombres.map(function(n){
+      var crm=g.crm.filter(function(c){ return String(c.nombreEmpresa||'').trim()===n.nombre; });
+      return '<tr><td><b>'+escHtml(n.nombre)+'</b></td>'
+        +'<td style="text-align:center">'+n.ventas+'</td>'
+        +'<td style="text-align:right">'+_cliMon(n.subtotal)+'</td>'
+        +'<td style="text-align:center">'+n.credPend+'</td>'
+        +'<td style="text-align:right">'+(n.credPend?_cliMon(n.credSaldo):'–')+'</td>'
+        +'<td style="font-size:calc(10.5px*var(--fs,1))">'+escHtml(Object.keys(n.usuarios).join(', '))+'</td>'
+        +'<td style="text-align:center">'+(crm.length?('✔ CRM'+(crm.length>1?' ×'+crm.length:'')):'–')+'</td></tr>';
+    }).join('');
+    var estado=g.alias
+      ? '<span style="color:var(--green);font-weight:800">✔ Unificado como «'+escHtml(g.alias)+'»</span> '
+        +'<button class="modal-btn cancel" style="padding:3px 10px" onclick="cliDupDeshacer('+i+')">Deshacer</button>'
+      : '<button class="modal-btn" style="padding:4px 12px;background:var(--blue);color:#fff;font-weight:800" onclick="cliDupUnificar('+i+')">Unificar…</button>';
+    return '<div style="border:1px solid var(--border);border-radius:8px;margin-bottom:10px;overflow:hidden">'
+      +'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--surface2);padding:7px 12px;flex-wrap:wrap">'
+        +'<span style="font-weight:800">Grupo '+(i+1)+' · '+g.nombres.length+' forma(s) de escribirlo'+(g.crm.length>1?' · '+g.crm.length+' registros en el CRM':'')+'</span>'+'<span>'+estado+'</span></div>'
+      +'<div style="overflow-x:auto"><table class="atbl" style="min-width:820px"><thead><tr><th>Nombre tal como está</th><th>Ventas</th><th style="text-align:right">Subtotal s/IVA</th><th>Créditos pend.</th><th style="text-align:right">Saldo pend.</th><th>Colaboradores</th><th>CRM</th></tr></thead><tbody>'+filas+'</tbody></table></div>'
+      +'</div>';
+  }).join('');
+}
+function cliDupCSV(){
+  var gs=_cliScan();
+  var esc=function(v){ v=String(v==null?'':v); return /[",\n;]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v; };
+  var filas=[['Grupo','Estado','Nombre tal como está','Ventas','Subtotal s/IVA','Créditos pendientes','Saldo pendiente','Colaboradores','Registros en CRM','Cédula (CRM)','Dirección (CRM)','Contactos (CRM)']];
+  gs.forEach(function(g,i){
+    g.nombres.forEach(function(n){
+      var crm=g.crm.filter(function(c){ return String(c.nombreEmpresa||'').trim()===n.nombre; });
+      filas.push([i+1, g.alias?('Unificado como '+g.alias):'Por decidir', n.nombre, n.ventas, Math.round(n.subtotal), n.credPend, Math.round(n.credSaldo),
+        Object.keys(n.usuarios).join(' / '), crm.length,
+        crm.map(function(c){ return c.cedula||''; }).join(' / '),
+        crm.map(function(c){ return c.direccion||''; }).join(' / '),
+        crm.map(function(c){ return (c.contactos||[]).length; }).join(' / ')]);
+    });
+  });
+  var csv='﻿'+filas.map(function(r){ return r.map(esc).join(';'); }).join('\r\n');
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+  a.download='clientes-repetidos-'+todayCR()+'.csv';
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(function(){ URL.revokeObjectURL(a.href); },1500);
+  toast('✓ Lista descargada ('+gs.length+' grupos)');
+}
+function cliDupDeshacer(i){
+  var g=(window._cliDup.grupos||[])[i]; if(!g) return;
+  if(!confirm('¿Deshacer la unificación de «'+g.alias+'»?\n\nLas tablas vuelven a tratar los nombres por separado. Los abonos que se hayan registrado después de unificar quedan bajo el nombre oficial. Los registros del CRM que se enviaron a la papelera no se restauran solos.')) return;
+  if(window._cliAlias) delete window._cliAlias[g.key];
+  _cliAliasGuardar();
+  try{ renderCXCTab(); }catch(e){}
+  cliDupPintar();
+  toast('↩ Unificación deshecha');
+}
+function cliDupUnificar(i){
+  var g=(window._cliDup.grupos||[])[i]; if(!g) return;
+  var ex=document.getElementById('cliDupMerge'); if(ex) ex.remove();
+  var recs=g.crm;
+  var opcNombres=g.nombres.map(function(n,j){
+    return '<option value="'+j+'">'+escHtml(n.nombre)+' ('+n.ventas+' ventas)</option>';
+  }).join('');
+  var h='<div style="margin-bottom:12px"><div style="font-weight:800;margin-bottom:4px">1. Nombre oficial</div>'
+    +'<select id="cd-nom" class="form-inp" style="min-width:320px" onchange="document.getElementById(\'cd-nom-otro\').style.display=this.value===\'otro\'?\'\':\'none\'">'
+    +opcNombres+'<option value="otro">Otro (escribirlo)…</option></select> '
+    +'<input id="cd-nom-otro" class="form-inp" style="display:none;min-width:260px" placeholder="Nombre oficial">'
+    +'<div style="font-size:calc(10.5px*var(--fs,1));color:var(--text3);margin-top:3px">Es el nombre con el que aparecerán juntos en Cuentas por cobrar. No se cambia el nombre escrito en cada venta.</div></div>';
+  if(recs.length){
+    h+='<div style="font-weight:800;margin-bottom:4px">2. CRM</div>';
+    if(recs.length>1){
+      var mejor=recs.slice().sort(function(a,b){
+        var pt=function(r){ return (r.contactos||[]).length*2+_CLI_CAMPOS.filter(function(c){ return r[c]; }).length; };
+        return pt(b)-pt(a);
+      })[0].id;
+      h+='<div style="margin-bottom:8px"><div style="font-size:calc(11px*var(--fs,1));font-weight:700">Registro que se conserva (los demás van a la papelera y sus ventas se vinculan al que se conserva):</div>'
+        +recs.map(function(r){
+          return '<label style="display:block;font-size:calc(11.5px*var(--fs,1));padding:2px 0"><input type="radio" name="cd-prim" value="'+escHtml(r.id)+'"'+(r.id===mejor?' checked':'')+' onchange="cliDupDefaults()"> '
+            +'<b>'+escHtml(r.nombreEmpresa)+'</b> · cédula '+escHtml(r.cedula||'—')+' · '+(r.contactos||[]).length+' contacto(s) · '+escHtml(r.direccion||'sin dirección')+'</label>';
+        }).join('')+'</div>';
+    } else {
+      h+='<input type="hidden" name="cd-prim" value="'+escHtml(recs[0].id)+'" checked>';
+    }
+    if(recs.length>1){
+      var etq={cedula:'Cédula',tipoCedula:'Tipo de cédula',tipoCliente:'Tipo de cliente',tipoClienteOtro:'Tipo (otro)',direccion:'Dirección'};
+      h+='<div style="font-size:calc(11px*var(--fs,1));font-weight:700;margin:6px 0 2px">Datos: marque de qué registro sale cada uno</div>'
+        +'<table class="atbl" style="min-width:600px"><tbody>'
+        +_CLI_CAMPOS.map(function(c){
+          return '<tr><td style="font-weight:700;white-space:nowrap">'+etq[c]+'</td><td>'
+            +recs.map(function(r,k){
+              return '<label style="margin-right:14px;font-size:calc(11.5px*var(--fs,1))"><input type="radio" name="cd-f-'+c+'" value="'+escHtml(r.id)+'" data-vacio="'+(r[c]?'0':'1')+'"> '+escHtml(r[c]||'— (vacío)')+'</label>';
+            }).join('')+'</td></tr>';
+        }).join('')+'</tbody></table>';
+    }
+    h+='<div style="font-size:calc(11px*var(--fs,1));font-weight:700;margin:8px 0 2px">Contactos: los marcados se conservan (los repetidos se unen solos); los desmarcados se descartan</div>';
+    recs.forEach(function(r,a){
+      (r.contactos||[]).forEach(function(ct,b){
+        h+='<label style="display:block;font-size:calc(11.5px*var(--fs,1));padding:1px 0"><input type="checkbox" class="cd-ct" value="'+a+'|'+b+'" checked> '
+          +escHtml(ct.nombre||'—')+(ct.rol?' · '+escHtml(ct.rol):'')+(ct.tel?' · '+escHtml(ct.tel):'')+(ct.email?' · '+escHtml(ct.email):'')
+          +(recs.length>1?' <span style="color:var(--text3)">(de «'+escHtml(r.nombreEmpresa)+'»)</span>':'')+'</label>';
+      });
+    });
+    h+='<label style="display:block;margin-top:8px;font-size:calc(11.5px*var(--fs,1))"><input type="checkbox" id="cd-ren" checked> Poner en el CRM el nombre oficial al registro que se conserva</label>';
+  } else {
+    h+='<div style="font-size:calc(11.5px*var(--fs,1));color:var(--text3)">Estos nombres no están en el CRM: solo se unifican en Cuentas por cobrar.</div>';
+  }
+  var mm=document.createElement('div');
+  mm.id='cliDupMerge'; mm.className='modal-overlay'; mm.style.zIndex='10000';
+  mm.innerHTML='<div class="modal" style="width:820px;max-width:96vw"><div class="modal-hdr"><span class="modal-title">Unificar — Grupo '+(i+1)+'</span>'
+    +'<button class="modal-close" onclick="document.getElementById(\'cliDupMerge\').remove()">✕</button></div>'
+    +'<div class="modal-body" style="max-height:68vh;overflow-y:auto">'+h+'</div>'
+    +'<div class="modal-footer"><button class="modal-btn cancel" onclick="document.getElementById(\'cliDupMerge\').remove()">Cancelar</button>'
+    +'<button class="modal-btn" style="background:var(--blue);color:#fff;font-weight:800" onclick="cliDupAplicar('+i+')">Unificar este grupo</button></div></div>';
+  document.body.appendChild(mm);
+  cliDupDefaults();
+}
+// Marca por defecto, para cada dato, el del registro que se conserva (si está vacío, el primero que tenga valor)
+function cliDupDefaults(){
+  var g=null; var pr=document.querySelector('input[name="cd-prim"]:checked')||document.querySelector('input[name="cd-prim"]');
+  if(!pr) return;
+  _CLI_CAMPOS.forEach(function(c){
+    var radios=[].slice.call(document.querySelectorAll('input[name="cd-f-'+c+'"]'));
+    if(!radios.length) return;
+    var elegido=radios.find(function(r){ return r.value===pr.value&&r.dataset.vacio==='0'; })
+      ||radios.find(function(r){ return r.dataset.vacio==='0'; })||radios.find(function(r){ return r.value===pr.value; })||radios[0];
+    elegido.checked=true;
+  });
+}
+async function cliDupAplicar(i){
+  var g=(window._cliDup.grupos||[])[i]; if(!g) return;
+  var selNom=document.getElementById('cd-nom').value;
+  var oficial=(selNom==='otro')?String((document.getElementById('cd-nom-otro')||{}).value||'').trim():g.nombres[parseInt(selNom,10)].nombre;
+  if(!oficial){ toast('Escriba el nombre oficial'); return; }
+  if(!confirm('¿Unificar este grupo bajo el nombre «'+oficial+'»?'+(g.crm.length>1?'\n\nLos registros del CRM que no se conserven irán a la papelera.':''))) return;
+  var recs=g.crm, resumen={crmDescartados:[], abonosMovidos:0, cxcMovidos:0};
+  try{
+    // 1) CRM
+    if(recs.length){
+      var prim=(document.querySelector('input[name="cd-prim"]:checked')||document.querySelector('input[name="cd-prim"]')).value;
+      var camposDe={};
+      _CLI_CAMPOS.forEach(function(c){ var r=document.querySelector('input[name="cd-f-'+c+'"]:checked'); if(r) camposDe[c]=r.value; });
+      var elegidos=[].slice.call(document.querySelectorAll('.cd-ct:checked')).map(function(cb){
+        var p=cb.value.split('|'); var r=recs[parseInt(p[0],10)]; return {recId:r.id, ct:r.contactos[parseInt(p[1],10)]};
+      });
+      var ren=(document.getElementById('cd-ren')||{}).checked;
+      var primRec=recs.find(function(r){ return r.id===prim; })||recs[0];
+      var f=_cliFusionarCRM(recs, primRec.id, camposDe, elegidos, ren?oficial:'');
+      if(!f.registro.contactos.length){ toast('El cliente del CRM necesita al menos un contacto'); return; }
+      var reg=f.registro;
+      var fila={id:reg.id,nombre_empresa:reg.nombreEmpresa,cedula:reg.cedula||'',tipo_cedula:reg.tipoCedula||'',
+        tipo_cliente:reg.tipoCliente||'',tipo_cliente_otro:reg.tipoClienteOtro||'',direccion:reg.direccion||'',
+        contactos:reg.contactos,created_by:reg.createdBy||SESSION.id||'',created_at:reg.created||new Date().toISOString(),
+        updated_at:reg.updatedAt};
+      var up=await DB.from('crm_clientes').upsert([fila],{onConflict:'id'});
+      if(up.error){ toast('❌ No se pudo guardar el cliente del CRM: '+up.error.message); return; }
+      // vínculos de ventas: los de los registros descartados pasan al que se conserva
+      var links=getCRMLinks(), cambiados=[];
+      links.forEach(function(l){
+        if(f.descartados.indexOf(l.clienteId)>=0){
+          var oldCli=l.clienteId;
+          l.contactoId=l.contactoId?(f.mapaContactos[oldCli+'|'+l.contactoId]||''):'';
+          l.clienteId=reg.id; cambiados.push(l);
+        }
+      });
+      if(cambiados.length){
+        var ul=await DB.from('crm_links').upsert(cambiados.map(function(l){
+          return {venta_id:l.ventaId,cliente_id:l.clienteId,contacto_id:l.contactoId||'',auto_matched:l.autoMatched||false};
+        }),{onConflict:'venta_id'});
+        if(ul.error){ toast('❌ No se pudieron mover los vínculos de ventas: '+ul.error.message+' — no se descartó nada'); return; }
+        if(window._crmLinksGuardados) cambiados.forEach(function(l){ window._crmLinksGuardados[l.ventaId]=_crmFirma(l.clienteId,l.contactoId,l.autoMatched); });
+      }
+      // los registros que sobran: papelera y fuera del CRM
+      for(var d=0; d<f.descartados.length; d++){
+        var dr=recs.find(function(r){ return r.id===f.descartados[d]; });
+        if(!dr) continue;
+        addToTrash({type:'cliente_crm', uid:dr.createdBy||SESSION.id, uNombre:SESSION.nombre||SESSION.id, data:dr, crmLink:null, liqProject:null});
+        var del=await DB.from('crm_clientes').delete().eq('id',dr.id);
+        if(del.error) console.warn('cliDup borrar CRM:',del.error.message);
+        resumen.crmDescartados.push(dr.nombreEmpresa);
+      }
+      window._crmClientsCache=(window._crmClientsCache||[]).filter(function(c){ return f.descartados.indexOf(c.id)<0; })
+        .map(function(c){ return c.id===reg.id?Object.assign({},c,reg):c; });
+      try{ _crmInvalidarCache(); }catch(e){}
+    }
+    // 2) Cuentas por cobrar: lo ya registrado bajo cada variante pasa a la clave del nombre oficial
+    var offL=oficial.trim().toLowerCase();
+    var vistos={};
+    getUsers().forEach(function(u){
+      var vd=getVentasData(u.id)||{};
+      Object.keys(vd).forEach(function(mk){
+        ((vd[mk]&&vd[mk].ventas)||[]).forEach(function(v){
+          if(_cliKey(v.cliente)!==g.key) return;
+          if(typeof _cxcFacturaVacia==='function'&&_cxcFacturaVacia(v.factura)) return;
+          var raw=String(v.cliente||'').trim().toLowerCase();
+          var kOld='F::'+String(v.factura).trim().toLowerCase()+'::'+raw;
+          var kNew='F::'+String(v.factura).trim().toLowerCase()+'::'+offL;
+          if(kOld===kNew||vistos[kOld]) return; vistos[kOld]=1;
+          var ov=_cxcOv();
+          if(ov[kOld]){
+            var viejo=ov[kOld], nuevo=ov[kNew]||{};
+            var patch=Object.assign({}, viejo, nuevo, {abonos:_cliUnirAbonos(viejo.abonos, nuevo.abonos)});
+            delete patch.__key;
+            _cxcSetOv(kNew, patch); resumen.cxcMovidos++;
+          }
+        });
+      });
+    });
+    // 3) Abonos por cliente (clave: nombre en minúscula)
+    window._abonosCache=window._abonosCache||{};
+    g.nombres.forEach(function(n){
+      var kv=n.nombre.trim().toLowerCase();
+      if(kv===offL) return;
+      var lst=window._abonosCache[kv];
+      if(lst&&lst.length){
+        window._abonosCache[offL]=_cliUnirAbonos(window._abonosCache[offL], lst);
+        _saveToSupabase('abonos_cliente_'+offL, window._abonosCache[offL], '');
+        resumen.abonosMovidos+=lst.length;
+      }
+    });
+    // 4) La equivalencia y el registro de lo hecho
+    window._cliAlias=window._cliAlias||{};
+    window._cliAlias[g.key]=oficial;
+    _cliAliasGuardar();
+    try{
+      var logKey='cli_merge_log';
+      var prev=(window._cliMergeLog||[]);
+      prev.push({fecha:new Date().toISOString(), por:SESSION.nombre||SESSION.id, oficial:oficial,
+        variantes:g.nombres.map(function(n){ return n.nombre; }), crmDescartados:resumen.crmDescartados});
+      window._cliMergeLog=prev.slice(-200);
+      _saveToSupabase(logKey, window._cliMergeLog, '');
+    }catch(e){}
+    toast('✅ Unificado como «'+oficial+'»'+(resumen.crmDescartados.length?' · '+resumen.crmDescartados.length+' registro(s) del CRM a la papelera':''));
+  }catch(e){
+    console.error('cliDupAplicar:',e); toast('❌ No se pudo unificar: '+(e&&e.message||e)); return;
+  }
+  var mm=document.getElementById('cliDupMerge'); if(mm) mm.remove();
+  try{ renderCXCTab(); }catch(e){}
+  try{ renderCRMDirectory(); renderCRMKPIs(); }catch(e){}
+  cliDupPintar();
+}
+
 var CXC_SUBTAB='pend'; // 'pend' | 'cobr'
 
 // Facturas anteriores al sistema actual que se registraron en COLONES pero
@@ -18066,7 +18609,7 @@ function _cxcFacturaVacia(f){
 function _cxcGrupoKey(v){
   if(_cxcFacturaVacia(v.factura)) return 'SOLA::'+v.id;
   return 'F::'+String(v.factura).trim().toLowerCase()
-        +'::'+String(v.cliente||'').trim().toLowerCase();
+        +'::'+_cliCanon(v.cliente).toLowerCase();
 }
 
 // ── Overrides persistidos (Supabase, tabla configuracion) ──
@@ -18101,7 +18644,7 @@ function cxcBuildGrupos(){
         if(!grupos[key]){
           grupos[key]={
             key:key, factura:(_cxcFacturaVacia(v.factura)?'':String(v.factura).trim()),
-            cliente:(v.cliente||'Sin cliente').trim(),
+            cliente:_cliCanon(v.cliente||'Sin cliente'),
             ventas:[], subtotal:0, iva:0, total:0, usd:0,
             uid:u.id, uname:u.nombre||u.id, hayUsd:false
           };
@@ -18457,6 +19000,7 @@ function _cxcHTML(){
     +'<div style="display:flex;gap:6px;margin-bottom:12px;border-bottom:2px solid var(--border);padding-bottom:0">'
     +'<button class="cxc-subtab on" data-sub="pend" onclick="cxcSwitchSub(\'pend\',this)" style="padding:9px 18px;border:none;background:none;font-family:Barlow,sans-serif;font-size:calc(13px*var(--fs,1));font-weight:800;color:var(--text2);cursor:pointer;border-bottom:3px solid transparent">⏳ Créditos pendientes de cobro</button>'
     +'<button class="cxc-subtab" data-sub="cobr" onclick="cxcSwitchSub(\'cobr\',this)" style="padding:9px 18px;border:none;background:none;font-family:Barlow,sans-serif;font-size:calc(13px*var(--fs,1));font-weight:800;color:var(--text2);cursor:pointer;border-bottom:3px solid transparent">✅ Créditos cobrados</button>'
+    +((SESSION&&SESSION.rol==='superadmin')?'<button onclick="abrirClientesDuplicados()" title="Nombres de clientes que solo cambian en mayúsculas, puntos o acentos" style="margin-left:auto;align-self:center;padding:6px 12px;border:1.5px solid var(--border2);border-radius:8px;background:var(--surface);cursor:pointer;font-family:Barlow,sans-serif;font-size:calc(11.5px*var(--fs,1));font-weight:800">👥 Clientes repetidos</button>':'')
     +'</div>'
     +'<div id="cxc-readonly-note" style="display:none;background:rgba(217,119,6,.08);border:1px solid rgba(217,119,6,.3);border-radius:8px;padding:8px 14px;margin-bottom:12px;font-size:calc(12px*var(--fs,1));color:var(--amber);font-weight:700">👁 Modo consulta — puede filtrar las tablas y generar informes en PDF y Excel. Solo el superadmin puede registrar abonos, marcar cobros o editar datos.</div>'
     +'<div id="cxc-sub-pend">'
@@ -18554,7 +19098,7 @@ function _cxcFiltro(lista, pref){
   var fac=(r.querySelector('#'+pref+'-f-factura')||{}).value||'';
   var fec=(r.querySelector('#'+pref+'-f-fecha')||{}).value||'';
   return lista.filter(function(g){
-    if(cli && String(g.cliente).toLowerCase().indexOf(cli.toLowerCase())<0) return false;
+    if(cli && !_cliCoincide(g.cliente, cli)) return false;
     if(fac && String(g.factura).toLowerCase().indexOf(fac.toLowerCase())<0) return false;
     if(fec && g.fechaFactStr!==fec) return false;
     return true;
@@ -18945,7 +19489,7 @@ function cxcRestaurarDesdeTrash(key){
 function _cxcFiltroInforme(lista, tipo, valor){
   if(!tipo||!valor) return lista;
   return lista.filter(function(g){
-    if(tipo==='cliente') return String(g.cliente).toLowerCase().indexOf(String(valor).toLowerCase())>=0;
+    if(tipo==='cliente') return _cliCoincide(g.cliente, valor);
     if(tipo==='factura') return String(g.factura).toLowerCase().indexOf(String(valor).toLowerCase())>=0;
     if(tipo==='fecha')   return g.fechaFactStr===valor;
     return true;
@@ -19195,7 +19739,7 @@ function renderSaldosPorCliente(allVentas){
       (vd[mk].ventas||[]).forEach(function(v){
         if(v.tipoPago!=='CREDITO') return;
         if(_esCxcPagado(v)) return; // ya cobrada: se descuenta automáticamente
-        var cli=(v.cliente||'Sin cliente').trim();
+        var cli=_cliCanon(v.cliente||'Sin cliente');
         var key=cli.toLowerCase();
         if(!porCliente[key]) porCliente[key]={nombre:cli,facturas:0,subtotal:0,total:0};
         porCliente[key].facturas++;
@@ -23732,6 +24276,7 @@ function renderCRMInactiveAlert(){
 
 // ── Directory ──
 function renderCRMDirectory(){
+  try{ var _bd=document.getElementById('crm-dup-btn'); if(_bd) _bd.style.display=(SESSION&&SESSION.rol==='superadmin')?'':'none'; }catch(e){}
   var tbody=document.getElementById('crm-directory-tbody'); if(!tbody) return;
   var clients=getCRMClients();
   var search=(document.getElementById('crm-search')||{}).value||'';
@@ -37698,6 +38243,13 @@ async function emitirDesdeProforma(id){
   prof.factura_id=fid;
   S.docs.unshift(fac);
 
+  // Las ventas que salieron de esta proforma traen su número; pasan a llevar
+  // el de la factura. Solo cambia ese número, nada más de la línea.
+  try{
+    var _nv=await ventasActualizarNumeroDoc(prof.id, prof.consecutivo, fac.consecutivo);
+    if(_nv.cambiadas) _toast('Ventas: '+_nv.cambiadas+' línea(s) ahora llevan el N.º de factura '+fac.consecutivo);
+  }catch(errNv){ console.warn('numero de venta:',errNv); }
+
   cerrarModal('fact-fac-modal');
   _toast('Factura en cola — el puente la está enviando');
   S.sub='facturas'; S.edit=null; render();
@@ -47347,6 +47899,7 @@ window.initLosas = initLosas;
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap">
                 <button class="btn btnp" style="width:auto;margin:0;font-size:calc(12px*var(--fs,1))" onclick="openCRMClientModal()">+ Nuevo cliente</button>
+                <button class="btn" id="crm-dup-btn" style="width:auto;margin:0 0 0 8px;font-size:calc(12px*var(--fs,1));display:none" onclick="abrirClientesDuplicados()">👥 Clientes repetidos</button>
                 <button class="btn" style="width:auto;margin:0;font-size:calc(12px*var(--fs,1));background:rgba(26,158,92,.1);border-color:rgba(26,158,92,.3);color:var(--green)" onclick="openCRMExportModal()">⬇ Exportar Excel</button>
               </div>
             </div>
