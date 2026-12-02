@@ -26,6 +26,7 @@
 const G = require('./_gti');
 const P = require('./_gti_payload');
 const C = require('./_confirmacion');
+const PT = require('./_portal');
 
 const AMBIENTE = 'pruebas';
 // Número de la factura del proveedor en la «Referencia» de la FEC. El ERP manda hoy un consecutivo inventado de 20 dígitos;
@@ -137,6 +138,26 @@ module.exports = async function handler(req, res) {
     //   /api/fprov-probar-iva?llave=…&confirmacion=5[&variante=1|2|3|todas][&clave=<50 dígitos>][&motivo=texto]
     // Toma los datos de una factura recibida real (la que se indique, o la primera «Por aceptar») y los manda al GTI de PRUEBAS.
     // No cambia nada en fprov_recibidas.
+    // Etapa D (parte 2): robot del portal web de GTI, paso 1 = entrar al portal de PRUEBAS y LEER la pantalla de Aceptación (no cambia nada).
+    //   /api/fprov-probar-iva?llave=…&portal=leer
+    // Usa el mismo usuario y clave del API (GTI_USUARIO_<EMPRESA> / GTI_CLAVE_<EMPRESA>). Si el portal pide la cédula en vez del correo,
+    // se agrega la variable GTI_PORTAL_ID_<EMPRESA> (nunca por la dirección). Nunca devuelve usuario, clave ni cookies.
+    if (req.query && req.query.portal) {
+      const suf = String(empresaId || 'concre').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const idPortal = process.env['GTI_PORTAL_ID_' + suf] || cred.usuario;
+      const usaIdPropio = !!process.env['GTI_PORTAL_ID_' + suf];
+      let ent;
+      try { ent = await PT.entrar(AMBIENTE, idPortal, cred.clave); }
+      catch (e) { return res.status(200).json({ ok: false, ambiente: AMBIENTE, paso: 'entrar', error: G.sinSecretos(String(e.message || e)) }); }
+      if (!ent.ok) return res.status(200).json({ ok: false, ambiente: AMBIENTE, paso: 'entrar', motivo: ent.motivo, http: ent.http || null, id_usado: usaIdPropio ? 'GTI_PORTAL_ID_' + suf : 'el usuario del API (GTI_USUARIO_' + suf + ')',
+        pista: usaIdPropio ? null : 'Si el portal pide la cédula y no el correo, cree en Vercel la variable GTI_PORTAL_ID_' + suf + ' con el número de identificación y vuelva a intentar.' });
+      let lectura, salio = false;
+      try { lectura = await PT.leerAceptacion(AMBIENTE, ent.ses); }
+      catch (e) { lectura = { error: G.sinSecretos(String(e.message || e)) }; }
+      if (lectura && lectura.html) { salio = await PT.salir(ent.ses, lectura.html); delete lectura.html; }
+      return res.status(200).json({ ok: !!(lectura && lectura.es_la_pantalla), ambiente: AMBIENTE, paso: 'leer_aceptacion', id_usado: usaIdPropio ? 'GTI_PORTAL_ID_' + suf : 'el usuario del API', sesion_cerrada: salio, pantalla: lectura });
+    }
+
     // Etapa D (parte 2): ¿existe otro método de GTI para las confirmaciones? Solo lectura de la ayuda de GTI y pedidos de prueba a PRUEBAS.
     //   /api/fprov-probar-iva?llave=…&buscar_metodos=1[&clave=…]
     if (req.query && req.query.buscar_metodos) {
