@@ -228,6 +228,39 @@ async function correrTodo(opc) {
   return { ok: true, empresas: out };
 }
 
+// ── Prueba de correo (botones de ⚙ Configuración) ──────────────────────────────────────────
+// PDF mínimo de una página, armado a mano con sus posiciones (xref) bien calculadas
+function pdfPrueba(linea) {
+  const texto = String(linea || 'Prueba de impresion del ERP').replace(/[^\x20-\x7E]/g, '?').replace(/[\\()]/g, ' ');
+  const flujo = 'BT /F1 22 Tf 72 700 Td (' + texto + ') Tj 0 -34 Td /F1 12 Tf (Si usted ve esta hoja, el correo y la impresora funcionan.) Tj ET';
+  const objs = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>',
+    '<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>',
+    '<</Length ' + flujo.length + '>>\nstream\n' + flujo + '\nendstream', '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>'];
+  let out = '%PDF-1.4\n'; const pos = [];
+  objs.forEach((o, i) => { pos.push(out.length); out += (i + 1) + ' 0 obj\n' + o + '\nendobj\n'; });
+  const xref = out.length;
+  out += 'xref\n0 ' + (objs.length + 1) + '\n0000000000 65535 f \n' + pos.map((x) => String(x).padStart(10, '0') + ' 00000 n \n').join('') +
+    'trailer\n<</Size ' + (objs.length + 1) + '/Root 1 0 R>>\nstartxref\n' + xref + '\n%%EOF\n';
+  return Buffer.from(out, 'latin1');
+}
+async function probarCorreo(ses, body) {
+  const hora = new Date(Date.now() - 6 * 3600000).toISOString().replace('T', ' ').slice(0, 16);
+  if (body.destino === 'impresora') {
+    const empresa = String(body.empresa || '');
+    if (!/^[\w\-]{1,60}$/.test(empresa)) return { ok: false, error: 'Empresa no válida.' };
+    const cfg = (await G.sbGet('fprov_config', 'empresa_id=eq.' + encodeURIComponent(empresa) + '&select=correo_impresora&limit=1'))[0];
+    const dest = cfg && String(cfg.correo_impresora || '').trim();
+    if (!dest) return { ok: false, error: 'Esta empresa no tiene el correo de la impresora. Escríbalo, guarde y vuelva a probar.' };
+    await M.enviar({ para: [dest], asunto: 'Prueba de impresión del ERP', texto: 'Prueba de impresión del ERP (' + hora + ').', adjuntos: [{ nombre: 'prueba-impresion.pdf', mime: 'application/pdf', bytes: pdfPrueba('Prueba de impresion del ERP ' + hora) }] });
+    return { ok: true, enviado_a: dest, imprime: true };
+  }
+  const u = (await G.sbGet('usuarios', 'id=eq.' + encodeURIComponent(ses.erp_uid) + '&select=email&limit=1'))[0];
+  const mi = u && String(u.email || '').trim();
+  if (!mi) return { ok: false, error: 'Su usuario no tiene correo en el módulo de Usuarios. Agréguelo y vuelva a probar.' };
+  await M.enviar({ para: [mi], asunto: 'Prueba de correo del ERP', texto: 'Si usted lee esto, el ERP ya puede enviar correos (' + hora + ').\n\nAsí le llegarán los avisos de facturas rechazadas o con error.' });
+  return { ok: true, enviado_a: mi };
+}
+
 // ── Entrada ──────────────────────────────────────────────────────────────
 async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
@@ -244,6 +277,11 @@ async function handler(req, res) {
     if (accion === 'correr') {
       if (!esReloj && ses.erp_rol !== 'superadmin') return res.status(403).json({ ok: false, error: 'Solo el superadmin.' });
       return res.status(200).json(await correrTodo());
+    }
+    if (accion === 'probar_correo') {
+      if (!ses || ses.erp_rol !== 'superadmin') return res.status(403).json({ ok: false, error: 'Solo el superadmin.' });
+      try { return res.status(200).json(await probarCorreo(ses, body)); }
+      catch (e) { return res.status(200).json({ ok: false, error: String(e.message || e), falta: e.falta || null }); }
     }
     if (accion === 'excel') {
       if (!ses) return res.status(401).json({ ok: false, error: 'Falta iniciar sesión.' });
@@ -268,4 +306,4 @@ async function handler(req, res) {
 }
 
 module.exports = handler;
-Object.assign(module.exports, { correrEmpresa, correrTodo, crearExcel, filasExcel, filasDelMes, textoAlerta, mesValido, mesAnterior, mesSiguiente, hoyCR, nombreMes, nombreArchivoExcel, faltaCopiar, COLUMNAS });
+Object.assign(module.exports, { pdfPrueba, probarCorreo, correrEmpresa, correrTodo, crearExcel, filasExcel, filasDelMes, textoAlerta, mesValido, mesAnterior, mesSiguiente, hoyCR, nombreMes, nombreArchivoExcel, faltaCopiar, COLUMNAS });
