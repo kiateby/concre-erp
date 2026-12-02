@@ -19,12 +19,15 @@ function cuenta() {
   return { correo: j.client_email, llave: String(j.private_key).replace(/\\n/g, '\n') };
 }
 const _pases = {};
-async function token(c, sub) {
-  const k = sub; const p = _pases[k];
+const SCOPE_ENVIAR = 'https://www.googleapis.com/auth/gmail.send';
+const SCOPE_LEER = 'https://www.googleapis.com/auth/gmail.readonly';
+async function token(c, sub, scope) {
+  scope = scope || SCOPE_ENVIAR;
+  const k = sub + '|' + scope; const p = _pases[k];
   if (p && p.vence > Date.now() + 60000) return p.token;
   const ahora = Math.floor(Date.now() / 1000);
   const cab = b64u(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
-  const cuerpo = b64u(JSON.stringify({ iss: c.correo, sub, scope: 'https://www.googleapis.com/auth/gmail.send', aud: 'https://oauth2.googleapis.com/token', iat: ahora, exp: ahora + 3600 }));
+  const cuerpo = b64u(JSON.stringify({ iss: c.correo, sub, scope, aud: 'https://oauth2.googleapis.com/token', iat: ahora, exp: ahora + 3600 }));
   const firma = b64u(crypto.createSign('RSA-SHA256').update(cab + '.' + cuerpo).sign(c.llave));
   const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: 'grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer') + '&assertion=' + cab + '.' + cuerpo + '.' + firma, signal: AbortSignal.timeout(15000) });
@@ -32,7 +35,7 @@ async function token(c, sub) {
   if (!r.ok || !j.access_token) {
     const m = j.error_description || j.error || r.status;
     const e = new Error(/unauthorized_client|unauthorized|not authorized|delegation/i.test(String(j.error || '') + ' ' + String(j.error_description || ''))
-      ? 'Google no deja al robot enviar correo como ' + sub + ': falta autorizar la delegación en todo el dominio con el permiso gmail.send (' + m + ').'
+      ? 'Google no deja al robot ' + (scope === SCOPE_LEER ? 'leer el correo de ' : 'enviar correo como ') + sub + ': falta autorizar la delegación en todo el dominio con el permiso ' + scope.split('/').pop() + ' (' + m + ').'
       : 'Google no aceptó las claves del robot para ' + sub + ': ' + m);
     e.falta = 'delegacion'; throw e;
   }
@@ -73,4 +76,4 @@ async function enviar({ para, asunto, texto, adjuntos }) {
   }
   return { ok: true, id: j.id, para: lista };
 }
-module.exports = { enviar, armarMime, cuenta };
+module.exports = { enviar, armarMime, cuenta, token, SCOPE_ENVIAR, SCOPE_LEER };

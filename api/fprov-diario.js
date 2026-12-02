@@ -21,6 +21,7 @@ const G = require('./_gti');
 const D = require('./fprov-drive');
 const M = require('./_correo');
 const X = require('./_xlsx');
+const R = require('./_recibir');
 
 const BUCKET_FEC = 'fact-comprobantes';
 const MAX_COPIAS = 6;         // FEC por empresa y por corrida (el resto queda para la siguiente)
@@ -277,6 +278,29 @@ async function handler(req, res) {
     if (accion === 'correr') {
       if (!esReloj && ses.erp_rol !== 'superadmin') return res.status(403).json({ ok: false, error: 'Solo el superadmin.' });
       return res.status(200).json(await correrTodo());
+    }
+    if (accion === 'recibir') {   // Etapa D: lee el correo de factura@ y registra las facturas electrónicas recibidas
+      if (!esReloj && ses.erp_rol !== 'superadmin') return res.status(403).json({ ok: false, error: 'Solo el superadmin.' });
+      try { const r = await R.revisarCorreo({ presupuesto: PRESUPUESTO_MS() }); return res.status(200).json({ ok: !r.falta || r.revisados > 0, resultado: r, falta: r.falta || null }); }
+      catch (e) { return res.status(200).json({ ok: false, error: String(e.message || e), falta: e.falta || null }); }
+    }
+    if (accion === 'probar_lectura') {   // lee los últimos correos con XML y dice qué haría el filtro, SIN guardar nada
+      if (!ses || ses.erp_rol !== 'superadmin') return res.status(403).json({ ok: false, error: 'Solo el superadmin.' });
+      try { return res.status(200).json(await R.probarLectura({ dias: Number(body.dias) || 30, max: Math.min(Number(body.max) || 6, 10) })); }
+      catch (e) { return res.status(200).json({ ok: false, error: String(e.message || e), falta: e.falta || null }); }
+    }
+    if (accion === 'aprobar_recibida') {   // apartada por falta de aceptación de Hacienda: se aprueba a mano
+      if (!ses || ses.erp_rol !== 'superadmin') return res.status(403).json({ ok: false, error: 'Solo el superadmin.' });
+      const id = String(body.id || ''); if (!/^[\w\-]{1,60}$/.test(id)) return res.status(400).json({ ok: false, error: 'Factura no válida.' });
+      const f = (await G.sbGet('fprov_recibidas', 'id=eq.' + encodeURIComponent(id) + '&limit=1'))[0];
+      if (!f) return res.status(404).json({ ok: false, error: 'No se encontró la factura.' });
+      if (f.estado !== R.ESTADO_SIN_ACEPTACION) return res.status(409).json({ ok: false, error: 'Esta factura no está apartada.' });
+      const emp = (await G.sbGet('fact_empresas', 'id=eq.' + encodeURIComponent(f.empresa_id) + '&select=id,activa&limit=1'))[0];
+      const nuevo = emp && emp.activa === false ? R.ESTADO_ESPERA : 'Pendiente';
+      let quien = String(ses.erp_uid || 'superadmin'); try { const u = (await G.sbGet('usuarios', 'id=eq.' + encodeURIComponent(ses.erp_uid) + '&select=nombre&limit=1'))[0]; if (u && u.nombre) quien = u.nombre; } catch (e) { /* queda el id */ }
+      await G.sbPatch('fprov_recibidas', 'id=eq.' + encodeURIComponent(id), { estado: nuevo, aprobada_por: String(quien).slice(0, 80), aprobada_en: new Date().toISOString(), actualizado: new Date().toISOString() });
+      try { await G.sbInsert('fprov_eventos', [{ empresa_id: f.empresa_id, tabla: 'fprov_recibidas', registro_id: id, tipo: 'aprobada', detalle: 'Aprobada a mano aunque Hacienda no había aceptado la factura al proveedor.', usuario_id: ses.erp_uid || null, usuario_nombre: quien }]); } catch (e) { /* bitácora */ }
+      return res.status(200).json({ ok: true, estado: nuevo });
     }
     if (accion === 'probar_correo') {
       if (!ses || ses.erp_rol !== 'superadmin') return res.status(403).json({ ok: false, error: 'Solo el superadmin.' });
