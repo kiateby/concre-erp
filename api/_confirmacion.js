@@ -2,25 +2,26 @@
 // Etapa D (parte 2): armar el documento de CONFIRMACIÓN de una factura recibida
 //   TipoDoc 5 = aceptación · 6 = aceptación parcial · 7 = rechazo
 //
-// El manual de GTI trae los códigos (Tabla 1) pero NO los campos que lleva cada uno: las tablas solo tienen
-// columnas para FE, ND, NC, TE, FEC, FEE y REP. Por eso aquí hay VARIAS formas candidatas, de la más simple a la
-// más completa, y solo se prueban en el GTI de PRUEBAS (/api/fprov-probar-iva?confirmacion=5…). GTI contesta qué
-// campo falta o sobra, y con eso se va afinando hasta que Hacienda acepte. Cuando una forma funcione se deja
-// como la única y se usa en producción.
+// El manual de GTI trae los códigos (Tabla 1) pero NO los campos de cada uno. Se descubren probando en el GTI de
+// PRUEBAS (/api/fprov-probar-iva?confirmacion=5…): GTI dice qué falta y se agrega. Lo aprendido hasta ahora (1-dic-2026):
+//   · exige el apartado Medios de Pago  · exige al menos una línea de detalle (Lineas)
+// Por eso el documento se arma con el mismo armador de las facturas (P.armar): una línea resumen con el monto de la
+// factura recibida, sus Totales y el Receptor (= el proveedor), y se le cambia TipoDoc y se le agrega la Referencia
+// a la clave de 50 dígitos de la factura que se confirma.
 //
-// Los nombres de los campos que NO están en el manual salen del mensaje de aceptación de Hacienda (MensajeReceptor):
-// Clave, FechaEmisionDoc, Mensaje (1 aceptado · 2 parcial · 3 rechazado), DetalleMensaje, MontoTotalImpuesto,
-// CondicionImpuesto, MontoTotalImpuestoAcreditar, MontoTotalDeGastoAplicable, TotalFactura. GTI ignora lo que no conoce,
-// así que mandarlos de más no daña.
+// Variantes (de la más simple a la más completa; la que funcione será la única):
+//   1 · factura-like + Referencia          2 · igual sin Receptor          3 · variante 1 + nodo Confirmacion
 // ═════════════════════════════════════════════════════════════════════════════════
 const P = require('./_gti_payload');
 
 const TIPO_CONFIRMACION = { 5: { mensaje: 1, nombre: 'Aceptación' }, 6: { mensaje: 2, nombre: 'Aceptación parcial' }, 7: { mensaje: 3, nombre: 'Rechazo' } };
 const VARIANTES = ['1', '2', '3'];
+const CABYS_RESUMEN = '6332000000000';   // el mismo de las pruebas de compra; la línea resume el monto, no detalla productos
 const solo = (t) => String(t == null ? '' : t).trim();
 const cifras = (t) => solo(t).replace(/\D/g, '');
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
-// rec: fila de fprov_recibidas · emp: fila de fact_empresas · opc: {numCuenta, motivo, condicionImpuesto, impuestoAcreditar, gastoAplicable}
+// rec: fila de fprov_recibidas · emp: fila de fact_empresas · opc: {numCuenta, motivo, condicionImpuesto, impuestoAcreditar, gastoAplicable, tipoCambio}
 function armarConfirmacion(tipo, rec, emp, variante, opc) {
   opc = opc || {};
   const t = TIPO_CONFIRMACION[Number(tipo)];
@@ -32,51 +33,50 @@ function armarConfirmacion(tipo, rec, emp, variante, opc) {
   if (!actividad) throw new Error('La empresa no tiene código de actividad económica.');
   const motivo = solo(opc.motivo).slice(0, 160) || (Number(tipo) === 5 ? 'Aceptado' : '');
   if (Number(tipo) !== 5 && !motivo) throw new Error('Una aceptación parcial o un rechazo necesita el motivo escrito.');
-  const total = Number(rec.total) || 0, impuesto = Number(rec.impuesto) || 0;
-  const monedaCod = P.MONEDA[solo(rec.moneda).toUpperCase()] || P.MONEDA.CRC;
-  const fecha = P.fechaGTI(rec.fecha_emision);
 
-  const Encabezado = {
-    TipoDoc: Number(tipo),
-    Sucursal: Number(emp && emp.casa_matriz) || 1,
-    Terminal: Number(emp && emp.punto_venta) || 1,
-    CondicionVenta: 1,
-    Moneda: monedaCod,
-    SituacionEnvio: 1,
-    CodigoActividad: /^\d+$/.test(actividad) ? actividad + '.0' : actividad,
-    FechaFactura: fecha,
-    // GTI exige el apartado de medios de pago en todo documento (lo contestó así la prueba del 1-dic-2026)
-    MedioPagos: [{ TipoMedioPago: '1', TotalMedioPago: Math.round(total * 100) / 100 }],
-  };
-  const Referencia = {
+  const total = r2(rec.total), impuesto = r2(rec.impuesto), subtotal = r2(total - impuesto);
+  if (!(subtotal > 0)) throw new Error('La factura recibida no tiene monto.');
+  const moneda = solo(rec.moneda).toUpperCase() === 'USD' ? 'USD' : 'CRC';
+  const fecha = P.fechaGTI(rec.fecha_emision);
+  const ident = cifras(rec.emisor_cedula);
+  const pct = impuesto > 0 ? Math.round(impuesto / subtotal * 100) : 0;
+
+  // Documento «de apoyo» para el armador de facturas: una sola línea con el monto de la recibida
+  const doc = { id: 'conf-' + solo(rec.id), empresa_id: emp.id, tipo_doc: 'FE', fecha: solo(rec.fecha_emision), moneda,
+    tipo_cambio: moneda === 'USD' ? (Number(opc.tipoCambio) || Number(rec.tipo_cambio) || 0) : 0,
+    iva_pct: pct, cond_venta: '01', medio_pago: '01', notas: '', total,
+    cliente_nombre: solo(rec.emisor_nombre), cliente_tipo_ident: ident.length === 9 ? 1 : 2, cliente_identificacion: ident };
+  const linea = { id: 'l1', doc_id: doc.id, orden: 0, codigo: '', descripcion: ('Factura ' + solo(rec.consecutivo)).slice(0, 100), unidad: 'Unid', cabys: CABYS_RESUMEN,
+    cantidad: 1, precio_unitario: subtotal, descuento_pct: 0, descuento_monto: 0, iva_pct: pct };
+  const cuerpo = P.armar(doc, [linea], { nombre: solo(rec.emisor_nombre), identificacion: ident, tipo_identificacion: ident.length === 9 ? 1 : 2, correo: 'proveedor@ejemplo.test' }, emp, { cuenta: numCuenta });
+  const d = cuerpo.Documentos[0];
+
+  d.Encabezado.TipoDoc = Number(tipo);
+  // El armador exige correo para una venta; aquí el «receptor» es el proveedor y NO se le debe mandar nada desde GTI
+  if (d.Encabezado.Receptor) { delete d.Encabezado.Receptor.Correo; delete d.Encabezado.Receptor.Copia; }
+  d.Referencia = {
     TipoDocRef: rec.tipo_doc === 'NC' ? P.TIPO_DOC_REF.NC : rec.tipo_doc === 'ND' ? P.TIPO_DOC_REF.ND : P.TIPO_DOC_REF.FE,
     NumeroRef: solo(rec.clave),
     FechaRef: fecha,
     AccionRef: P.ACCION_REF.otro_documento,
-    RazonNota: motivo || 'Aceptado',
+    RazonNota: motivo,
     UsaClaveExterna: true,
   };
-  const documento = { Encabezado, Referencia, Extra: { EsVersion4_4: true } };
-
-  if (variante === '2' || variante === '3') {
-    // El «receptor» de este documento es el proveedor que emitió la factura
-    Encabezado.Receptor = { TipoIdentificacion: cifras(rec.emisor_cedula).length === 9 ? 1 : 2, NumeroIdentificacion: cifras(rec.emisor_cedula), Nombre: solo(rec.emisor_nombre).slice(0, 100) };
-    documento.Totales = { TotalImpuesto: Math.round(impuesto * 100) / 100, TotalMontoImpuesto: Math.round(impuesto * 100) / 100, TotalComprobante: Math.round(total * 100) / 100 };
-  }
+  if (variante === '2') delete d.Encabezado.Receptor;
   if (variante === '3') {
     // Los nombres del MensajeReceptor de Hacienda, por si GTI los espera tal cual
-    documento.Confirmacion = {
+    d.Confirmacion = {
       Clave: solo(rec.clave), FechaEmisionDoc: fecha, Mensaje: t.mensaje, DetalleMensaje: motivo,
-      MontoTotalImpuesto: Math.round(impuesto * 100) / 100,
+      MontoTotalImpuesto: impuesto,
       CondicionImpuesto: solo(opc.condicionImpuesto) || '01',
-      MontoTotalImpuestoAcreditar: Math.round((opc.impuestoAcreditar != null ? Number(opc.impuestoAcreditar) : impuesto) * 100) / 100,
-      MontoTotalDeGastoAplicable: Math.round((opc.gastoAplicable != null ? Number(opc.gastoAplicable) : total - impuesto) * 100) / 100,
-      TotalFactura: Math.round(total * 100) / 100,
-      NumeroCedulaEmisor: cifras(rec.emisor_cedula),
+      MontoTotalImpuestoAcreditar: r2(opc.impuestoAcreditar != null ? opc.impuestoAcreditar : impuesto),
+      MontoTotalDeGastoAplicable: r2(opc.gastoAplicable != null ? opc.gastoAplicable : subtotal),
+      TotalFactura: total,
+      NumeroCedulaEmisor: ident,
       NumeroCedulaReceptor: cifras(emp && emp.identificacion),
     };
   }
-  return { NumCuenta: numCuenta, Documentos: [documento] };
+  return cuerpo;
 }
 
-module.exports = { armarConfirmacion, TIPO_CONFIRMACION, VARIANTES };
+module.exports = { armarConfirmacion, TIPO_CONFIRMACION, VARIANTES, CABYS_RESUMEN };
