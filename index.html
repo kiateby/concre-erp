@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261202125532';
+var APP_BUILD='20261202131239';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -4862,6 +4862,9 @@ var PLM = (function () {
   function nivelCompat(a, b) {
     var na = (String(a || '').match(/-?\d+(?:[.,]\d+)?/g) || []).map(function (x) { return parseFloat(x.replace(',', '.')); }), nb = (String(b || '').match(/-?\d+(?:[.,]\d+)?/g) || []).map(function (x) { return parseFloat(x.replace(',', '.')); });
     if (!na.length || !nb.length) return true;
+    // «1416.60» es una cota topográfica (msnm), «NCT 0.00» es un nivel relativo: no se pueden comparar → no se descarta por eso (EPA: láminas de niveles)
+    var abs = function (x) { return Math.abs(x) >= 100; };
+    if (!na.some(function (x) { return !abs(x); }) !== !nb.some(function (x) { return !abs(x); }) && (na.every(abs) || nb.every(abs))) return true;
     return na.some(function (x) { return nb.some(function (y) { return Math.abs(x - y) <= 0.06; }); });
   }
   // código de una losa en su nombre: «LC1 - Losa…» → LC1, «CT-01» → CT1, «Entrepiso E-1» → E1
@@ -5127,7 +5130,10 @@ var PLM = (function () {
           // (1) lámina que solo DEFINE un tipo: sin área ni zona propia
           if (areaProv(D) == null && D.cod) {
             var hermanas = conA.filter(function (S) { return S !== D && S.cod === D.cod && nivelCompat(D.nivel, S.nivel) && (espProv(D) == null || espProv(S) == null || espProv(D) === espProv(S) || true); });
-            if (hermanas.length) {
+            // zona propia: trae ejes que NO coinciden con ninguna hermana con área → es otra zona del mismo tipo a la que le falta el área; no se esconde
+            // (EPA: «LC2» franja A-B / ejes 5-6 no es la «LC2» de ejes 1-2 / L-X). Comparte espesor y refuerzo más abajo (zonas del mismo tipo).
+            var zonaAparte = !!(D.ejes && ejesRango(D.ejes) && hermanas.length && hermanas.every(function (S) { var e = S.ejes ? ejesParecidos(D.ejes, S.ejes) : null; return e && e.iou < 0.3 && !e.aEnB && !e.bEnA; }));
+            if (hermanas.length && !zonaAparte) {
               var elegidas = hermanas.slice();
               var conEjes = D.ejes ? hermanas.filter(function (S) { var e = ejesParecidos(D.ejes, S.ejes); return e && e.iou >= 0.3; }) : []; if (conEjes.length) elegidas = conEjes;
               if (elegidas.length === 1) { var hayEv = !!((D.ejes && elegidas[0].ejes) || (D.nivel && elegidas[0].nivel)); absorber(elegidas[0], D, hayEv ? 'misma' : 'tipo', 'Mismo código «' + D.cod + '»' + (D.ejes && elegidas[0].ejes ? ', ejes parecidos' : '') + (D.nivel && elegidas[0].nivel ? ', mismo nivel' : '') + ': ' + (hayEv ? '«' + D.nombre + '» es otra lámina de la misma losa (sin área propia).' : '«' + D.nombre + '» define el tipo (espesor, refuerzo, acabado) de «' + elegidas[0].nombre + '»; no trae área propia.')); cambio = true; }
@@ -5569,11 +5575,12 @@ var PLM = (function () {
     });
 
     // ── dovelas: solo las que el plano llama dovela/pasador (no tablas de ganchos del acero) ──
-    var tiposJunta_ = Object.keys(leyenda).map(function (k) { var D0 = leyenda[k]; return { tipo: D0.T, desc: D0.desc || '', cita: D0.cita || '' }; });
+    var tiposJunta_ = Object.keys(leyenda).map(function (k) { var D0 = leyenda[k]; return { tipo: D0.T, desc: D0.desc || '', cita: D0.cita || '', cod: D0.cod || k }; });
     var dovelas = [];
     dovelasObs.forEach(function (o) {
       var j = o.j, t = norm([j.tipo, j.juntas, j.cita, j.aplica_a].join(' '));
-      if (!/dovela|pasador|dowel|diamant/.test(t)) return;
+      // «barra lisa engrasada @ 30 cm» en la lista de dovelas también es una dovela (EPA: «Barra lisa de acero Ø22mm @300mm, L=400mm; recubrir con grasa»)
+      if (!/dovela|pasador|dowel|diamant/.test(t) && !(!o.j.deTexto && /\blisa\b|engrasad|grasa/.test(t) && num(j.separacion_cm) > 0)) return;
       if (/gancho|doblez|estribo|traslape|empalme/.test(t) && !/dovela|pasador|dowel/.test(t)) return;
       var k = norm(j.tipo) + '|' + norm(j.diametro_mm) + '|' + norm(j.separacion_cm) + '|' + norm(j.aplica_a);
       var ex = dovelas.filter(function (x) { return x.k === k; })[0];
@@ -5593,6 +5600,12 @@ var PLM = (function () {
       if (qK) cls.contraccion = 1;
       // además: los códigos/rótulos de junta cuyo detalle menciona la dovela
       var porDetalle = false;
+      // «Juntas tipo 1, 3 y 5»: se buscan esos códigos en la leyenda de juntas y se toma su clase
+      var numsT = (/tipos?\s*([\d\s,y]+)/i.exec(String(D.juntas || '')) || [])[1];
+      if (numsT && !Object.keys(cls).length) {
+        var lst = numsT.match(/\d+/g) || [];
+        tiposJunta_.forEach(function (t) { var mm = /tipo\s*0*(\d+)\s*$/i.exec(String(t.cod || '').trim()); if (mm && lst.indexOf(mm[1]) >= 0 && t.tipo) { cls[t.tipo === 'contraccion' ? 'contraccion' : 'construccion'] = 1; if (t.tipo !== 'contraccion') cls.blindada = 1; porDetalle = true; } });
+      }
       tiposJunta_.forEach(function (t) { if (/dovela|pasador|dowel/.test(norm(t.desc + ' ' + t.cita)) && (D.juntas || D.aplica) && !Object.keys(cls).length) { cls[t.tipo === 'contraccion' ? 'contraccion' : 'construccion'] = 1; if (t.tipo !== 'contraccion') cls.blindada = 1; porDetalle = true; } });
       var objetivo = juntas.filter(function (J) {
         if (J.ml.valor == null) return false;
@@ -6165,18 +6178,25 @@ function _plLimpiar(d) {
 async function _plLlamarIA(contenido) {
   var ultimo = null;
   for (var intento = 0; intento < 3; intento++) {
+    // el modelo se fija POR LLAMADA: con varias láminas en paralelo, otra puede cambiar _plModeloUsado mientras esta espera
+    var modelo = _plModeloUsado;
     try {
+      // Sonnet 5.5: el pensamiento se apaga con 'between_tools'. Opus 5.5 NO acepta ese valor (400 «not supported for this model»):
+      // a Opus se le manda sin el campo thinking y con más espacio de respuesta.
+      var cuerpo = modelo === PL_MODELO_AVANZADO
+        ? { model: modelo, max_tokens: 16000, system: PL_SISTEMA, messages: [{ role: 'user', content: contenido }] }
+        : { model: modelo, max_tokens: 8000, thinking: { type: 'between_tools' }, system: PL_SISTEMA, messages: [{ role: 'user', content: contenido }] };
       var resp = await fetch(PL_PROXY, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (window.__ERP_TOKEN || SUPABASE_KEY), 'apikey': SUPABASE_KEY },
-        body: JSON.stringify({ model: _plModeloUsado, max_tokens: 8000, thinking: { type: 'between_tools' }, system: PL_SISTEMA, messages: [{ role: 'user', content: contenido }] })
+        body: JSON.stringify(cuerpo)
       });
       var data = await resp.json().catch(function () { return {}; });
       if (!(data && data.error) && resp.status >= 400) data = { error: { message: 'La IA respondió con el código ' + resp.status + ' sin explicación' } };
       if (data && data.error) {
-        var m = (typeof data.error === 'string' ? data.error : (data.error.message || 'Error de la IA')) + ' [código ' + resp.status + (_plModeloUsado !== PL_MODELO ? ', modelo ' + _plModeloUsado : '') + ']'; var er = new Error(m); er.reintentar = (resp.status === 429 || resp.status >= 500);
-        // el modelo avanzado no está permitido o no existe en el servidor (error 400/403/404): se sigue con el de respaldo, sin perder la lámina
-        if (!er.reintentar && _plModeloUsado !== PL_MODELO_RESPALDO && (resp.status === 400 || resp.status === 403 || resp.status === 404)) { _plModeloUsado = PL_MODELO_RESPALDO; _pl.avisoModelo = 'El servidor no aceptó el lector avanzado: se leyó con el estándar (' + PL_MODELO + ').'; intento--; continue; }
+        var m = (typeof data.error === 'string' ? data.error : (data.error.message || 'Error de la IA')) + ' [código ' + resp.status + (modelo !== PL_MODELO ? ', modelo ' + modelo : '') + ']'; var er = new Error(m); er.reintentar = (resp.status === 429 || resp.status >= 500);
+        // el modelo avanzado no fue aceptado (400/403/404): esta lámina y las siguientes se leen con el estándar, sin perder la lámina
+        if (!er.reintentar && modelo !== PL_MODELO_RESPALDO && (resp.status === 400 || resp.status === 403 || resp.status === 404) && !/credit|saldo|billing/i.test(m)) { _plModeloUsado = PL_MODELO_RESPALDO; _pl.avisoModelo = 'El servidor no aceptó el lector avanzado (' + m + '): se leyó con el estándar (' + PL_MODELO + ').'; intento--; continue; }
         throw er;
       }
       var texto = (data.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
@@ -6596,7 +6616,7 @@ function _plInforme(p, pags, imprimir) {
   lis('Capa de fricción', function (L) { return L.friccion.valor; });
   lis('Barrera de vapor', function (L) { return L.barrera.valor; });
   lis('Subbase / base', function (L) { return L.subbase.valor; });
-  lis('Refuerzo', function (L) { return L.refTipo.valor ? String(L.refTipo.valor) + (L.refDosis.valor != null ? ' ' + fx(L.refDosis.valor, 1) + ' kg/m³' : '') : ''; });
+  lis('Refuerzo', function (L) { return L.refTipo.valor ? String(L.refTipo.valor) + (L.refDosis.valor != null ? (/fibra/i.test(String(L.refTipo.valor)) ? ' ' : ' (alternativa en el plano: fibra ') + fx(L.refDosis.valor, 1) + ' kg/m³' + (/fibra/i.test(String(L.refTipo.valor)) ? '' : ')') : '') : ''; });
   if (RES.mlSello > 0) { var st = R.sellos.control, sc = st.estado === 'pendiente' ? 'tipo por elegir' : (st.clase === 'semirrigido' ? 'epóxico semirrígido' : st.clase === 'flexible' ? 'flexible (elastomérico)' : 'el indicado en planos') + (st.origen === 'norma' ? ' (lo normal; los planos no indican otro)' : ' (indicado en los planos)'); li.push('<b>Sello de juntas:</b> ' + sc); }
   R.aislantes.forEach(function (A) { li.push('<b>Aislante:</b> ' + _plEsc((A.material || 'sin material indicado') + (A.espesor_mm ? ' de ' + fx(A.espesor_mm, 1) + ' mm' : '') + (A.donde === 'columnas' ? ', alrededor de columnas' : A.donde === 'muros' ? ', contra muros' : A.donde === 'ambos' ? ', contra columnas y muros' : ''))); });
   if (li.length) h += '<div class="tarj"><b style="font-size:calc(14px*var(--fs,1))">Lo que dicen los planos</b><ul style="margin:6px 0 0 18px;padding:0">' + li.map(function (x) { return '<li style="margin:3px 0">' + x + '</li>'; }).join('') + '</ul></div>';
@@ -6611,7 +6631,7 @@ function _plInforme(p, pags, imprimir) {
     var cmp = _plCampo('Espesor', L.esp, fx(L.esp.valor, 1) + ' cm', null, imprimir) +
       _plCampo('Área', L.area, m2(L.area.valor), m2, imprimir) +
       (L.vol ? '<div class="campo"><b>Concreto</b><b style="display:inline;font-size:calc(14px*var(--fs,1));color:#111;text-transform:none">' + fx(L.vol.valor, 2) + ' m³</b><div class="fuente">' + _plEsc(L.vol.op) + '</div></div>' : '') +
-      _plCampo('Refuerzo', L.refTipo, String(L.refTipo.valor || '') + (L.refDosis.valor != null ? ' · ' + fx(L.refDosis.valor, 1) + ' kg/m³' : ''), null, imprimir) +
+      _plCampo('Refuerzo', L.refTipo, String(L.refTipo.valor || '') + (L.refDosis.valor != null ? (/fibra/i.test(String(L.refTipo.valor || '')) ? ' · ' : ' · alternativa fibra ') + fx(L.refDosis.valor, 1) + ' kg/m³' : ''), null, imprimir) +
       (L.refDet.length && L.refTipo.estado !== 'falta' ? '<div class="campo"><b>Detalle del refuerzo</b><div>' + _plEsc(L.refDet.map(function (x) { return x.txt; }).filter(function (x, i, a) { return a.indexOf(x) === i; }).join(' · ')) + '</div></div>' : '') +
       (L.fibra ? '<div class="campo"><b>Fibra</b><b style="display:inline;font-size:calc(14px*var(--fs,1));color:#111;text-transform:none">' + fx(L.fibra.valor, 1) + ' kg</b><div class="fuente">' + _plEsc(L.fibra.op) + '</div></div>' : '') +
       _plCampo('Capa de fricción', L.friccion, String(L.friccion.valor || ''), null, imprimir) +
