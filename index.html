@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261202081008';
+var APP_BUILD='20261202081011';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -4705,6 +4705,14 @@ var PLM = (function () {
   }
 
   // ── agrupar valores iguales (o casi) ──
+  // dos descripciones casi iguales («Base en lastre compactado, 95% Proctor M» / «…al 95% Proctor»): mismas palabras significativas
+  var STOP_T = { en: 1, al: 1, de: 1, del: 1, la: 1, el: 1, los: 1, las: 1, y: 1, con: 1, un: 1, una: 1, para: 1, por: 1, a: 1, m: 1 };
+  function palabrasT(t) { var o = {}, n = 0; String(t).split(/[^a-z0-9]+/).forEach(function (w) { if (w && !STOP_T[w]) { o[w] = 1; n++; } }); return { o: o, n: n }; }
+  function mismoTexto(a, b) {
+    var A = palabrasT(a), B = palabrasT(b); if (A.n < 3 || B.n < 3) return false;
+    var com = 0; Object.keys(A.o).forEach(function (w) { if (B.o[w]) com++; });
+    return com / (A.n + B.n - com) >= 0.75 || (Math.min(A.n, B.n) >= 8 && com / Math.min(A.n, B.n) >= 0.75);   // la descripción corta cabe casi entera dentro de la larga
+  }
   function grupos(obs, tolRel) {
     var g = [];
     obs.forEach(function (o) {
@@ -4714,7 +4722,7 @@ var PLM = (function () {
         if (typeof a === 'number' && typeof b === 'number') {
           var d = Math.max(Math.abs(a), Math.abs(b));
           if (d === 0 || Math.abs(a - b) / d <= (tolRel || 0.0001)) hit = g[i];
-        } else if (norm(a) === norm(b)) hit = g[i];
+        } else { var na = norm(a), nb = norm(b); if (na === nb || (Math.min(na.length, nb.length) >= 8 && (na.indexOf(nb) >= 0 || nb.indexOf(na) >= 0)) || mismoTexto(na, nb)) hit = g[i]; }
       }
       if (hit) hit.items.push(o); else g.push({ valor: o.valor, items: [o] });
     });
@@ -4805,6 +4813,34 @@ var PLM = (function () {
     return null;
   }
 
+  // ── ejes: «ejes 6 a 17 y B a N», «1-18 / K-X», «15 - 15'» → rangos numérico y de letras ──
+  function ejesRango(t) {
+    t = String(t == null ? '' : t); var n = /(\d+)\s*'?\s*(?:-|–|—|\ba\b|\bal\b|\by\b|\bhasta\b|\/)\s*(\d+)/i.exec(t), l = /(?:^|[^A-Za-z])([A-Z])'?\s*(?:-|–|—|\ba\b|\bal\b|\by\b|\bhasta\b)\s*([A-Z])'?(?:[^A-Za-z]|$)/.exec(t);
+    if (!n) return null; var a = +n[1], b = +n[2]; if (a > b) { var tt = a; a = b; b = tt; }
+    var r = { n0: a, n1: b, l0: null, l1: null }; if (l) { var c = l[1] < l[2] ? l[1] : l[2], d = l[1] < l[2] ? l[2] : l[1]; r.l0 = c; r.l1 = d; } return r;
+  }
+  function solape(a0, a1, b0, b1) { var i = Math.min(a1, b1) - Math.max(a0, b0), u = Math.max(a1, b1) - Math.min(a0, b0); return u <= 0 ? (a0 === b0 ? 1 : 0) : Math.max(0, i) / u; }
+  // ¿cuánto se parecen los ejes de dos losas? 0..1 (null = no se puede saber); sub = el menor está dentro del mayor
+  function ejesParecidos(A, B) {
+    var a = ejesRango(A), b = ejesRango(B); if (!a || !b) return null;
+    var sn = solape(a.n0, a.n1, b.n0, b.n1), sl = (a.l0 && b.l0) ? solape(a.l0.charCodeAt(0), a.l1.charCodeAt(0), b.l0.charCodeAt(0), b.l1.charCodeAt(0)) : null;
+    var dentro = function (x, y) { return x.n0 >= y.n0 && x.n1 <= y.n1 && (!(x.l0 && y.l0) || (x.l0 >= y.l0 && x.l1 <= y.l1)); };
+    return { iou: sl == null ? sn : Math.min(sn, sl), aEnB: dentro(a, b), bEnA: dentro(b, a), igual: a.n0 === b.n0 && a.n1 === b.n1 && a.l0 === b.l0 && a.l1 === b.l1 };
+  }
+  // cotas de nivel: «NCT 0.00», «NPT 0+4.90 M», «1416.60 (0.00)» → números; dos niveles son compatibles si alguno falta o comparten un número
+  function nivelCompat(a, b) {
+    var na = (String(a || '').match(/-?\d+(?:[.,]\d+)?/g) || []).map(function (x) { return parseFloat(x.replace(',', '.')); }), nb = (String(b || '').match(/-?\d+(?:[.,]\d+)?/g) || []).map(function (x) { return parseFloat(x.replace(',', '.')); });
+    if (!na.length || !nb.length) return true;
+    return na.some(function (x) { return nb.some(function (y) { return Math.abs(x - y) <= 0.06; }); });
+  }
+  // código de una losa en su nombre: «LC1 - Losa…» → LC1, «CT-01» → CT1, «Entrepiso E-1» → E1
+  function codigoLosa(nombre) {
+    var m = /(?:^|[^A-Za-z0-9])([A-Za-z]{1,3})\s?-?\s?0*(\d{1,2})(?![0-9A-Za-z])/.exec(String(nombre || ''));
+    if (!m) return ''; var c = m[1].toUpperCase(); if (/^(NCT|NPT|NTN|NF|NP|N|EJE|EJES|M|MM|CM|KG)$/.test(c)) return ''; return c + m[2];
+  }
+  var STOP_N = { losa: 1, losas: 1, de: 1, del: 1, la: 1, el: 1, en: 1, y: 1, con: 1, para: 1, piso: 1, contrapiso: 1, concreto: 1, tipo: 1, area: 1, zona: 1, general: 1, nivel: 1, tabla: 1, espesores: 1, espesor: 1, vrs: 1, carga: 1, detalle: 1, planta: 1 };
+  function tokensNombre(n) { return norm(String(n || '').replace(/\(.*?\)/g, ' ')).split(' ').filter(function (t) { return t && !STOP_N[t] && !/^\d+$/.test(t) && !/^[a-z]{1,3}\d{1,2}$/.test(t); }); }
+
   // ═════════════════════════════════════════════════════════════════════════
   function consolidar(paginas, decisiones) {
     decisiones = decisiones || {};
@@ -4891,7 +4927,9 @@ var PLM = (function () {
         var rf = s.refuerzo;
         if (rf && typeof rf === 'object') {
           var rt = rf.tipo && rf.tipo !== 'null' ? String(rf.tipo) : null;
-          if (rt) obs(L, 'refuerzo_tipo', { valor: tipoRef(rt), lamina: lam, cita: rf.cita || '', orig: rt });
+          // «ninguno» solo es una afirmación (la losa NO lleva refuerzo) si el plano lo dice; «sin detalle de refuerzo en esta lámina» o «losa de concreto reforzado» es no mencionarlo
+          var negExp = /sin\s+(refuerzo|armadura|acero)|no\s+(lleva|requiere|tiene|se\s+usa)\s+(refuerzo|armadura|acero)|concreto\s+simple|sin\s+malla/i.test([rf.cita, rf.descripcion].join(' '));
+          if (rt) obs(L, 'refuerzo_tipo', { valor: tipoRef(rt), lamina: lam, cita: rf.cita || '', orig: rt, neg: tipoRef(rt) !== 'ninguno' || negExp });
           var dos = num(rf.dosis_kg_m3); if (dos != null && dos > 0) obs(L, 'refuerzo_dosis', { valor: dos, lamina: lam, cita: rf.cita || '' });
           if (rf.descripcion) L.refDet.push({ txt: String(rf.descripcion), lamina: lam });
         }
@@ -5008,9 +5046,94 @@ var PLM = (function () {
     };
     var MAY = { mayoria: true };
 
+    // ═══ VÍNCULOS ENTRE LÁMINAS: una misma losa aparece en varias láminas con otro nombre, o una lámina solo DEFINE el tipo (espesor, refuerzo, acabado) de losas que otra mide ═══
+    // Evidencias: código (LC1, CT-01), ejes, nivel, área escrita, espesor, nombre. El código define el TIPO (comparte espesor, refuerzo…); los ejes y el área definen la ZONA (se suman).
+    var vinculos = [], CAMPOS_TIPO = ['espesor', 'refuerzo_tipo', 'refuerzo_dosis', 'ff', 'fl', 'tipo_piso', 'curador', 'barrera', 'subbase', 'friccion'];
+    function areaProv(L) {
+      var o = (L.obs.area || []).slice().sort(function (a, b) { return (a.metodo === 'geometria' ? 1 : 0) - (b.metodo === 'geometria' ? 1 : 0); })[0]; return o ? o.valor : null;
+    }
+    function espProv(L) { var o = (L.obs.espesor || [])[0]; return o ? o.valor : null; }
+    function copiarObs(dest, src, soloFaltantes, debil) {
+      Object.keys(src.obs).forEach(function (k) {
+        if (k === 'area') return;
+        if (soloFaltantes && (CAMPOS_TIPO.indexOf(k) < 0 || (dest.obs[k] && dest.obs[k].length))) return;
+        (dest.obs[k] = dest.obs[k] || []).push.apply(dest.obs[k], src.obs[k].map(function (o) { return Object.assign({}, o, debil ? { debil: true } : {}); }));
+      });
+    }
+    function absorber(dest, src, tipo, razon) {   // src deja de existir: sus datos pasan a dest (los de un nombre general o una zona contenida, sin su área y con menos peso)
+      Object.keys(src.obs).forEach(function (k) {
+        if (k === 'area' && (tipo === 'contenida' || tipo === 'general')) return;
+        (dest.obs[k] = dest.obs[k] || []).push.apply(dest.obs[k], (tipo === 'general' || tipo === 'tipo') ? src.obs[k].map(function (o) { return Object.assign({}, o, { debil: true }); }) : src.obs[k]);
+      });
+      src.laminas.forEach(function (l) { dest.laminas.push(l); });
+      src.acabados.forEach(function (a) { var ex = dest.acabados.filter(function (z) { return z.k === a.k; })[0]; if (ex) { a.laminas.forEach(function (l) { ex.laminas.push(l); }); if (ex.area == null && a.area != null) ex.area = a.area; } else dest.acabados.push(a); });
+      (src.refDet || []).forEach(function (q) { dest.refDet.push(q); });
+      dest.aliasN = (dest.aliasN || []).concat([src.nombreN], src.aliasN || []);
+      if (!dest.nivel && src.nivel) { dest.nivel = src.nivel; dest.nivelN = src.nivelN; }
+      if (!dest.ejes && src.ejes) { dest.ejes = src.ejes; dest.ejesN = src.ejesN; }
+      losas.splice(losas.indexOf(src), 1);
+      vinculos.push({ tipo: tipo, destino: dest.nombre, origen: src.nombre, razon: razon, laminas: src.laminas.filter(function (l, i, a) { return a.indexOf(l) === i; }) });
+    }
+    (function () {
+      losas.forEach(function (L) { L.cod = codigoLosa(L.nombre); });
+      var guard = 0, cambio = true;
+      while (cambio && guard++ < 60) {
+        cambio = false;
+        var conA = losas.filter(function (L) { return areaProv(L) != null; });
+        for (var i = 0; i < losas.length && !cambio; i++) {
+          var D = losas[i];
+          // (1) lámina que solo DEFINE un tipo: sin área ni zona propia
+          if (areaProv(D) == null && D.cod) {
+            var hermanas = conA.filter(function (S) { return S !== D && S.cod === D.cod && nivelCompat(D.nivel, S.nivel) && (espProv(D) == null || espProv(S) == null || espProv(D) === espProv(S) || true); });
+            if (hermanas.length) {
+              var elegidas = hermanas.slice();
+              var conEjes = D.ejes ? hermanas.filter(function (S) { var e = ejesParecidos(D.ejes, S.ejes); return e && e.iou >= 0.3; }) : []; if (conEjes.length) elegidas = conEjes;
+              if (elegidas.length === 1) { var hayEv = !!((D.ejes && elegidas[0].ejes) || (D.nivel && elegidas[0].nivel)); absorber(elegidas[0], D, hayEv ? 'misma' : 'tipo', 'Mismo código «' + D.cod + '»' + (D.ejes && elegidas[0].ejes ? ', ejes parecidos' : '') + (D.nivel && elegidas[0].nivel ? ', mismo nivel' : '') + ': ' + (hayEv ? '«' + D.nombre + '» es otra lámina de la misma losa (sin área propia).' : '«' + D.nombre + '» define el tipo (espesor, refuerzo, acabado) de «' + elegidas[0].nombre + '»; no trae área propia.')); cambio = true; }
+              else { elegidas.forEach(function (S) { copiarObs(S, D, false, true); }); vinculos.push({ tipo: 'tipo', destino: elegidas.map(function (S) { return S.nombre; }).join(' + '), origen: D.nombre, razon: 'El código «' + D.cod + '» define el tipo (espesor, refuerzo, acabado) de ' + elegidas.length + ' zonas; «' + D.nombre + '» no trae área propia, sus datos pasan a cada zona.', laminas: D.laminas.filter(function (l, i2, a) { return a.indexOf(l) === i2; }) }); D.aliasN = D.aliasN || []; elegidas.forEach(function (S) { S.aliasN = (S.aliasN || []).concat([D.nombreN]); }); losas.splice(losas.indexOf(D), 1); cambio = true; }
+              continue;
+            }
+          }
+          // (2) datos generales de «la» losa del proyecto: nombre genérico (Losa de contrapiso, tabla de espesores…), sin área, ejes ni código, y solo hay una losa con área
+          if (areaProv(D) == null && !D.cod && !D.ejes && !tokensNombre(D.nombre).length && !/tabla|cuadro|vrs|carga/i.test(D.nombre) && conA.length === 1 && nivelCompat(D.nivel, conA[0].nivel)) {
+            absorber(conA[0], D, 'general', '«' + D.nombre + '» es un nombre general (sin zona ni código) y el proyecto solo mide una losa con área: «' + conA[0].nombre + '».'); cambio = true; continue;
+          }
+          // (3) mismo nombre con una palabra más: «Contrapiso Bodega El Armenio» = «Bodega El Armenio»
+          if (areaProv(D) == null && !D.cod && !D.ejes) {
+            var tD = tokensNombre(D.nombre);
+            if (tD.length) {
+              var par = conA.filter(function (S) { var tS = tokensNombre(S.nombre); return S !== D && tS.length && nivelCompat(D.nivel, S.nivel) && (tD.every(function (t) { return tS.indexOf(t) >= 0; }) || tS.every(function (t) { return tD.indexOf(t) >= 0; })); });
+              if (par.length === 1) { absorber(par[0], D, 'misma', 'El nombre «' + D.nombre + '» contiene al de «' + par[0].nombre + '»: es la misma losa vista en otra lámina.'); cambio = true; continue; }
+            }
+          }
+        }
+        if (cambio) continue;
+        // (4) dos losas con área y mismo código: ¿la misma (mismo tamaño y ejes), una zona dentro de la otra, o zonas distintas?
+        for (var a1 = 0; a1 < losas.length && !cambio; a1++) for (var b1 = a1 + 1; b1 < losas.length && !cambio; b1++) {
+          var X = losas[a1], Y = losas[b1]; if (!X.cod || X.cod !== Y.cod || !nivelCompat(X.nivel, Y.nivel)) continue;
+          var aX = areaProv(X), aY = areaProv(Y); if (aX == null || aY == null) continue;
+          if (X.laminas.some(function (l) { return Y.laminas.indexOf(l) >= 0; })) continue;   // en la misma lámina son dos zonas distintas
+          var ej = (X.ejes && Y.ejes) ? ejesParecidos(X.ejes, Y.ejes) : null, igualA = Math.abs(aX - aY) / Math.max(aX, aY) <= 0.03;
+          if (igualA && (!ej || ej.iou >= 0.6)) { absorber(X, Y, 'misma', 'Mismo código «' + X.cod + '», misma área (' + fx(aX, 2) + ' m² y ' + fx(aY, 2) + ' m²)' + (ej ? ' y ejes parecidos' : '') + ': es la misma losa vista en dos láminas.'); cambio = true; continue; }
+          if (ej && (ej.aEnB || ej.bEnA) && !ej.igual) {   // zona contenida en otra: no se suma, salvo que el usuario diga que son distintas
+            var chico = ej.aEnB ? X : Y, grande = ej.aEnB ? Y : X, ac = areaProv(chico), ag = areaProv(grande);
+            if (ac <= ag * 1.02) {
+              var idV = 'V:' + chico.id + '>' + grande.id, dec = decisiones[idV];
+              var razon = '«' + chico.nombre + '» (ejes ' + chico.ejes + ', ' + fx(ac, 2) + ' m²) está dentro de «' + grande.nombre + '» (ejes ' + grande.ejes + ', ' + fx(ag, 2) + ' m²) y tienen el mismo código «' + X.cod + '»: lo más probable es que sea una zona de la misma losa y no deba sumarse dos veces.';
+              vinculos.push({ tipo: 'contenida', id: idV, destino: grande.nombre, origen: chico.nombre, razon: razon, elegida: dec === 1 ? 1 : 0, laminas: chico.laminas.filter(function (l, i2, a) { return a.indexOf(l) === i2; }) });
+              if (dec === 1) { copiarObs(chico, grande, true); copiarObs(grande, chico, true); chico.noContenida = true; }
+              else { vinculos.pop(); absorber(grande, chico, 'contenida', razon); vinculos[vinculos.length - 1].id = idV; vinculos[vinculos.length - 1].elegida = 0; cambio = true; continue; }
+            }
+          }
+        }
+      }
+      // zonas distintas del mismo tipo: comparten lo que a una le falta (espesor, refuerzo…)
+      var porCod = {}; losas.forEach(function (L) { if (L.cod) (porCod[L.cod] = porCod[L.cod] || []).push(L); });
+      Object.keys(porCod).forEach(function (c) { var g = porCod[c]; if (g.length < 2) return; g.forEach(function (L) { g.forEach(function (O) { if (O !== L && nivelCompat(L.nivel, O.nivel)) copiarObs(L, O, true); }); }); });
+    })();
+
     // ── juntas: cada junta dibujada (con su tipo, ubicación y metros); las «especificaciones generales» no son juntas ──
     var juntas = [], nuj = 0, espec = {};
-    function losaPorNombre(nombre) { if (!nombre) return null; var n = norm(nombre); return losas.filter(function (L) { return L.nombreN === n; })[0] || null; }
+    function losaPorNombre(nombre) { if (!nombre) return null; var n = norm(nombre); return losas.filter(function (L) { return L.nombreN === n || (L.aliasN && L.aliasN.indexOf(n) >= 0); })[0] || null; }
     // ── leyenda de códigos de junta (JT-01, JT-02…): el DETALLE del plano define el tipo, no cómo se ve la línea ──
     function codKey(c) { var n = norm(c).replace(/ /g, ''); var m = n.match(/^([a-z]+)0*(\d+)([a-z]*)$/); return m ? m[1] + m[2] + m[3] : n; }
     function tipoFinal(x) {
@@ -5219,11 +5342,6 @@ var PLM = (function () {
 
     // ── losa «envolvente»: la lámina estructural suele llamar «Contrapiso» (ejes 1-11) a lo que la arquitectónica separa en «Bodega» (1-9) y «Andén» (9-11).
     // Es UNA sola losa: no se suma dos veces. Sus datos (espesor, refuerzo, subbase…) pasan a las partes, y su área sirve para confirmar cuál medida de las partes es la buena.
-    function ejesRango(t) {
-      t = String(t || '').toUpperCase(); var n = /(\d+)\s*(?:-|–|—|A|AL|Y|HASTA)\s*(\d+)/.exec(t), l = /(?:^|[^A-Z])([A-Z])\s*(?:-|–|—|A|AL|Y|HASTA)\s*([A-Z])(?:[^A-Z]|$)/.exec(t);
-      if (!n) return null; var a = +n[1], b = +n[2]; if (a > b) { var tt = a; a = b; b = tt; }
-      var r = { n0: a, n1: b, l0: null, l1: null }; if (l) { var c = l[1] < l[2] ? l[1] : l[2], d = l[1] < l[2] ? l[2] : l[1]; r.l0 = c; r.l1 = d; } return r;
-    }
     var envolventes = [];
     (function () {
       var cand = losas.filter(function (L) { return ejesRango(L.ejes) && (L.area.valor != null || discrepancias.some(function (q) { return q.id === L.id + '|area'; })); }), hechos = {};
@@ -5283,6 +5401,9 @@ var PLM = (function () {
     // ── cada losa: resolver campos y calcular ──
     losas.forEach(function (L) {
       var nom = L.nombre;
+      // «ninguno» que solo significa «esta lámina no lo menciona» no contradice a quien sí indica refuerzo
+      if (L.obs.refuerzo_tipo) { var infRef = L.obs.refuerzo_tipo.filter(function (o) { return !(o.valor === 'ninguno' && !o.neg); }); if (infRef.length && infRef.length < L.obs.refuerzo_tipo.length) { L.refSinMencion = L.obs.refuerzo_tipo.filter(function (o) { return infRef.indexOf(o) < 0; }); L.obs.refuerzo_tipo = infRef; } }
+      Object.keys(L.obs).forEach(function (k) { var fu = L.obs[k].filter(function (o) { return !o.debil; }); if (fu.length && fu.length < L.obs[k].length) L.obs[k] = fu; });   // lo que dice una losa con nombre propio pesa más que lo de un nombre general
       L.esp = resolver(L.id, 'espesor', 'Espesor de «' + nom + '»', L.obs.espesor, 0.0001, nom, function (v) { return fx(v, 1) + ' cm'; });
       L.ff = resolver(L.id, 'ff', 'FF de «' + nom + '»', L.obs.ff, 0.0001, nom, function (v) { return 'FF ' + fx(v, 0); });
       L.fl = resolver(L.id, 'fl', 'FL de «' + nom + '»', L.obs.fl, 0.0001, nom, function (v) { return 'FL ' + fx(v, 0); });
@@ -5291,11 +5412,9 @@ var PLM = (function () {
       L.barrera = resolver(L.id, 'barrera', 'Barrera de vapor de «' + nom + '»', L.obs.barrera, 0, nom, String);
       L.friccion = resolver(L.id, 'friccion', 'Capa reductora de fricción de «' + nom + '»', L.obs.friccion, 0, nom, String);
       L.subbase = resolver(L.id, 'subbase', 'Subbase de «' + nom + '»', L.obs.subbase, 0, nom, String);
-      // una lámina que dice «ninguno» sin citar ningún texto solo NO MENCIONA refuerzo: no contradice a la que sí lo indica
-      var ro = L.obs.refuerzo_tipo || [], conV = ro.filter(function (o) { return o.valor !== 'ninguno'; }), sinMencion = ro.filter(function (o) { return o.valor === 'ninguno' && !String(o.cita || '').trim(); });
-      var roUso = (conV.length && sinMencion.length) ? ro.filter(function (o) { return sinMencion.indexOf(o) < 0; }) : ro;
-      L.refTipo = resolver(L.id, 'refuerzo_tipo', 'Refuerzo de «' + nom + '»', roUso, 0, nom, String);
-      if (conV.length && sinMencion.length && L.refTipo.estado !== 'falta') { L.refTipo.porJerarquia = true; L.refTipo.motivo = 'Se usó el refuerzo que indica el detalle («' + (conV[0].cita || conV[0].orig || conV[0].valor) + '»). ' + (sinMencion.length === 1 ? 'La lámina ' : 'Las láminas ') + sinMencion.map(function (o) { return o.lamina; }).filter(function (x, i, a) { return a.indexOf(x) === i; }).join(' y ') + ' no menciona(n) refuerzo; que una planta no lo dibuje no significa que no lleve.'; }
+      L.refTipo = resolver(L.id, 'refuerzo_tipo', 'Refuerzo de «' + nom + '»', L.obs.refuerzo_tipo, 0, nom, String);
+      var sinM = L.refSinMencion || [], conV = (L.obs.refuerzo_tipo || []).filter(function (o) { return o.valor !== 'ninguno'; });
+      if (conV.length && sinM.length && L.refTipo.estado !== 'falta') { L.refTipo.porJerarquia = true; L.refTipo.motivo = 'Se usó el refuerzo que indica el detalle («' + (conV[0].cita || conV[0].orig || conV[0].valor) + '»). ' + (sinM.length === 1 ? 'La lámina ' : 'Las láminas ') + sinM.map(function (o) { return o.lamina; }).filter(function (x, i, a) { return a.indexOf(x) === i; }).join(' y ') + ' no menciona(n) refuerzo; que una planta no lo dibuje no significa que no lleve.'; }
       L.refDosis = resolver(L.id, 'refuerzo_dosis', 'Dosis de fibra de «' + nom + '»', L.obs.refuerzo_dosis, 0.0001, nom, function (v) { return fx(v, 1) + ' kg/m³'; });
       var a = L.area.valor, e = L.esp.valor;
       L.vol = (a != null && e != null) ? { valor: a * e / 100, op: fx(a, 2) + ' m² × ' + fx(e, 1) + ' cm ÷ 100 = ' + fx(a * e / 100, 2) + ' m³' } : null;
@@ -5479,6 +5598,21 @@ var PLM = (function () {
     var mlColAisl = cols.reduce(function (t, K) { return t + (K.mlTotal || 0); }, 0);
     var avisosGen = [], nColAisl = sum(cols.map(function (K) { return K.cant.valor || 0; }));
     if (estTotal > 0 && nColAisl > estTotal) avisosGen.push('Se leyeron ' + fx(nColAisl, 0) + ' columnas con rombo o círculo, pero las láminas estructurales rotulan solo ' + fx(estTotal, 0) + ' columnas en total: revise, porque no puede haber más rombos que columnas.');
+    // ── plausibilidad de las juntas: ¿los metros medidos tienen sentido para el área y la regla del plano? ──
+    (function () {
+      var sepC = especR.contraccion && especR.contraccion.sep && especR.contraccion.sep.valor, conA = losas.filter(function (L) { return L.area && L.area.valor > 0; }), unica = conA.length === 1;
+      conA.forEach(function (L) {
+        if (L.area.valor < 150) return;
+        var js = juntas.filter(function (J) { return (J.losaId === L.id || (unica && J.losaId === 'GEN')) && J.ml.valor != null; });
+        var mlC = sum(js.filter(function (J) { return J.tipo === 'contraccion'; }).map(function (J) { return J.ml.valor; })), mlT = sum(js.map(function (J) { return J.ml.valor; })), nom = L.nombre.length > 40 ? L.nombre.slice(0, 40) + '…' : L.nombre;
+        if (sepC > 0 && sepC <= 12) {
+          var esp = 2 * L.area.valor / sepC;   // cuadrícula de lado «sep»: 2 ml por cada sep m² de área
+          if (mlC === 0) avisosGen.push('«' + nom + '» tiene ' + fx(L.area.valor, 0) + ' m² y el plano pide juntas de control cada ' + fx(sepC, 1) + ' m (unos ' + fx(esp, 0) + ' ml), pero no se midió ninguna: ¿se pasaron por alto las juntas aserradas? Relea la lámina de juntas o escriba el largo.');
+          else if (mlC < 0.4 * esp) avisosGen.push('«' + nom + '»: se midieron ' + fx(mlC, 0) + ' ml de juntas de control y, por el área (' + fx(L.area.valor, 0) + ' m²) y la regla de cada ' + fx(sepC, 1) + ' m, se esperarían unos ' + fx(esp, 0) + ' ml. Puede faltar alguna línea.');
+          else if (mlC > 1.8 * esp) avisosGen.push('«' + nom + '»: se midieron ' + fx(mlC, 0) + ' ml de juntas de control, bastante más de lo esperable (' + fx(esp, 0) + ' ml) para ' + fx(L.area.valor, 0) + ' m² cada ' + fx(sepC, 1) + ' m. Puede haber líneas repetidas o que no son juntas.');
+        } else if (L.area.valor >= 500 && mlT < 0.05 * L.area.valor) avisosGen.push('«' + nom + '» tiene ' + fx(L.area.valor, 0) + ' m² pero solo ' + fx(mlT, 0) + ' ml de juntas (' + fx(mlT / L.area.valor, 2) + ' ml/m²). Una losa de ese tamaño suele llevar mucho más: revise que se hayan leído las juntas.');
+      });
+    })();
     aisl.forEach(function (A) {
       var nom = 'Aislante ' + (A.material || 'perimetral') + (A.espesor_mm ? ' de ' + fx(A.espesor_mm, 1) + ' mm' : ''), filas = [];
       if ((A.donde === 'columnas' || A.donde === 'ambos') && mlColAisl > 0) filas.push({ losa: 'Contra columnas', valor: mlColAisl, op: 'Mismo contorno de rombos y círculos: ' + fx(mlColAisl, 2) + ' ml', fuente: A.laminas[0] });
@@ -5613,7 +5747,7 @@ var PLM = (function () {
     return {
       losas: losas, juntas: juntas, totJuntas: totJ, columnas: cols, dovelas: dovelas, discrepancias: discrepancias, lista: lista, noIndicado: noInd, notas: notas,
       concreto: concreto, tiposJunta: tiposJunta, columnasReales: { tipos: colEst, total: estTotal, n: estN }, avisos: avisosGen, sellos: selC, aislantes: aisl, refuerzos: refs, normativa: norma, especJuntas: especR,
-      resumen: { pisos: Object.keys(pisos).map(function (k) { return pisos[k]; }), m2Total: m2Total, parqueos: parqueos, leidas: leidas, descartadas: descartadas, omitidas: descartadas, errores: errores, incompletas: incompletas, pendientes: pendientes, resueltosAuto: autoRes, envolventes: envolventes,
+      resumen: { pisos: Object.keys(pisos).map(function (k) { return pisos[k]; }), m2Total: m2Total, parqueos: parqueos, leidas: leidas, descartadas: descartadas, omitidas: descartadas, errores: errores, incompletas: incompletas, pendientes: pendientes, resueltosAuto: autoRes, envolventes: envolventes, vinculos: vinculos,
         mlCorte: mlCorte, mlSello: mlSello, mlBlindadas: tb ? tb.ml : 0, nBlindadas: tb ? tb.n : 0, mlColumnas: mlColAisl, vol: sum(losas.map(function (L) { return L.vol ? L.vol.valor : 0; })) }
     };
   }
@@ -6318,6 +6452,15 @@ function _plInforme(p, pags, imprimir) {
   if (RES.nBlindadas > 0) tarj += tarjeta('Juntas blindadas', RES.nBlindadas + ' · ' + fx(RES.mlBlindadas, 0) + ' ml', 'Con perfil metálico: no se cortan ni se sellan.');
   if (nCol > 0) tarj += tarjeta('Columnas con aislamiento', fx(nCol, 0) + ' und', (nRom ? nRom + ' rombo(s)' : '') + (nRom && nCir ? ' · ' : '') + (nCir ? nCir + ' círculo(s)' : '') + (RES.mlColumnas > 0 ? ' · ' + fx(RES.mlColumnas, 1) + ' ml a abrir y sellar' : ''));
   if (tarj) h += '<div class="tarj"><div class="rej">' + tarj + '</div></div>';
+  // vínculos entre láminas: qué losas se reconocieron como la misma (y por qué)
+  if (RES.vinculos && RES.vinculos.length) {
+    var TV = { misma: 'Misma losa', tipo: 'Mismo tipo', general: 'Dato general', contenida: 'Zona dentro de otra' };
+    h += '<details class="tarj"' + (imprimir ? ' open' : '') + '><summary><b style="font-size:calc(14px*var(--fs,1))">Losas que el sistema reconoció como la misma entre láminas (' + RES.vinculos.length + ')</b></summary><div class="fuente" style="margin:6px 0">Una losa suele aparecer en varias láminas con otro nombre; el sistema las junta para no contarlas dos veces. Si alguna unión está mal, puede cambiarla.</div>' +
+      RES.vinculos.map(function (v) {
+        return '<div class="opc"><b>' + _plEsc(TV[v.tipo] || v.tipo) + ':</b> «' + _plEsc(v.origen) + '» → «' + _plEsc(v.destino) + '»<div class="fuente">' + _plEsc(v.razon) + '</div>' +
+          (v.id && !imprimir ? '<div style="margin-top:6px"><button class="' + (v.elegida === 0 ? 'btn' : 'btn2') + '" data-d="' + _plEsc(v.id) + '" onclick="plElegir(this.dataset.d,0)">' + (v.elegida === 0 ? '✔ ' : '') + 'Es la misma (no sumar)</button> <button class="' + (v.elegida === 1 ? 'btn' : 'btn2') + '" data-d="' + _plEsc(v.id) + '" onclick="plElegir(this.dataset.d,1)">' + (v.elegida === 1 ? '✔ ' : '') + 'Son zonas distintas (sumar)</button></div>' : '') + '</div>';
+      }).join('') + '</details>';
+  }
   // lo que dicen los planos
   var li = [];
   R.concreto.forEach(function (g) {
