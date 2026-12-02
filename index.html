@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261202081004';
+var APP_BUILD='20261202081005';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -4771,6 +4771,13 @@ var PLM = (function () {
         nombreN: norm(nombre), nivelN: norm(nivel), ejesN: norm(ejes), obs: {}, acabados: [], laminas: [], refDet: [] };
       losas.push(L); return L;
     }
+    // «malla», «malla electrosoldada», «Malla #4» → malla; «sin refuerzo», «ninguno» → ninguno; si trae fibra Y malla se deja el texto tal cual
+    function tipoRef(t) {
+      var n = norm(t), f = /fibra/.test(n), m = /malla|electrosold|mesh/.test(n), b = /varilla|barra|acero|rebar/.test(n);
+      if (/^(ninguno|ninguna|sin|no|n a|null)\b/.test(n) || /sin refuerzo|no lleva|no se (usa|indica)/.test(n)) return 'ninguno';
+      if (f && !m && !b) return 'fibra'; if (m && !f && !b) return 'malla'; if (b && !f && !m) return 'barras';
+      return String(t).trim();
+    }
     function obs(L, campo, o) { (L.obs[campo] = L.obs[campo] || []).push(o); }
     function txtDe(x) { var v = V(x); if (v && typeof v === 'object') v = v.descripcion; return (typeof v === 'string' && v.trim()) ? v.trim() : null; }
     function arr(x) { return Array.isArray(x) ? x : (x && typeof x === 'object' ? [x] : []); }
@@ -4821,7 +4828,7 @@ var PLM = (function () {
         var rf = s.refuerzo;
         if (rf && typeof rf === 'object') {
           var rt = rf.tipo && rf.tipo !== 'null' ? String(rf.tipo) : null;
-          if (rt) obs(L, 'refuerzo_tipo', { valor: rt, lamina: lam, cita: rf.cita || '' });
+          if (rt) obs(L, 'refuerzo_tipo', { valor: tipoRef(rt), lamina: lam, cita: rf.cita || '', orig: rt });
           var dos = num(rf.dosis_kg_m3); if (dos != null && dos > 0) obs(L, 'refuerzo_dosis', { valor: dos, lamina: lam, cita: rf.cita || '' });
           if (rf.descripcion) L.refDet.push({ txt: String(rf.descripcion), lamina: lam });
         }
@@ -4886,19 +4893,54 @@ var PLM = (function () {
           return out;
         }
       }
+      // ── jerarquía de fuentes: lo ESCRITO en el plano (rótulo o cotas) vale más que lo MEDIDO sobre el dibujo ──
+      var sugerida = null, difPct = null;
+      if (opt && opt.rango) {
+        var rg = opt.rango, rk = gs.map(function (g) { return Math.min.apply(null, g.items.map(function (i) { return rg.rank(i); })); });
+        var mn = Math.min.apply(null, rk), mejores = gs.filter(function (g, i) { return rk[i] === mn; });
+        if (mejores.length === 1 && gs.length >= 2) {
+          var G0 = mejores[0], otros = gs.filter(function (g) { return g !== G0; });
+          var dif = otros.map(function (g) { return (g.valor - G0.valor) / (G0.valor || 1); }), mxd = Math.max.apply(null, dif.map(Math.abs));
+          if (mxd <= rg.tolSuave) {
+            var r0 = repr(G0.items), mets0 = metsDe(G0.items);
+            out.valor = r0.valor; out.estado = 'ok'; out.fuentes = G0.items; out.metodos = mets0; out.op = r0.op || '';
+            out.conf = mets0.length >= 2 ? 'verde' : 'gris';
+            otros.forEach(function (g) { g.items.forEach(function (i) { out.alt.push(i); }); });
+            out.porJerarquia = true; out.difPct = mxd * 100;
+            out.motivo = rg.motivo ? rg.motivo(G0, otros, mxd) : '';
+            return out;
+          }
+          if (gs.length === 2) { difPct = mxd * 100; sugerida = (rg.preferirOtra && rg.preferirOtra(G0, otros[0], dif[0])) ? gs.indexOf(otros[0]) : gs.indexOf(G0); }
+        }
+      }
       var id = idBase + '|' + campo;
       var opciones = gs.map(function (g) {
         var r = repr(g.items), mets = metsDe(g.items);
         return { valor: r.valor, txt: fmtV ? fmtV(r.valor) : String(r.valor), op: r.op || '', metodos: mets, fuentes: g.items };
       });
       var el = decisiones[id];
-      var disc = { id: id, losa: losaNombre, campo: campo, etiqueta: etiqueta, opciones: opciones, elegida: (typeof el === 'number' && opciones[el]) ? el : null };
+      var disc = { id: id, losa: losaNombre, campo: campo, etiqueta: etiqueta, opciones: opciones, elegida: (typeof el === 'number' && opciones[el]) ? el : null, sugerida: sugerida, difPct: difPct, razon: (sugerida != null && opt && opt.rango && opt.rango.razon) ? opt.rango.razon(opciones, sugerida, difPct) : '' };
       discrepancias.push(disc);
       out.discId = id; out.conf = 'rojo';
       if (disc.elegida != null) { out.valor = opciones[disc.elegida].valor; out.estado = 'elegido'; out.fuentes = opciones[disc.elegida].fuentes; out.op = opciones[disc.elegida].op; out.metodos = opciones[disc.elegida].metodos; }
       else { out.estado = 'pendiente'; }
       return out;
     }
+    // área: lo escrito (rótulo con el área, o cotas) > lo medido sobre el dibujo. Si difieren ≤ 10 % manda lo escrito (el polígono lleva el grosor de las líneas);
+    // si difieren más, se pregunta, pero con una sugerencia: medida mayor que lo escrito → las cotas cubren solo una parte; menor → el polígono es parcial.
+    var RANGO_AREA = {
+      tolSuave: 0.10,
+      rank: function (i) { return i.metodo === 'geometria' ? 1 : 0; },
+      preferirOtra: function (G0, G1, d) { return d > 0; },
+      motivo: function (G0, otros, mx) {
+        var o = otros[0], mo = o.items[0] && o.items[0].metodo, v = fx(o.valor, 2);
+        return 'Se usó el área que está ESCRITA en el plano (' + (G0.items.some(function (i) { return i.metodo === 'rotulo'; }) ? 'rótulo' : 'cotas') + '). La medición del polígono dio ' + v + ' m² (' + fx(mx * 100, 1) + ' % de diferencia), dentro de lo normal por el grosor de las líneas y la escala.';
+      }
+    };
+    RANGO_AREA.razon = function (ops, sug, dp) {
+      var a = ops[sug], b = ops[sug === 0 ? 1 : 0], esMed = a.metodos.indexOf('geometria') >= 0;
+      return esMed ? 'La medida del dibujo es ' + fx(dp, 0) + ' % mayor que lo escrito: lo más probable es que las cotas cubran solo una parte de la zona. Se sugiere la medida del dibujo; verifíquela.' : 'La medida del dibujo es ' + fx(dp, 0) + ' % menor que lo escrito: lo más probable es que el polígono sea parcial. Se sugiere lo escrito en el plano.';
+    };
     var MAY = { mayoria: true };
 
     // ── juntas: cada junta dibujada (con su tipo, ubicación y metros); las «especificaciones generales» no son juntas ──
@@ -5111,7 +5153,7 @@ var PLM = (function () {
     losas.forEach(function (L) {
       var nom = L.nombre;
       L.esp = resolver(L.id, 'espesor', 'Espesor de «' + nom + '»', L.obs.espesor, 0.0001, nom, function (v) { return fx(v, 1) + ' cm'; });
-      L.area = resolver(L.id, 'area', 'Área de «' + nom + '»', L.obs.area, TOL_AREA, nom, function (v) { return fx(v, 2) + ' m²'; }, MAY);
+      L.area = resolver(L.id, 'area', 'Área de «' + nom + '»', L.obs.area, TOL_AREA, nom, function (v) { return fx(v, 2) + ' m²'; }, { mayoria: true, rango: RANGO_AREA });
       L.ff = resolver(L.id, 'ff', 'FF de «' + nom + '»', L.obs.ff, 0.0001, nom, function (v) { return 'FF ' + fx(v, 0); });
       L.fl = resolver(L.id, 'fl', 'FL de «' + nom + '»', L.obs.fl, 0.0001, nom, function (v) { return 'FL ' + fx(v, 0); });
       L.tipoPiso = resolver(L.id, 'tipo_piso', 'Tipo de piso de «' + nom + '»', L.obs.tipo_piso, 0, nom, String);
@@ -5119,7 +5161,11 @@ var PLM = (function () {
       L.barrera = resolver(L.id, 'barrera', 'Barrera de vapor de «' + nom + '»', L.obs.barrera, 0, nom, String);
       L.friccion = resolver(L.id, 'friccion', 'Capa reductora de fricción de «' + nom + '»', L.obs.friccion, 0, nom, String);
       L.subbase = resolver(L.id, 'subbase', 'Subbase de «' + nom + '»', L.obs.subbase, 0, nom, String);
-      L.refTipo = resolver(L.id, 'refuerzo_tipo', 'Refuerzo de «' + nom + '»', L.obs.refuerzo_tipo, 0, nom, String);
+      // una lámina que dice «ninguno» sin citar ningún texto solo NO MENCIONA refuerzo: no contradice a la que sí lo indica
+      var ro = L.obs.refuerzo_tipo || [], conV = ro.filter(function (o) { return o.valor !== 'ninguno'; }), sinMencion = ro.filter(function (o) { return o.valor === 'ninguno' && !String(o.cita || '').trim(); });
+      var roUso = (conV.length && sinMencion.length) ? ro.filter(function (o) { return sinMencion.indexOf(o) < 0; }) : ro;
+      L.refTipo = resolver(L.id, 'refuerzo_tipo', 'Refuerzo de «' + nom + '»', roUso, 0, nom, String);
+      if (conV.length && sinMencion.length && L.refTipo.estado !== 'falta') { L.refTipo.porJerarquia = true; L.refTipo.motivo = 'Se usó el refuerzo que indica el detalle («' + (conV[0].cita || conV[0].orig || conV[0].valor) + '»). ' + (sinMencion.length === 1 ? 'La lámina ' : 'Las láminas ') + sinMencion.map(function (o) { return o.lamina; }).filter(function (x, i, a) { return a.indexOf(x) === i; }).join(' y ') + ' no menciona(n) refuerzo; que una planta no lo dibuje no significa que no lleve.'; }
       L.refDosis = resolver(L.id, 'refuerzo_dosis', 'Dosis de fibra de «' + nom + '»', L.obs.refuerzo_dosis, 0.0001, nom, function (v) { return fx(v, 1) + ' kg/m³'; });
       var a = L.area.valor, e = L.esp.valor;
       L.vol = (a != null && e != null) ? { valor: a * e / 100, op: fx(a, 2) + ' m² × ' + fx(e, 1) + ' cm ÷ 100 = ' + fx(a * e / 100, 2) + ' m³' } : null;
@@ -5431,12 +5477,13 @@ var PLM = (function () {
     if (tb) nota('info', 'Las juntas de construcción con perfil metálico (blindadas) transmiten carga y protegen el borde: no se cortan ni se sellan.', 'TR34 / ACI 360R');
 
     var pendientes = discrepancias.filter(function (d) { return d.elegida == null; }).length;
+    var autoRes = []; losas.forEach(function (L) { ['area', 'refTipo'].forEach(function (k) { if (L[k] && L[k].porJerarquia) autoRes.push({ losa: L.nombre, dato: k === 'area' ? 'Área' : 'Refuerzo', motivo: L[k].motivo || '' }); }); });
     var mlCorte = sum(fcor.map(function (f) { return f.valor || 0; })), mlSello = 0;
     Object.keys(sellos).forEach(function (k) { mlSello += sum(sellos[k].filas.map(function (f) { return f.valor || 0; })); });
     return {
       losas: losas, juntas: juntas, totJuntas: totJ, columnas: cols, dovelas: dovelas, discrepancias: discrepancias, lista: lista, noIndicado: noInd, notas: notas,
       concreto: concreto, tiposJunta: tiposJunta, columnasReales: { tipos: colEst, total: estTotal, n: estN }, avisos: avisosGen, sellos: selC, aislantes: aisl, refuerzos: refs, normativa: norma, especJuntas: especR,
-      resumen: { pisos: Object.keys(pisos).map(function (k) { return pisos[k]; }), m2Total: m2Total, parqueos: parqueos, leidas: leidas, descartadas: descartadas, omitidas: descartadas, errores: errores, incompletas: incompletas, pendientes: pendientes,
+      resumen: { pisos: Object.keys(pisos).map(function (k) { return pisos[k]; }), m2Total: m2Total, parqueos: parqueos, leidas: leidas, descartadas: descartadas, omitidas: descartadas, errores: errores, incompletas: incompletas, pendientes: pendientes, resueltosAuto: autoRes,
         mlCorte: mlCorte, mlSello: mlSello, mlBlindadas: tb ? tb.ml : 0, nBlindadas: tb ? tb.n : 0, mlColumnas: mlColAisl, vol: sum(losas.map(function (L) { return L.vol ? L.vol.valor : 0; })) }
     };
   }
@@ -6101,7 +6148,8 @@ function _plDeDonde(r, fmtAlt, imprimir) {
   var h = '';
   if (r.op) h += '<div class="fuente">Cálculo: ' + _plEsc(r.op) + '</div>';
   h += _plFuentes(r.fuentes);
-  if (r.alt && r.alt.length) h += r.alt.slice(0, 3).map(function (o) { return '<div class="fuente" style="color:#7a4b00">⚠ También se leyó ' + _plEsc(fmtAlt ? fmtAlt(o.valor) : o.valor) + ' (' + _plEsc(PL_MET[o.metodo] || 'otra lámina') + ' · ' + _plEsc(o.lamina || '') + '), que no coincide con las otras fuentes; se usó el valor respaldado por 2 fuentes.</div>'; }).join('');
+  if (r.porJerarquia && r.motivo) h += '<div class="fuente" style="color:#1a5c2e">ℹ ' + _plEsc(r.motivo) + '</div>';
+  else if (r.alt && r.alt.length) h += r.alt.slice(0, 3).map(function (o) { return '<div class="fuente" style="color:#7a4b00">⚠ También se leyó ' + _plEsc(fmtAlt ? fmtAlt(o.valor) : o.valor) + ' (' + _plEsc(PL_MET[o.metodo] || 'otra lámina') + ' · ' + _plEsc(o.lamina || '') + '), que no coincide con las otras fuentes; se usó el valor respaldado por 2 fuentes.</div>'; }).join('');
   return h ? '<details' + (imprimir ? ' open' : '') + '><summary class="fuente">Ver de dónde sale</summary>' + h + '</details>' : '';
 }
 // un dato de la ficha: si no existe NO se muestra (lo que falta está en «No indicado en planos»)
@@ -6110,7 +6158,7 @@ function _plCampo(titulo, r, texto, fmtAlt, imprimir) {
   var cont;
   if (r.estado === 'pendiente') cont = '<span class="chip rojo" style="margin:0">Falta elegir (ver «Diferencias a elegir»)</span>';
   else cont = '<b style="display:inline;font-size:calc(14px*var(--fs,1));color:#111;text-transform:none">' + _plEsc(texto) + '</b>' +
-    (r.estado === 'elegido' ? '<span class="chip amar">elegido por usted</span>' : r.conf === 'verde' ? '<span class="chip verde">✔ ' + _plEsc(_plMetTxt(r.metodos) || 'coinciden varias fuentes') + '</span>' : '') +
+    (r.estado === 'elegido' ? '<span class="chip amar">elegido por usted</span>' : r.porJerarquia ? '<span class="chip verde">✔ resuelto con lo escrito en el plano</span>' : r.conf === 'verde' ? '<span class="chip verde">✔ ' + _plEsc(_plMetTxt(r.metodos) || 'coinciden varias fuentes') + '</span>' : '') +
     _plDeDonde(r, fmtAlt, imprimir);
   return '<div class="campo"><b>' + titulo + '</b>' + cont + '</div>';
 }
@@ -6126,6 +6174,7 @@ function _plInforme(p, pags, imprimir) {
   // ── 1 · resumen, en lenguaje sencillo ──
   h += tit('Resumen');
   if (RES.pendientes) h += '<div class="aviso">Hay ' + RES.pendientes + ' dato(s) que los planos dicen de dos formas distintas. Mientras no elija, ese dato NO entra en las cantidades. Vaya a «Diferencias a elegir».</div>';
+  if (RES.resueltosAuto && RES.resueltosAuto.length) h += '<div class="fuente" style="margin:6px 0">ℹ ' + RES.resueltosAuto.length + ' dato(s) se resolvieron solos: cuando el plano trae el dato escrito (área con cotas o rótulo, o refuerzo en el detalle) vale más que lo medido sobre el dibujo o que una lámina que no lo menciona. Cada uno dice su razón en «Ver de dónde sale».</div>';
   var nCol = R.columnas.reduce(function (t, K) { return t + (K.cant.valor || 0); }, 0), nRom = 0, nCir = 0;
   R.columnas.forEach(function (K) { if (K.forma === 'rombo') nRom += K.cant.valor || 0; else if (K.forma === 'círculo') nCir += K.cant.valor || 0; });
   var esps = uniq(function (L) { return L.esp.valor != null ? fx(L.esp.valor, 1) + ' cm' : ''; });
@@ -6247,10 +6296,10 @@ function _plInforme(p, pags, imprimir) {
   if (R.discrepancias.length) {
     h += '<h3 id="pl-sec3">' + (++sec) + ' · Diferencias a elegir</h3>';
     R.discrepancias.forEach(function (d) {
-      h += '<div class="tarj"><b>' + _plEsc(d.etiqueta) + '</b>' + (d.elegida == null ? '<span class="chip rojo">sin elegir</span>' : '<span class="chip verde">elegido</span>');
+      h += '<div class="tarj"><b>' + _plEsc(d.etiqueta) + '</b>' + (d.elegida == null ? '<span class="chip rojo">sin elegir</span>' : '<span class="chip verde">elegido</span>') + (d.razon ? '<div class="fuente" style="margin:4px 0;color:#1a5c2e">💡 ' + _plEsc(d.razon) + '</div>' : '');
       d.opciones.forEach(function (o, i) {
         var mt = o.metodos && o.metodos.length ? ' <span class="fuente">(' + _plEsc(_plMetTxt(o.metodos)) + ')</span>' : '';
-        h += '<div class="opc' + (d.elegida === i ? ' sel' : '') + '"><div style="font-weight:900;font-size:calc(14px*var(--fs,1))">' + _plEsc(o.txt) + mt + '</div>' + _plFuentes(o.fuentes) +
+        h += '<div class="opc' + (d.elegida === i ? ' sel' : '') + '"><div style="font-weight:900;font-size:calc(14px*var(--fs,1))">' + _plEsc(o.txt) + mt + (d.sugerida === i ? ' <span class="chip amar">sugerido por el sistema</span>' : '') + '</div>' + _plFuentes(o.fuentes) +
           (imprimir ? (d.elegida === i ? '<div class="fuente"><b>✔ Valor elegido</b></div>' : '') : '<div style="margin-top:6px"><button class="' + (d.elegida === i ? 'btn' : 'btn2') + '" data-d="' + _plEsc(d.id) + '" data-i="' + i + '" onclick="plElegir(this.dataset.d,+this.dataset.i)">' + (d.elegida === i ? '✔ Elegido' : 'Usar este valor') + '</button></div>') + '</div>';
       });
       if (!imprimir && d.elegida != null) h += '<button class="btn2" data-d="' + _plEsc(d.id) + '" onclick="plElegir(this.dataset.d,null)">Quitar elección</button>';
