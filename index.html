@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261202081000';
+var APP_BUILD='20261202081003';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -4226,6 +4226,294 @@ function switchUserTab(tab, btn){
   }catch(e){ console.error('switchUserTab error:',e); toast('Error al cambiar pestaña: '+e.message); }
 }
 
+/* PLANOS:VECTOR */
+// ═════════════════════════════════════════════════════════════════════════
+//  CONCRE · Lectura de planos — LÍNEAS DEL DIBUJO (vectorial)
+//
+//  En muchos planos de AutoCAD los rótulos (JT-01, ejes, cotas) vienen
+//  «dibujados» con rayitas y no como texto: el programa solo los ve en la
+//  imagen. Pero las LÍNEAS de las juntas sí están en el PDF con su posición
+//  exacta. Este módulo:
+//    1. saca del PDF todas las rectas horizontales y verticales (con su trazo),
+//    2. une las que son una misma línea (aunque la interrumpa una columna),
+//    3. las agrupa por trazo y largo parecido (G1, G2…) y reconoce las
+//       cadenas de cotas (M1…: varios tramos iguales seguidos),
+//    4. mide (en puntos del PDF) cada grupo. La IA solo dice qué código es cada
+//       grupo; el largo en metros lo calcula el programa con la escala.
+//  Sin pantalla, probado en Node. Todo número sale del dibujo, nada se estima.
+// ═════════════════════════════════════════════════════════════════════════
+var PLV = (function () {
+  'use strict';
+  var COLORES = ['#e6194b', '#3cb44b', '#4363d8', '#f58231', '#911eb4', '#008080', '#9a6324', '#800000', '#808000', '#000075'];
+
+  function mul(m, c) { return [m[0] * c[0] + m[1] * c[2], m[0] * c[1] + m[1] * c[3], m[2] * c[0] + m[3] * c[2], m[2] * c[1] + m[3] * c[3], m[4] * c[0] + m[5] * c[2] + c[4], m[4] * c[1] + m[5] * c[3] + c[5]]; }
+  function r1(x) { return Math.round(x * 10) / 10; }
+
+  // 1 ── rectas H/V del dibujo, con su trazo (ancho + color), en coordenadas de la lámina vista (rotación aplicada)
+  function extraerSegmentos(ol, O, base) {
+    var ctm = (base || [1, 0, 0, 1, 0, 0]).slice(), pila = [], lw = 1, col = '0', segs = [], ruta = [], MAX = 250000;
+    function ap(x, y) { return [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]]; }
+    function esc() { return Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])) || 1; }
+    function color(a) { return a == null ? '0' : Array.isArray(a) || (a && a.length != null && typeof a !== 'string') ? Array.prototype.slice.call(a).map(function (v) { return typeof v === 'number' ? Math.round(v * 100) / 100 : v; }).join(',') : String(a); }
+    function nuevoTramo(p, q) {
+      var dx = q[0] - p[0], dy = q[1] - p[1];
+      if (Math.abs(dy) < 0.35 && Math.abs(dx) >= 1) ruta.push({ o: 'H', p: (p[1] + q[1]) / 2, a: Math.min(p[0], q[0]), b: Math.max(p[0], q[0]) });
+      else if (Math.abs(dx) < 0.35 && Math.abs(dy) >= 1) ruta.push({ o: 'V', p: (p[0] + q[0]) / 2, a: Math.min(p[1], q[1]), b: Math.max(p[1], q[1]) });
+    }
+    function pintar() {
+      if (!ruta.length) return;
+      var pen = (Math.round(lw * esc() * 100) / 100) + '|' + col;
+      for (var i = 0; i < ruta.length && segs.length < MAX; i++) { ruta[i].pen = pen; segs.push(ruta[i]); }
+      ruta = [];
+    }
+    for (var i = 0; i < ol.fnArray.length; i++) {
+      var fn = ol.fnArray[i], a = ol.argsArray[i];
+      if (fn === O.save) pila.push({ ctm: ctm.slice(), lw: lw, col: col });
+      else if (fn === O.restore) { if (pila.length) { var s = pila.pop(); ctm = s.ctm; lw = s.lw; col = s.col; } }
+      else if (fn === O.transform) ctm = mul(a, ctm);
+      else if (fn === O.paintFormXObjectBegin) { pila.push({ ctm: ctm.slice(), lw: lw, col: col }); if (a && a[0]) ctm = mul(a[0], ctm); }
+      else if (fn === O.paintFormXObjectEnd) { if (pila.length) { var s2 = pila.pop(); ctm = s2.ctm; lw = s2.lw; col = s2.col; } }
+      else if (fn === O.setLineWidth) lw = a[0];
+      else if (fn === O.setStrokeRGBColor) col = 'rgb:' + color(a);
+      else if (fn === O.setStrokeGray) col = 'g:' + color(a);
+      else if (fn === O.setStrokeColor || fn === O.setStrokeColorN || fn === O.setStrokeCMYKColor) col = 'c:' + color(a);
+      else if (fn === O.constructPath) {
+        var ops = a[0], co = a[1], k = 0, ini = null, ult = null;
+        for (var j = 0; j < ops.length; j++) {
+          var op = ops[j];
+          if (op === O.moveTo) { ult = ini = ap(co[k], co[k + 1]); k += 2; }
+          else if (op === O.lineTo) { var q = ap(co[k], co[k + 1]); k += 2; if (ult) nuevoTramo(ult, q); ult = q; }
+          else if (op === O.curveTo) { ult = ap(co[k + 4], co[k + 5]); k += 6; }
+          else if (op === O.curveTo2 || op === O.curveTo3) { ult = ap(co[k + 2], co[k + 3]); k += 4; }
+          else if (op === O.closePath) { if (ult && ini) nuevoTramo(ult, ini); ult = ini; }
+          else if (op === O.rectangle) {
+            var x = co[k], y = co[k + 1], w = co[k + 2], h = co[k + 3]; k += 4;
+            var p1 = ap(x, y), p2 = ap(x + w, y), p3 = ap(x + w, y + h), p4 = ap(x, y + h);
+            nuevoTramo(p1, p2); nuevoTramo(p2, p3); nuevoTramo(p3, p4); nuevoTramo(p4, p1);
+          }
+        }
+      }
+      else if (fn === O.stroke || fn === O.closeStroke || fn === O.fillStroke || fn === O.eoFillStroke || fn === O.closeFillStroke || fn === O.closeEOFillStroke) pintar();
+      else if (fn === O.fill || fn === O.eoFill || fn === O.endPath) ruta = [];
+    }
+    return segs;
+  }
+
+  // 2 ── unir tramos de una misma línea; separar cadenas de cotas
+  function unirTramos(segs, w, h) {
+    var mayor = Math.max(w, h), huecoMax = 0.012 * mayor, minLen = 0.008 * mayor, porClave = {};
+    segs.forEach(function (s) { var k = s.o + '|' + s.pen + '|' + Math.round(s.p); (porClave[k] = porClave[k] || []).push(s); });
+    var runs = [];
+    Object.keys(porClave).forEach(function (k) {
+      var arr = porClave[k].sort(function (x, y) { return x.a - y.a; }), cur = null;
+      function cerrar() { if (cur) { cur.len = cur.b - cur.a; runs.push(cur); } cur = null; }
+      arr.forEach(function (s) {
+        if (cur && s.a <= cur.b + huecoMax) {
+          if (s.a > cur.b + 0.6) cur.huecos++;
+          cur.partes.push(s.b - s.a); if (s.b > cur.b) cur.b = s.b;
+        } else { cerrar(); cur = { o: s.o, p: s.p, a: s.a, b: s.b, pen: s.pen, partes: [s.b - s.a], huecos: 0 }; }
+      });
+      cerrar();
+    });
+    // cadena de cotas = ≥ 3 tramos seguidos, iguales (±1,5 %), sin huecos
+    runs.forEach(function (r) {
+      var ps = r.partes.slice().sort(function (a, b) { return a - b; }), med = ps[Math.floor(ps.length / 2)];
+      r.cadena = r.partes.length >= 3 && r.huecos === 0 && r.partes.every(function (x) { return Math.abs(x - med) <= 0.015 * med; });
+      r.modulo = r.cadena ? med : null;
+    });
+    return { runs: runs.filter(function (r) { return r.len >= minLen; }), minLen: minLen };
+  }
+
+  // contorno de la losa = el rectángulo más grande formado por 2 líneas horizontales y 2 verticales del mismo trazo que se tocan en las esquinas
+  function hallarContorno(runs, w, h) {
+    var T = 3, mejor = null, tope = 0.6 * w * h;
+    var H = runs.filter(function (r) { return r.o === 'H' && !r.cadena && !claro(r.pen); }), Vv = runs.filter(function (r) { return r.o === 'V' && !r.cadena && !claro(r.pen); });
+    H.forEach(function (h1) {
+      H.forEach(function (h2) {
+        if (h2.p <= h1.p + 20 || h2.pen !== h1.pen || Math.abs(h1.a - h2.a) > T || Math.abs(h1.b - h2.b) > T) return;
+        Vv.forEach(function (v1) {
+          if (v1.pen !== h1.pen || Math.abs(v1.p - h1.a) > T || Math.abs(v1.a - h1.p) > T || Math.abs(v1.b - h2.p) > T) return;
+          Vv.forEach(function (v2) {
+            if (v2 === v1 || v2.pen !== h1.pen || Math.abs(v2.p - h1.b) > T || Math.abs(v2.a - h1.p) > T || Math.abs(v2.b - h2.p) > T) return;
+            var area = (h1.b - h1.a) * (h2.p - h1.p);
+            if (area > tope) return;   // el marco de la lámina no es el contorno de la losa
+            if (!mejor || area > mejor.area) mejor = { area: area, x0: h1.a, x1: h1.b, y0: h1.p, y1: h2.p, runs: [h1, h2, v1, v2] };
+          });
+        });
+      });
+    });
+    return mejor;
+  }
+  function claro(pen) {
+    var m = String(pen).split('|'), w = parseFloat(m[0]), nums = (String(m[1] || '').match(/[\d.]+/g) || []).map(Number);
+    return w <= 0.15 || (nums.length >= 1 && Math.min.apply(null, nums) >= 180);
+  }
+
+  // 3 ── grupos por trazo y largo parecido (±12 %); sin el marco, la franja del cajetín ni el contorno de la losa
+  function analizar(segs, w, h) {
+    var U = unirTramos(segs, w, h), mayor = Math.max(w, h), runs = U.runs;
+    var margen = 0.03;
+    function enMarco(r) {
+      var dim = r.o === 'H' ? w : h, otro = r.o === 'H' ? h : w;
+      return r.len >= 0.93 * dim || r.p < margen * otro || r.p > (1 - margen) * otro || (r.a < margen * dim * 0.5 && r.b > (1 - margen * 0.5) * dim);
+    }
+    var utiles = runs.filter(function (r) { return !enMarco(r); });
+    var cadenas = utiles.filter(function (r) { return r.cadena; }).sort(function (a, b) { return b.len - a.len; }).slice(0, 4).map(function (r, i) {
+      return { id: 'M' + (i + 1), o: r.o, p: r1(r.p), a: r1(r.a), b: r1(r.b), n: r.partes.length, modulo: r1(r.modulo) };
+    });
+    var cont = hallarContorno(utiles, w, h), contorno = null, tolExt = 0.03 * mayor;
+    if (cont) {
+      contorno = { x0: r1(cont.x0), y0: r1(cont.y0), x1: r1(cont.x1), y1: r1(cont.y1) };
+      cont.runs.forEach(function (r) { r.perim = true; });
+    }
+    var cand = utiles.filter(function (r) { return !r.cadena && !r.perim; });
+    // las juntas llegan hasta el borde de la losa: si el dibujo las corta (símbolo de columna) a poca distancia del contorno, se extienden hasta él
+    if (contorno) cand.forEach(function (r) {
+      var lo = r.o === 'H' ? contorno.x0 : contorno.y0, hi = r.o === 'H' ? contorno.x1 : contorno.y1, pLo = r.o === 'H' ? contorno.y0 : contorno.x0, pHi = r.o === 'H' ? contorno.y1 : contorno.x1;
+      if (r.p <= pLo + 2 || r.p >= pHi - 2) return;
+      if (r.a > lo && r.a - lo <= tolExt) { r.a = lo; r.ext = true; }
+      if (r.b < hi && hi - r.b <= tolExt) { r.b = hi; r.ext = true; }
+      if (r.ext) r.len = r.b - r.a;
+    });
+    var porTrazo = {};
+    cand.forEach(function (r) { var k = r.o + '|' + r.pen; (porTrazo[k] = porTrazo[k] || []).push(r); });
+    var grupos = [];
+    Object.keys(porTrazo).forEach(function (k) {
+      var arr = porTrazo[k].sort(function (x, y) { return x.len - y.len; }), cur = null;
+      function cerrar() { if (cur) grupos.push(cur); cur = null; }
+      arr.forEach(function (r) {
+        if (cur && r.len <= cur.max * 1.12) { cur.runs.push(r); cur.max = r.len; }
+        else { cerrar(); cur = { o: r.o, pen: r.pen, runs: [r], max: r.len }; }
+      });
+      cerrar();
+    });
+    function dentro(r) {
+      if (!contorno) return true;
+      var x0 = r.o === 'H' ? r.a : r.p, x1 = r.o === 'H' ? r.b : r.p, y0 = r.o === 'H' ? r.p : r.a, y1 = r.o === 'H' ? r.p : r.b;
+      return x0 >= contorno.x0 - tolExt && x1 <= contorno.x1 + tolExt && y0 >= contorno.y0 - tolExt && y1 <= contorno.y1 + tolExt;
+    }
+    grupos = grupos.map(function (g) {
+      var tot = 0, mn = Infinity, mx = 0, ds = 0; g.runs.forEach(function (r) { tot += r.len; mn = Math.min(mn, r.len); mx = Math.max(mx, r.len); if (dentro(r)) ds++; });
+      return { o: g.o, pen: g.pen, n: g.runs.length, totalPt: tot, minPt: mn, maxPt: mx, runs: g.runs, peso: tot * (ds === g.runs.length ? 1 : 0.15) * (claro(g.pen) ? 0.4 : 1) };
+    });
+    // solo grupos con ≥ 2 líneas o una línea larga (≥ 25 % de la lámina); los 10 de mayor largo total
+    grupos = grupos.filter(function (g) { return g.n >= 2 || g.maxPt >= 0.25 * mayor; }).sort(function (a, b) { return b.peso - a.peso; }).slice(0, 10);
+    var truncado = false;
+    grupos = grupos.map(function (g, i) {
+      var rs = g.runs.sort(function (a, b) { return a.p - b.p || a.a - b.a; });
+      if (rs.length > 90) truncado = true;
+      return { id: 'G' + (i + 1), o: g.o, pen: g.pen, claro: claro(g.pen), n: g.n, totalPt: Math.round(g.totalPt * 10) / 10, minPt: r1(g.minPt), maxPt: r1(g.maxPt), ext: g.runs.filter(function (r) { return r.ext; }).length,
+        runs: rs.slice(0, 90).map(function (r) { return [r1(r.p), r1(r.a), r1(r.b)]; }) };
+    });
+    return { w: Math.round(w), h: Math.round(h), grupos: grupos, cadenas: cadenas, contorno: contorno, truncado: truncado };
+  }
+
+  // ¿vale la pena mandar la imagen con las líneas marcadas? (hay algo que parece una planta con líneas repetidas)
+  // un cuadro o tabla (puertas, acabados, etc.): muchas filas o columnas de igual largo apiladas, con el mismo inicio y fin
+  function pareceTabla(vec) {
+    var c = vec.contorno, lado = c ? Math.min(c.x1 - c.x0, c.y1 - c.y0) : 0;
+    return (vec.grupos || []).some(function (g) {
+      if (g.claro || g.n < 12 || g.maxPt < 0.5 * lado) return false;   // las filas de una tabla llegan de lado a lado; los subrayados de rótulos no
+      var cub = {}, mx = 0;
+      g.runs.forEach(function (r) { var k = Math.round(r[1] / 4) + '|' + Math.round(r[2] / 4); cub[k] = (cub[k] || 0) + 1; if (cub[k] > mx) mx = cub[k]; });
+      return mx >= 12;
+    });
+  }
+  function sirve(vec) {
+    if (!vec || !vec.grupos || !vec.contorno) return false;
+    var c = vec.contorno, lado = Math.min(c.x1 - c.x0, c.y1 - c.y0);
+    // la losa debe ocupar una parte grande de la lámina (≥ 15 %): un cuadro, una leyenda o una vista pequeña no son la planta de juntas
+    if (vec.w && vec.h && (c.x1 - c.x0) * (c.y1 - c.y0) < 0.15 * vec.w * vec.h) return false;
+    if (pareceTabla(vec)) return false;
+    return vec.grupos.some(function (g) {
+      if (g.claro || g.n < 2 || g.maxPt < 0.25 * lado) return false;
+      return g.runs.every(function (r) { var a = g.o === 'H' ? r[1] : r[0], b = g.o === 'H' ? r[2] : r[0], p = g.o === 'H' ? r[0] : r[1], q = g.o === 'H' ? r[0] : r[2];
+        return a >= c.x0 - 5 && b <= c.x1 + 5 && p >= c.y0 - 5 && q <= c.y1 + 5; });
+    });
+  }
+
+  // mm que mide 1 punto del dibujo: primero por una cota de referencia que la IA identificó en una cadena (M#),
+  // si no, por la escala impresa (solo si el plano está impreso a tamaño real: lo avisa)
+  function escalaMm(vec, refs, escalasImpresas, PT_MM) {
+    var v = [];
+    (refs || []).forEach(function (rf) {
+      if (!rf || !vec) return;
+      var id = String(rf.cadena || rf.id || '').toUpperCase().replace(/\s/g, ''), cota = Number(String(rf.cota_m != null ? (rf.cota_m.v != null ? rf.cota_m.v : rf.cota_m) : '').replace(',', '.'));
+      var c = (vec.cadenas || []).filter(function (x) { return x.id === id; })[0];
+      if (c && c.modulo > 0 && cota > 0.2 && cota < 100) v.push(cota * 1000 / c.modulo);
+    });
+    if (v.length) {
+      v.sort(function (a, b) { return a - b; });
+      var med = v[Math.floor(v.length / 2)], buenas = v.filter(function (x) { return Math.abs(x - med) / med <= 0.02; }).length;
+      return { mmPorPt: med, fuente: 'cota', concuerdan: buenas, total: v.length };
+    }
+    var e = (escalasImpresas || []).map(Number).filter(function (n) { return n > 0; })[0];
+    if (e) return { mmPorPt: PT_MM * e, fuente: 'escala', escala: e };
+    return null;
+  }
+
+  // metros de los grupos / líneas indicados: «G3» = todo el grupo, «G3.2» = solo esa línea (sin repetir nada)
+  function medir(vec, ids, esc) {
+    if (!vec || !esc) return null;
+    var vistos = {}, n = 0, pt = 0, partes = [], hechoGrupo = {}, omitidos = [];
+    (ids || []).forEach(function (raw) {
+      var id = String(raw || '').toUpperCase().replace(/\s/g, ''), m = /^(G\d+)(?:\.(\d+))?$/.exec(id);
+      if (!m || vistos[id]) return; vistos[id] = 1;
+      var g = (vec.grupos || []).filter(function (x) { return x.id === m[1]; })[0];
+      if (!g || hechoGrupo[g.id]) return;
+      if (g.claro) { omitidos.push(id); return; }   // trazo fino y claro = ejes o relleno, no juntas
+      if (m[2]) {
+        var r = g.runs[parseInt(m[2], 10) - 1]; if (!r) return;
+        n += 1; pt += (r[2] - r[1]); partes.push({ id: id, n: 1, m: (r[2] - r[1]) * esc.mmPorPt / 1000 });
+      } else {
+        hechoGrupo[g.id] = 1; n += g.n; pt += g.totalPt; partes.push({ id: id, n: g.n, m: g.totalPt * esc.mmPorPt / 1000, truncado: g.runs.length < g.n });
+      }
+    });
+    if (!n) return null;
+    return { n: n, m: pt * esc.mmPorPt / 1000, partes: partes, omitidos: omitidos };
+  }
+
+  // dibujo de las líneas marcadas sobre una imagen (para la IA): se usa en el navegador con un canvas 2D ya con la lámina pintada
+  function marcar(ctx, vec, e) {
+    ctx.save();
+    ctx.lineCap = 'butt'; ctx.font = 'bold ' + Math.max(14, Math.round(14 * Math.min(2.2, e + 0.6))) + 'px Arial'; ctx.textBaseline = 'middle';
+    function trazo(o, p, a, b) { ctx.beginPath(); if (o === 'H') { ctx.moveTo(a * e, p * e); ctx.lineTo(b * e, p * e); } else { ctx.moveTo(p * e, a * e); ctx.lineTo(p * e, b * e); } ctx.stroke(); }
+    function etiqueta(txt, x, y, c) {
+      var tw = ctx.measureText(txt).width + 8, th = Math.max(16, parseInt(ctx.font.replace(/\D+/g, ''), 10) + 4);
+      ctx.fillStyle = c; ctx.fillRect(x - tw / 2, y - th / 2, tw, th); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText(txt, x, y);
+    }
+    (vec.grupos || []).forEach(function (g, i) {
+      var c = COLORES[i % COLORES.length]; ctx.strokeStyle = c; ctx.lineWidth = Math.max(3, 2.2 * e);
+      ctx.globalAlpha = 0.85;
+      g.runs.forEach(function (r) { trazo(g.o, r[0], r[1], r[2]); });
+      ctx.globalAlpha = 1;
+      var chico = g.runs.length <= 12, paso = chico ? 1 : Math.max(1, Math.ceil(g.runs.length / 6));
+      g.runs.forEach(function (r, k) { if (k % paso === 0) { var m = (r[1] + r[2]) / 2; etiqueta(chico ? g.id + '.' + (k + 1) : g.id, (g.o === 'H' ? m : r[0]) * e, (g.o === 'H' ? r[0] : m) * e, c); } });
+    });
+    (vec.cadenas || []).forEach(function (c) {
+      ctx.strokeStyle = '#0a0a0a'; ctx.setLineDash([10, 6]); ctx.lineWidth = Math.max(3, 2 * e); trazo(c.o, c.p, c.a, c.b); ctx.setLineDash([]);
+      etiqueta(c.id, (c.o === 'H' ? (c.a + c.b) / 2 : c.p) * e, (c.o === 'H' ? c.p : (c.a + c.b) / 2) * e, '#0a0a0a');
+    });
+    ctx.restore();
+  }
+
+  // texto para el prompt: qué es cada grupo (sin dar largos en metros: eso lo calcula el programa)
+  function resumenTexto(vec) {
+    if (!vec) return '';
+    var lin = [], mayor = Math.max(vec.w, vec.h);
+    (vec.grupos || []).forEach(function (g) {
+      lin.push(g.id + (g.n <= 12 ? ' (líneas ' + g.id + '.1 a ' + g.id + '.' + g.n + ')' : '') + (g.claro ? ' [trazo fino y claro: normalmente ejes o relleno, no juntas]' : '') + ': ' + g.n + ' línea(s) ' + (g.o === 'H' ? 'horizontales' : 'verticales') + ', largo ' + (g.minPt === g.maxPt ? Math.round(g.maxPt / mayor * 100) + ' % de la lámina' : 'entre ' + Math.round(g.minPt / mayor * 100) + ' y ' + Math.round(g.maxPt / mayor * 100) + ' % de la lámina'));
+    });
+    if (vec.contorno) lin.push('El contorno de la losa (rectángulo cerrado) ya se descartó solo y no aparece en los grupos; las juntas que el dibujo corta a poca distancia del borde se extendieron hasta él.');
+    (vec.cadenas || []).forEach(function (c) { lin.push(c.id + ': cadena de ' + c.n + ' tramos iguales seguidos (' + (c.o === 'H' ? 'horizontal' : 'vertical') + ', línea de cotas)'); });
+    return lin.join('\n');
+  }
+
+  return { extraerSegmentos: extraerSegmentos, unirTramos: unirTramos, analizar: analizar, sirve: sirve, pareceTabla: pareceTabla, escalaMm: escalaMm, medir: medir, marcar: marcar, resumenTexto: resumenTexto, COLORES: COLORES };
+})();
+if (typeof module !== 'undefined' && module.exports) module.exports = PLV;
+/* PLANOS:VECTOR:FIN */
+
 /* PLANOS:MOTOR */
 // ═══════════════════════════════════════════════════════════════════════════
 //  CONCRE · Lectura de planos — MOTOR (sin pantalla)
@@ -4242,6 +4530,9 @@ var PLM = (function () {
   var TOL_AREA = 0.02;      // dos áreas que difieren menos de 2 % «coinciden»
   var TOL_GEO = 0.25;       // un polígono del PDF solo se compara si está a ±25 % del área leída
   var PT_MM = 25.4 / 72;    // 1 punto del PDF en milímetros
+  var PLV_ = (typeof PLV !== 'undefined') ? PLV : ((typeof require === 'function') ? require('./planos-vector.js') : null);   // líneas medidas del dibujo
+  var ROMBO_LADO_TIPICO = 1.5;   // m por lado de rombo alrededor de una columna (práctica habitual con columnas de ~40 cm)
+  var ROMBO_LADO_MAX = 2.0;      // un lado leído mayor a esto no es de un rombo de columna: se descarta
 
   function norm(s) { return String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
   function num(v) {
@@ -4338,7 +4629,7 @@ var PLM = (function () {
     });
     return g;
   }
-  var PRIO = { cotas: 0, lista: 0, rotulo: 1, geometria: 2 };
+  var PRIO = { lineas: -1, cotas: 0, lista: 0, rotulo: 1, geometria: 2 };
   function repr(items) {
     var s = items.slice().sort(function (a, b) { return (PRIO[a.metodo] == null ? 9 : PRIO[a.metodo]) - (PRIO[b.metodo] == null ? 9 : PRIO[b.metodo]); });
     return s[0];
@@ -4391,31 +4682,43 @@ var PLM = (function () {
   // perímetro que se abre y se sella alrededor de una columna (rombo o círculo)
   function perimetroCol(K) {
     var md = medidaM({ dimension: K.dimension, dimension_m: K.dimension_m });
-    if (!md) return null;
-    var mt = norm(K.medida_tipo), d = md.d, sup = md.supuesto, op, porUnidad;
+    var mt = norm(K.medida_tipo), op, porUnidad, sup = '';
     if (K.forma === 'rombo') {
-      var lado = d, nota = '';
-      if (/diagon/.test(mt)) { lado = d / Math.SQRT2; nota = 'la medida es la diagonal: lado = diagonal ÷ √2'; }
-      else if (/lado/.test(mt)) nota = 'la medida es el lado';
-      else nota = 'el plano no dice si la medida es lado o diagonal: se tomó como lado';
+      var lado = null, nota = '';
+      if (md) {
+        sup = md.supuesto;
+        lado = /diagon/.test(mt) ? md.d / Math.SQRT2 : md.d;
+        if (/diagon/.test(mt)) nota = 'la medida es la diagonal: lado = diagonal ÷ √2';
+        else if (/lado/.test(mt)) nota = 'la medida es el lado';
+        else { nota = 'el plano no dice si la medida es lado o diagonal: se tomó como lado'; sup = (sup ? sup + '; ' : '') + nota; }
+        if (lado > ROMBO_LADO_MAX) { sup = 'la medida leída (' + fx(lado, 2) + ' m por lado) es demasiado grande para el rombo de una columna: se descartó'; lado = null; }
+      }
+      if (lado == null) {
+        lado = ROMBO_LADO_TIPICO; nota = 'valor típico: lado de ' + fx(ROMBO_LADO_TIPICO, 2) + ' m (el plano no indica la medida del rombo)';
+        sup = (sup ? sup + '; ' : '') + 'el plano no indica la medida del rombo: se usó el valor típico de ' + fx(ROMBO_LADO_TIPICO, 2) + ' m por lado';
+      }
       var lados = K.posicion === 'media' ? 2 : K.posicion === 'cuarto' ? 1 : 4;
       porUnidad = lados * lado;
       op = lados + ' lados × ' + fx(lado, 2) + ' m = ' + fx(porUnidad, 2) + ' ml por rombo (' + nota + ')';
-      if (nota.indexOf('no dice') >= 0) sup = (sup ? sup + '; ' : '') + nota;
-    } else if (K.forma === 'círculo') {
+      return { porUnidad: porUnidad, op: op, supuesto: sup, tipico: sup.indexOf('valor típico') >= 0 };
+    }
+    if (!md) return null;
+    var d = md.d; sup = md.supuesto;
+    if (K.forma === 'círculo') {
       var diam = /radio/.test(mt) ? d * 2 : d;
       porUnidad = Math.PI * diam * (FRAC[K.posicion] || 1);
       op = 'π × ' + fx(diam, 2) + ' m' + (K.posicion === 'media' ? ' ÷ 2' : K.posicion === 'cuarto' ? ' ÷ 4' : '') + ' = ' + fx(porUnidad, 2) + ' ml por círculo' + (/diametro|diámetro/.test(mt) || /radio/.test(mt) ? '' : ' (la medida se tomó como diámetro)');
       if (!/diametro|radio/.test(mt)) sup = (sup ? sup + '; ' : '') + 'el plano no dice si la medida es diámetro: se tomó como diámetro';
-    } else return null;
-    return { porUnidad: porUnidad, op: op, supuesto: sup };
+      return { porUnidad: porUnidad, op: op, supuesto: sup };
+    }
+    return null;
   }
 
   // ═════════════════════════════════════════════════════════════════════════
   function consolidar(paginas, decisiones) {
     decisiones = decisiones || {};
     var losas = [], juntasObs = [], dovelasObs = [], colObs = [], notas = [], descartadas = [], errores = [], incompletas = [], leidas = 0;
-    var concObs = [], selloObs = [], aislObs = [], refEsqObs = [], tiposJObs = [], excluidas = {};
+    var colEstObs = [], concObs = [], selloObs = [], aislObs = [], refEsqObs = [], tiposJObs = [], excluidas = {};
     var discrepancias = [];
 
     function etiquetaLamina(p) {
@@ -4448,6 +4751,8 @@ var PLM = (function () {
       if (p.estado !== 'ok' || !p.datos) return;
       leidas++;
       var d = limpiarProf(p.datos), lam = etiquetaLamina(p), escIA = (d.lamina && d.lamina.escalas) || [];
+      var vecP = (p.geo && p.geo.vec) || null, escV = null;   // líneas medidas del dibujo y mm por punto (cota de referencia o escala impresa)
+      if (vecP && PLV_) escV = PLV_.escalaMm(vecP, d.escala_ref, ((p.geo && p.geo.escalas) || []).concat(escIA.map(escalaNum)).filter(Boolean), PT_MM);
       if (p.datos._incompleta) incompletas.push({ archivo: p.archivoNombre, pagina: p.pagina });
       (d.losas || []).forEach(function (s) {
         if (!s) return;
@@ -4499,7 +4804,8 @@ var PLM = (function () {
           else L.acabados.push({ k: k, tipo: String(a.tipo), descripcion: a.descripcion || '', area: am2, cita: a.cita || '', laminas: [lam] });
         });
       });
-      (d.juntas || []).forEach(function (j) { if (j) juntasObs.push({ j: j, lamina: lam }); });
+      (d.juntas || []).forEach(function (j) { if (j) juntasObs.push({ j: j, lamina: lam, vec: vecP, esc: escV }); });
+      arr(d.columnas_estructurales).forEach(function (x) { if (x) colEstObs.push({ x: x, lamina: lam }); });
       (d.dovelas || []).forEach(function (j) { if (j) dovelasObs.push({ j: j, lamina: lam }); });
       (d.columnas || []).forEach(function (j) { if (j) colObs.push({ j: j, lamina: lam }); });
       arr(d.concreto).forEach(function (c) { if (c) concObs.push({ c: c, lamina: lam }); });
@@ -4600,9 +4906,11 @@ var PLM = (function () {
       if (D && D.T) T = D.T;
       var L = losaPorNombre(j.losa), idL = L ? L.id : 'GEN';
       var lt = largoTramos(j.tramos_m, j.repeticiones), dec = num(V(j.longitud_declarada_m));
+      var gr = Array.isArray(j.grupos) ? j.grupos.map(String) : (typeof j.grupos === 'string' ? j.grupos.split(/[,;\s]+/).filter(Boolean) : []);
+      var vm = (o.vec && o.esc && PLV_ && gr.length) ? PLV_.medir(o.vec, gr, o.esc) : null;   // líneas del dibujo que la IA dice que son de esta junta
       var ident = norm(j.id || j.ubicacion) || ck;
       var pr = num(V(j.profundidad_cm)), prF = num(V(j.profundidad_espesor_fraccion)), an = num(V(j.ancho_mm)), sp = num(V(j.separacion_m)), st = txtDe(j.sello);
-      var esEspec = !ident && !lt && !(dec != null && dec > 0);
+      var esEspec = !ident && !lt && !vm && !(dec != null && dec > 0);
       if (st) { var cl = claseSello(st); if (cl) selloObs.push({ cat: T === 'contraccion' ? 'control' : T === 'aislamiento' ? 'aislamiento' : 'construccion', clase: cl, texto: st, lamina: o.lamina, cita: C(j.sello) || j.cita || '' }); }
       if (esEspec) {   // «juntas de control: profundidad 1/3 del espesor, cada 4,5 m»: es una regla del tipo, no una junta
         var E = espec[T] = espec[T] || { prof: [], profF: [], ancho: [], sep: [], descripcion: '' };
@@ -4615,12 +4923,14 @@ var PLM = (function () {
       }
       var key = ck ? ('C|' + ck) : ident ? (T + '|' + ident + '|' + idL) : (T + '|u' + (++nuj));
       var J = juntas.filter(function (x) { return x.key === key; })[0];
-      if (!J) { J = { key: key, losaId: idL, losa: L ? L.nombre : 'General (sin losa indicada)', tipo: T, perfil: T === 'blindada', codigo: cod, def: D, sinDetalle: !!(ck && !D), seg: {}, id: j.id || '', ubicacion: j.ubicacion || '', descripcion: j.descripcion || '', obs: { ml: [], prof: [], profF: [], ancho: [], sello: [], sep: [] }, laminas: [] }; juntas.push(J); }
+      if (!J) { J = { key: key, losaId: idL, losa: L ? L.nombre : 'General (sin losa indicada)', tipo: T, perfil: T === 'blindada', codigo: cod, def: D, sinDetalle: !!(ck && !D), seg: {}, vecIds: {}, rotulos: 0, nLineas: 0, avisos: [], escalaSupuesta: false, id: j.id || '', ubicacion: j.ubicacion || '', descripcion: j.descripcion || '', obs: { ml: [], prof: [], profF: [], ancho: [], sello: [], sep: [] }, laminas: [] }; juntas.push(J); }
       if (!J.descripcion && j.descripcion) J.descripcion = j.descripcion;
       if (!J.ubicacion && j.ubicacion) J.ubicacion = j.ubicacion;
       if (ck && J.losaId === 'GEN' && L) { J.losaId = L.id; J.losa = L.nombre; }
       J.laminas.push(o.lamina);
-      if (lt) {
+      if (vm) { var VI = J.vecIds[o.lamina] = J.vecIds[o.lamina] || { vec: o.vec, esc: o.esc, ids: [] }; gr.forEach(function (g) { VI.ids.push(g); }); }
+      var rv = num(j.rotulos_vistos); if (rv != null && rv > 0) J.rotulos += rv;
+      if (lt && !(vm && !ck)) {
         if (ck) { var SG = J.seg[o.lamina] = J.seg[o.lamina] || { sum: 0, ops: [], cita: j.cita || '' }; SG.sum += lt.valor; SG.ops.push(lt.op.replace(/ = [\d ,]+ ml$/, '')); }   // varios tramos del mismo código en una lámina se SUMAN
         else J.obs.ml.push({ valor: lt.valor, metodo: 'cotas', lamina: o.lamina, op: lt.op, cita: j.cita || '' });
       }
@@ -4631,9 +4941,20 @@ var PLM = (function () {
       if (sp != null && sp > 0) J.obs.sep.push({ valor: sp, lamina: o.lamina, cita: C(j.separacion_m) || j.cita || '' });
     });
     juntas.forEach(function (J) {
-      Object.keys(J.seg || {}).forEach(function (lam) {
-        var SG = J.seg[lam];
-        J.obs.ml.push({ valor: SG.sum, metodo: 'cotas', lamina: lam, op: (SG.ops.length > 1 ? SG.ops.join(' + ') : SG.ops[0]) + ' = ' + fx(SG.sum, 2) + ' ml' + (SG.ops.length > 1 ? ' (' + SG.ops.length + ' tramos de ' + J.codigo + ')' : ''), cita: SG.cita });
+      var lams = {}; Object.keys(J.seg || {}).forEach(function (k) { lams[k] = 1; }); Object.keys(J.vecIds || {}).forEach(function (k) { lams[k] = 1; });
+      Object.keys(lams).forEach(function (lam) {
+        var SG = J.seg[lam], VI = J.vecIds[lam], vm = (VI && PLV_) ? PLV_.medir(VI.vec, VI.ids, VI.esc) : null;
+        var cotOp = SG ? (SG.ops.length > 1 ? SG.ops.join(' + ') : SG.ops[0]) + ' = ' + fx(SG.sum, 2) + ' ml' + (SG.ops.length > 1 ? ' (' + SG.ops.length + ' tramos de ' + J.codigo + ')' : '') : '';
+        if (vm) {
+          var E = VI.esc, porCota = E.fuente === 'cota';
+          J.nLineas += vm.n; if (!porCota) J.escalaSupuesta = true;
+          J.obs.ml.push({ valor: vm.m, metodo: 'lineas', lamina: lam, cita: '',
+            op: vm.n + ' línea(s) medidas en el dibujo (' + vm.partes.map(function (x) { return x.id; }).join(', ') + ') × ' + fx(E.mmPorPt, 2) + ' mm por punto' + (porCota ? ' (calibrado con una cota del plano)' : ' (escala impresa 1:' + E.escala + '; supone que el PDF está a tamaño de papel)') + ' = ' + fx(vm.m, 2) + ' ml' });
+          if (SG) {
+            if (Math.abs(SG.sum - vm.m) / Math.max(vm.m, 1e-9) <= TOL_AREA) J.obs.ml.push({ valor: SG.sum, metodo: 'cotas', lamina: lam, op: cotOp, cita: SG.cita });
+            else J.avisos.push({ lamina: lam, valor: SG.sum, op: cotOp, lineas: vm.n, medido: vm.m });
+          }
+        } else if (SG) J.obs.ml.push({ valor: SG.sum, metodo: 'cotas', lamina: lam, op: cotOp, cita: SG.cita });
       });
     });
     var especR = {};
@@ -4674,24 +4995,52 @@ var PLM = (function () {
     juntas.forEach(function (J) { if (!J.codigo) return; var k = codKey(J.codigo); (codigos[k] = codigos[k] || { cod: J.codigo, D: null, juntas: [] }).juntas.push(J); });
     Object.keys(codigos).forEach(function (k) {
       var c = codigos[k], T = c.D && c.D.T ? c.D.T : (c.juntas[0] ? c.juntas[0].tipo : 'otra');
-      var ml = 0, pend = 0, sinL = 0; c.juntas.forEach(function (J) { if (J.ml.valor != null) ml += J.ml.valor; else if (J.ml.estado === 'pendiente') pend++; else sinL++; });
-      tiposJunta.push({ cod: c.cod, tipo: T, desc: c.D ? c.D.desc : '', lamina: c.D ? c.D.lamina : '', cita: c.D ? c.D.cita : '', definido: !!(c.D && c.D.T), pendiente: !!(c.D && c.D.res.estado === 'pendiente'), ml: ml, usada: c.juntas.length > 0, pend: pend, sinLargo: sinL, accion: ACC[T] || '' });
+      var ml = 0, pend = 0, sinL = 0, nLin = 0, rot = 0, avs = [], supu = false; c.juntas.forEach(function (J) { if (J.ml.valor != null) ml += J.ml.valor; else if (J.ml.estado === 'pendiente') pend++; else sinL++; nLin += J.nLineas || 0; rot += J.rotulos || 0; (J.avisos || []).forEach(function (a) { avs.push(a); }); if (J.escalaSupuesta) supu = true; });
+      tiposJunta.push({ cod: c.cod, tipo: T, desc: c.D ? c.D.desc : '', lamina: c.D ? c.D.lamina : '', cita: c.D ? c.D.cita : '', definido: !!(c.D && c.D.T), pendiente: !!(c.D && c.D.res.estado === 'pendiente'), ml: ml, usada: c.juntas.length > 0, pend: pend, sinLargo: sinL, nLineas: nLin, rotulos: rot, avisosCotas: avs, escalaSupuesta: supu, accion: ACC[T] || '' });
     });
     tiposJunta.sort(function (a, b) { return a.cod < b.cod ? -1 : 1; });
+
+    // ── columnas REALES del proyecto: solo las rotuladas en láminas estructurales / de cimentación (P1, P2…); no círculos, burbujas, cruces ni símbolos ──
+    function ubKey(u) { var n = norm(u), m = /\b([a-z]{1,2}) ?(\d{1,2})\b/.exec(n); if (m) return m[1] + m[2]; m = /\b(\d{1,2}) ?([a-z]{1,2})\b/.exec(n); return m ? m[2] + m[1] : n; }
+    var cEst = {};
+    colEstObs.forEach(function (o) {
+      var x = o.x, tp = String(x.tipo || '').trim(), k = norm(tp) || 'sin tipo', E = cEst[k] = cEst[k] || { tipo: tp || 'Sin tipo', ubic: {}, decl: [], laminas: [], cita: '' };
+      arr(x.ubicaciones).forEach(function (u) { if (u != null && String(u).trim()) E.ubic[ubKey(u)] = String(u).trim(); });
+      var q = num(x.cantidad); if (q != null && q > 0) E.decl.push({ valor: q, metodo: 'rotulo', lamina: o.lamina, cita: x.cita || '' });
+      E.laminas.push(o.lamina); if (!E.cita && x.cita) E.cita = x.cita;
+    });
+    var colEst = Object.keys(cEst).map(function (k) {
+      var E = cEst[k], n = Object.keys(E.ubic).length, ob = [];
+      E.ubicLista = Object.keys(E.ubic).map(function (u) { return E.ubic[u]; });
+      if (n > 0) ob.push({ valor: n, metodo: 'lista', lamina: E.laminas[0], op: n + ' ubicaciones listadas: ' + E.ubicLista.slice(0, 12).join(', ') + (n > 12 ? '…' : ''), cita: E.cita });
+      ob = ob.concat(E.decl);
+      E.cant = resolver('CE:' + k, 'cant', 'Cantidad de columnas ' + E.tipo, ob, 0.0001, 'Columnas', function (v) { return fx(v, 0) + ' und'; }, MAY);
+      return E;
+    });
+    var estTotal = sum(colEst.map(function (E) { return E.cant.valor || 0; })), estSet = {};
+    colEst.forEach(function (E) { Object.keys(E.ubic).forEach(function (u) { estSet[u] = 1; }); });
+    var estN = Object.keys(estSet).length;
 
     // ── columnas / rombos / círculos de aislamiento ──
     var cols = [];
     colObs.forEach(function (o) {
-      var c = o.j, forma = formaCol(c.forma), pos = posCol(c.posicion), dim = String(c.dimension || '').trim();
+      var c = o.j, forma = formaCol(c.forma), pos = posCol(c.posicion), dim = String(c.dimension || '').trim(), dimDesc = '';
+      if (forma === 'rombo') {   // una medida que no es de un rombo de columna (p. ej. la de una zapata de 4 m) no se usa
+        var m0 = medidaM({ dimension: c.dimension, dimension_m: c.dimension_m });
+        if (m0 && (/diagon/.test(norm(c.medida_tipo)) ? m0.d / Math.SQRT2 : m0.d) > ROMBO_LADO_MAX) { dimDesc = dim || fx(num(c.dimension_m), 2) + ' m'; dim = ''; c = Object.assign({}, c, { dimension: '', dimension_m: null }); }
+      }
       if (c.losa && excluidas[norm(c.losa)]) return;
       var key = norm(forma) + '|' + pos + '|' + norm(dim || c.dimension_m), K = cols.filter(function (x) { return x.key === key; })[0];
-      if (!K) { K = { key: key, forma: forma, posicion: pos, dimension: dim || (num(c.dimension_m) ? fx(num(c.dimension_m), 2) + ' m' : ''), dimension_m: num(c.dimension_m), medida_tipo: c.medida_tipo || '', id: c.id || '', ubic: {}, decl: [], laminas: [], cita: c.cita || '', losa: c.losa || '' }; cols.push(K); }
+      if (!K) { K = { dimDescartadas: [], key: key, forma: forma, posicion: pos, dimension: dim || (num(c.dimension_m) ? fx(num(c.dimension_m), 2) + ' m' : ''), dimension_m: num(c.dimension_m), medida_tipo: c.medida_tipo || '', id: c.id || '', ubic: {}, decl: [], laminas: [], cita: c.cita || '', losa: c.losa || '' }; cols.push(K); }
+      if (dimDesc && K.dimDescartadas.indexOf(dimDesc) < 0) K.dimDescartadas.push(dimDesc);
       if (!K.medida_tipo && c.medida_tipo) K.medida_tipo = c.medida_tipo;
       (c.ubicaciones || []).forEach(function (u) { if (u != null && String(u).trim()) K.ubic[norm(u)] = String(u).trim(); });
       var dq = num(c.cantidad_declarada); if (dq != null && dq > 0) K.decl.push({ valor: dq, metodo: 'rotulo', lamina: o.lamina, cita: c.cita || '' });
       K.laminas.push(o.lamina);
     });
     cols.forEach(function (K) {
+      K.descartadas = [];   // ubicaciones que no son columnas reales según la lámina estructural
+      if (estN >= 6) Object.keys(K.ubic).forEach(function (u) { if (!estSet[ubKey(K.ubic[u])]) { K.descartadas.push(K.ubic[u]); delete K.ubic[u]; } });
       var n = Object.keys(K.ubic).length, ob = [];
       if (n > 0) ob.push({ valor: n, metodo: 'lista', lamina: K.laminas[0], op: n + ' ubicaciones listadas: ' + Object.keys(K.ubic).map(function (k) { return K.ubic[k]; }).slice(0, 12).join(', ') + (n > 12 ? '…' : ''), cita: K.cita });
       ob = ob.concat(K.decl);
@@ -4699,6 +5048,7 @@ var PLM = (function () {
       K.cant = resolver('C:' + K.key, 'cant', 'Cantidad de ' + nom.trim(), ob, 0.0001, 'Columnas', function (v) { return fx(v, 0) + ' und'; }, MAY);
       K.ubicLista = Object.keys(K.ubic).map(function (k) { return K.ubic[k]; });
       K.perim = perimetroCol(K);
+      if (K.perim && K.dimDescartadas.length) K.perim.supuesto = (K.perim.supuesto ? K.perim.supuesto + '; ' : '') + 'se descartó la medida ' + K.dimDescartadas.join(' / ') + ' (no es de un rombo de columna)';
       K.mlTotal = (K.perim && K.cant.valor != null) ? K.perim.porUnidad * K.cant.valor : null;
     });
 
@@ -4896,6 +5246,8 @@ var PLM = (function () {
     });
     // aislante: contra columnas (contorno calculado) y contra muros (tramos del plano)
     var mlColAisl = cols.reduce(function (t, K) { return t + (K.mlTotal || 0); }, 0);
+    var avisosGen = [], nColAisl = sum(cols.map(function (K) { return K.cant.valor || 0; }));
+    if (estTotal > 0 && nColAisl > estTotal) avisosGen.push('Se leyeron ' + fx(nColAisl, 0) + ' columnas con rombo o círculo, pero las láminas estructurales rotulan solo ' + fx(estTotal, 0) + ' columnas en total: revise, porque no puede haber más rombos que columnas.');
     aisl.forEach(function (A) {
       var nom = 'Aislante ' + (A.material || 'perimetral') + (A.espesor_mm ? ' de ' + fx(A.espesor_mm, 1) + ' mm' : ''), filas = [];
       if ((A.donde === 'columnas' || A.donde === 'ambos') && mlColAisl > 0) filas.push({ losa: 'Contra columnas', valor: mlColAisl, op: 'Mismo contorno de rombos y círculos: ' + fx(mlColAisl, 2) + ' ml', fuente: A.laminas[0] });
@@ -5028,7 +5380,7 @@ var PLM = (function () {
     Object.keys(sellos).forEach(function (k) { mlSello += sum(sellos[k].filas.map(function (f) { return f.valor || 0; })); });
     return {
       losas: losas, juntas: juntas, totJuntas: totJ, columnas: cols, dovelas: dovelas, discrepancias: discrepancias, lista: lista, noIndicado: noInd, notas: notas,
-      concreto: concreto, tiposJunta: tiposJunta, sellos: selC, aislantes: aisl, refuerzos: refs, normativa: norma, especJuntas: especR,
+      concreto: concreto, tiposJunta: tiposJunta, columnasReales: { tipos: colEst, total: estTotal, n: estN }, avisos: avisosGen, sellos: selC, aislantes: aisl, refuerzos: refs, normativa: norma, especJuntas: especR,
       resumen: { pisos: Object.keys(pisos).map(function (k) { return pisos[k]; }), m2Total: m2Total, parqueos: parqueos, leidas: leidas, descartadas: descartadas, omitidas: descartadas, errores: errores, incompletas: incompletas, pendientes: pendientes,
         mlCorte: mlCorte, mlSello: mlSello, mlBlindadas: tb ? tb.ml : 0, nBlindadas: tb ? tb.n : 0, mlColumnas: mlColAisl, vol: sum(losas.map(function (L) { return L.vol ? L.vol.valor : 0; })) }
     };
@@ -5060,7 +5412,7 @@ var PL_BUCKET = 'documentos';
 var PL_PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js';
 var PL_WORKER = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
 var PL_CONCURRENCIA = 3;
-var PL_VERSION = 4;           // sube cuando cambia lo que se lee de cada lámina: las láminas leídas con una versión vieja se releen
+var PL_VERSION = 5;           // sube cuando cambia lo que se lee de cada lámina: las láminas leídas con una versión vieja se releen
 var PL_MAX_TEXTO = 30000;     // caracteres de texto vectorial que se envían por lámina
 var PL_PX = 1568;             // lado mayor de cada imagen (la IA no distingue más resolución que esto)
 var PL_MM_ZONA = 265;         // lado máximo, en mm de papel, de cada zona ampliada (≈150 ppp: se leen las cotas)
@@ -5169,8 +5521,8 @@ function _plEscalas(txt) {
   return Object.keys(r).map(Number).filter(function (n) { return n > 0; });
 }
 // Polígonos cerrados del dibujo vectorial (áreas en pt², ya con las transformaciones del PDF).
-async function _plPoligonos(page) {
-  var ol = await page.getOperatorList(), O = pdfjsLib.OPS;
+async function _plPoligonos(page, olPre) {
+  var ol = olPre || await page.getOperatorList(), O = pdfjsLib.OPS;
   var ctm = [1, 0, 0, 1, 0, 0], pila = [], polis = [], aristas = [];
   function mul(m, c) { return [m[0] * c[0] + m[1] * c[2], m[0] * c[1] + m[1] * c[3], m[2] * c[0] + m[3] * c[2], m[2] * c[1] + m[3] * c[3], m[4] * c[0] + m[5] * c[2] + c[4], m[4] * c[1] + m[5] * c[3] + c[5]]; }
   function ap(x, y) { return [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]]; }
@@ -5245,6 +5597,16 @@ async function _plImagen(page, escala, tx, ty, w, h) {
   await page.render({ canvasContext: ctx, viewport: vp }).promise;
   return cv.toDataURL('image/jpeg', 0.82).split(',')[1];
 }
+// Imagen de la lámina con las líneas rectas del dibujo marcadas y numeradas (G1…, cadenas de cotas M1…): la IA dice qué es cada una y el programa las mide
+async function _plImagenMarcada(page, vec) {
+  var v1 = page.getViewport({ scale: 1 }), mayor = Math.max(v1.width, v1.height), e = Math.min(3, PL_PX / mayor);
+  var vp = page.getViewport({ scale: e }), cv = document.createElement('canvas'); cv.width = Math.max(1, Math.round(v1.width * e)); cv.height = Math.max(1, Math.round(v1.height * e));
+  var ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.fillRect(0, 0, cv.width, cv.height);   // se aclara el plano para que resalten las marcas
+  PLV.marcar(ctx, vec, e);
+  return cv.toDataURL('image/jpeg', 0.85).split(',')[1];
+}
 async function _plImagenes(page) {
   var v1 = page.getViewport({ scale: 1 }), mayor = Math.max(v1.width, v1.height), imgs = [];
   var e = Math.min(3, PL_PX / mayor);
@@ -5277,8 +5639,10 @@ var PL_SISTEMA =
   '5. Una «losa» es un área de PISO de concreto o adoquín (contrapiso, pavimento, entrepiso) con su nombre, nivel y ejes (p. ej. «Bodega», «Patio de maniobras», «Parqueo»). Usa el nombre EXACTO del plano; si no tiene, usa el título de la lámina. NO son losas: fosas, fosos, pozos, cisternas, tanques, trampas, cajas de registro, cimientos, zapatas, cunetas, vigas ni muros: no los incluyas.\n' +
   '6. ÁREA: «rectangulos» descompone la losa en rectángulos sin traslape; x_m = cotas horizontales consecutivas de ese rectángulo y y_m = cotas verticales. Usa las cotas entre ejes y las cotas de los límites. Si el plano escribe el área (p. ej. «ÁREA = 1250 m²»), anótala en area_declarada_m2. Si ves cotas para sacar el área, SIEMPRE llena rectangulos.\n' +
   '7. JUNTAS: en la planta cada junta lleva un CÓDIGO escrito sobre la línea (JT-01, JT-02, J-3…). El TIPO de junta NO se decide por cómo se ve la línea: lo define el DETALLE, cuadro o leyenda de ese código (punto 7B). Una entrada por cada código (o por cada junta con rótulo propio); si el código tiene varios tramos separados en la lámina, ponlos TODOS en tramos_m de la misma entrada (cada cota, sin sumar). codigo = el código tal como está. Si el detalle de ese código no está en esta lámina, deja tipo = null (el programa lo busca en las demás láminas). tipo = «blindada» (junta de construcción CON perfil, ángulo o pletina metálica; «junta blindada», «JB»), «construccion» (junta de construcción o fría SIN perfil metálico), «contraccion» (aserrada, de control, corte) o «aislamiento» (expansión, perimetral). id = el rótulo del plano (JB-1, J-3…) o, si no tiene, su ubicación entre ejes; ubicacion = dónde está. tramos_m = las cotas (entre ejes) que cubre esa junta; si hay varias iguales, una sola entrada con repeticiones = cuántas son. longitud_declarada_m solo si el plano escribe la longitud. descripcion = el perfil o detalle tal como lo describe el plano. con_perfil_metalico = true/false/null. Si el plano da una REGLA GENERAL para todas las juntas de un tipo (profundidad «1/3 del espesor» → profundidad_espesor_fraccion 0.333; separación «cada 4.5 m» → separacion_m; ancho) y no una junta concreta, devuélvela como UNA entrada de ese tipo SIN id, SIN ubicacion y SIN tramos_m.\n' +
+  '7C. LÍNEAS MEDIDAS DEL DIBUJO. Si hay una imagen con líneas marcadas en colores (G1, G2…; G3.1, G3.2… son cada línea de un grupo chico; M1… son cadenas de cotas): el programa ya midió esas líneas, tú solo dices CUÁLES son de cada código de junta. En cada entrada de «juntas» llena «grupos» con TODOS los grupos o líneas que son de ese código, incluso si el plano solo rotula una de ellas: «G4» = todas las líneas del grupo; «G6.2» = solo esa línea. Un código suele tener VARIAS líneas (p. ej. verticales y horizontales: pon cada grupo); mira el rótulo junto a cada línea marcada. No uses grupos que sean ejes, cotas, el contorno de la losa, el marco del plano ni líneas de relleno. Si un grupo mezcla juntas con otras cosas, usa solo las líneas sueltas (G3.2, G3.3). «rotulos_vistos» = cuántas veces ves escrito ese código en la lámina (número entero, sin inventar). «escala_ref»: si una cadena M# tiene la misma cota escrita en cada tramo (p. ej. «12000» entre ejes), devuelve {"cadena":"M1","cota_m":12} con la cota de UN tramo en metros. No calcules largos ni sumes: el programa mide. Si no hay imagen de líneas marcadas, deja «grupos» vacío y usa tramos_m como antes.\n' +
   '7B. TIPOS DE JUNTA (detalles, cortes, leyendas o cuadros que DEFINEN cada código): una entrada en tipos_junta por código: codigo, tipo (misma lista del punto 7), con_perfil_metalico, descripcion = lo que dice el detalle (perfil, corte de control, relleno…), profundidad_cm / profundidad_espesor_fraccion / ancho_mm / sello si el detalle los da. Una junta de construcción con perfil, ángulo o pletina metálica es «blindada»; un «corte de control» o junta aserrada es «contraccion».\n' +
-  '8. COLUMNAS Y AISLAMIENTOS EN LA LOSA: por cada tipo distinto de columna o de rombo/círculo de aislamiento alrededor de columnas: forma = «rombo» o «circulo»; posicion = «completa», «media» (contra muro o borde) o «cuarto» (en esquina); dimension = la medida tal como está escrita; dimension_m = esa medida en metros (número); medida_tipo = «lado», «diagonal», «diametro», «radio» o «no_dice»; ubicaciones = lista de TODAS las posiciones que ves (ejes, p. ej. «A-1»); cantidad_declarada solo si un cuadro o nota da el total.\n' +
+  '8. ROMBOS Y CÍRCULOS DE AISLAMIENTO ALREDEDOR DE COLUMNAS (solo los que están dibujados en la planta de la losa o descritos en un detalle de la losa): por cada tipo distinto: forma = «rombo» o «circulo»; posicion = «completa», «media» (en el borde o contra muro) o «cuarto» (en esquina); dimension y dimension_m = SOLO si el plano da la medida del lado, la diagonal o el diámetro de ESE rombo o círculo, escrita junto a él o en su detalle (NUNCA uses medidas de zapatas, columnas, ejes, vigas ni de otros elementos; si no hay medida del rombo, déjalas vacías: el programa usa un valor típico); medida_tipo = «lado», «diagonal», «diametro», «radio» o «no_dice»; ubicaciones = la intersección de ejes de CADA columna con rombo o círculo (letra-número, p. ej. «D-3»; usa los mismos ejes que las burbujas del plano); cantidad_declarada solo si un cuadro o nota da el total. NO cuentes como columna: burbujas de ejes, círculos de referencia a detalles o cortes, marcas «CROSSING», cruces de juntas, números de zapata ni cualquier círculo o símbolo que no sea una columna.\n' +
+  '8B. COLUMNAS REALES DEL PROYECTO: en láminas de cimentación, de columnas o estructurales donde se dibujen o rotulen las columnas (por tipo: P1, P2, C-1… o el rótulo que use el plano), una entrada en columnas_estructurales por tipo: tipo = rótulo, cantidad = cuántos símbolos de ESE tipo ves (cuenta uno por uno, sin estimar), ubicaciones = la intersección de ejes de cada uno (p. ej. «G-1», «D-5»). Solo columnas o pedestales reales (símbolo estructural y rótulo de tipo): no burbujas de ejes, ni referencias a detalles, ni cruces, ni rombos de aislamiento. Si la lámina no dibuja columnas, deja la lista vacía.\n' +
   '9. Dentro de cada losa: barrera_vapor (polietileno u otra, calibre o mil), capa_friccion (capa reductora de fricción o de deslizamiento, «doble capa de polietileno»: capas = número, espesor_mils = número) y subbase (el material granular o de lastre y su espesor). La capa de fricción NO es la subbase ni la barrera de vapor. Repite en cada losa a la que aplique.\n' +
   '10. DOVELAS: solo si el plano las llama «dovela», «pasador» o «dowel» (lisas o de placa/diamante). NO tomes tablas de ganchos, dobleces, traslapes, estribos ni longitudes de acero como dovelas. aplica_a = «todas_las_juntas_de_construccion», «juntas_blindadas», «juntas_de_contraccion», «losa:NOMBRE» o «no_claro».\n' +
   '11. SELLOS: cada vez que el plano diga con qué se sellan o rellenan las juntas: tipo = «semirrigido» (epóxico, poliurea semirrígida) o «flexible» (elastomérico, poliuretano, silicón); aplica_a = «control» (cortes aserrados), «construccion», «aislamiento» (columnas, muros) o «todas».\n' +
@@ -5286,7 +5650,7 @@ var PL_SISTEMA =
   '13. AISLANTES (poliestireno o polietileno expandido, espuma, plancha compresible): material, espesor_mm (número; media pulgada = 12.7), donde = «columnas», «muros» o «ambos», tramos_m si hay cotas de longitud contra muros.\n' +
   '14. REFUERZOS EN ESQUINAS: barras (p. ej. a 45°) o mallas en esquinas de columnas, esquinas entrantes de la losa o cruces de juntas (detalles T y X): donde, tipo = «barra» o «malla», diametro (#4…), angulo_grados, longitud_cm (barras) o largo_cm y ancho_cm (mallas), cantidad_por_punto, puntos_por_columna si dice «en cada vértice del rombo», ubicaciones si las marca, cantidad_declarada solo si el plano da el total.\n' +
   '15. NOTAS: máximo 6 por lámina, EN TUS PALABRAS (máx. 25 palabras), SOLO sobre el concreto: tema = «Curado» (cómo y cuánto se cura), «Acabado» (acabado de la superficie, coincidencia con juntas) o «Concreto» (colocación, mezcla que no esté en el punto 12). NO incluyas notas de impermeabilización, malla, aislamiento, juntas, dovelas, acero, cimientos ni muros, ni repitas MR, revenimiento, temperatura o aire.\n' +
-  '16. Si la lámina no trata de pisos, losas, pavimentos, juntas ni nada de lo anterior (arquitectura, eléctrico, índices, portadas, estructura sin relación con el piso, fosas), devuelve lamina.tipo = «otro» y todo lo demás vacío.\n' +
+  '16. Si la lámina no trata de pisos, losas, pavimentos, juntas ni nada de lo anterior (arquitectura, eléctrico, índices, portadas, estructura sin relación con el piso, fosas), devuelve lamina.tipo = «otro» y todo lo demás vacío, SALVO que sea una lámina de cimentación o estructural que dibuja columnas: entonces llena solo columnas_estructurales (regla 8B) y pon lamina.tipo = «planta».\n' +
   'FORMATO (los valores con cita van como {"v":valor,"cita":"..."}):\n' +
   '{"lamina":{"titulo":"","tipo":"planta|corte|detalle|cuadro|notas|portada|otro","nivel":"","escalas":["1:100"]},' +
   '"losas":[{"nombre":"","nivel":"","ejes":"","ubicacion":"","tipo_piso":{"v":"concreto|adoquin|otro","cita":""},' +
@@ -5295,8 +5659,9 @@ var PL_SISTEMA =
   '"curador":{"v":{"descripcion":""},"cita":""},' +
   '"barrera_vapor":{"v":{"descripcion":""},"cita":""},"capa_friccion":{"capas":0,"espesor_mils":0,"descripcion":"","cita":""},"subbase":{"v":{"descripcion":""},"cita":""},' +
   '"refuerzo":{"tipo":"fibra|malla|varilla|ninguno","descripcion":"","dosis_kg_m3":null,"cita":""}}],' +
-  '"juntas":[{"losa":"","codigo":"JT-01","tipo":"blindada|construccion|contraccion|aislamiento|null","con_perfil_metalico":null,"id":"","ubicacion":"","tramos_m":[0],"repeticiones":1,"longitud_declarada_m":{"v":0,"cita":""},"profundidad_cm":{"v":0,"cita":""},"profundidad_espesor_fraccion":{"v":0,"cita":""},"separacion_m":{"v":0,"cita":""},"ancho_mm":{"v":0,"cita":""},"descripcion":"","cita":""}],' +
+  '"juntas":[{"losa":"","codigo":"JT-01","tipo":"blindada|construccion|contraccion|aislamiento|null","con_perfil_metalico":null,"id":"","ubicacion":"","tramos_m":[0],"repeticiones":1,"grupos":["G4","G6.2"],"rotulos_vistos":0,"longitud_declarada_m":{"v":0,"cita":""},"profundidad_cm":{"v":0,"cita":""},"profundidad_espesor_fraccion":{"v":0,"cita":""},"separacion_m":{"v":0,"cita":""},"ancho_mm":{"v":0,"cita":""},"descripcion":"","cita":""}],' +
   '"tipos_junta":[{"codigo":"JT-01","tipo":"blindada|construccion|contraccion|aislamiento","con_perfil_metalico":null,"descripcion":"","profundidad_cm":{"v":0,"cita":""},"profundidad_espesor_fraccion":{"v":0,"cita":""},"ancho_mm":{"v":0,"cita":""},"sello":{"v":{"descripcion":""},"cita":""},"cita":""}],' +
+  '"escala_ref":[{"cadena":"M1","cota_m":0}],"columnas_estructurales":[{"tipo":"P1","cantidad":0,"ubicaciones":["G-1"],"cita":""}],' +
   '"columnas":[{"losa":"","id":"","forma":"rombo|circulo","posicion":"completa|media|cuarto","dimension":"","dimension_m":0,"medida_tipo":"lado|diagonal|diametro|radio|no_dice","ubicaciones":["A-1"],"cantidad_declarada":null,"cita":""}],' +
   '"sellos":[{"tipo":"semirrigido|flexible","aplica_a":"control|construccion|aislamiento|todas","descripcion":"","cita":""}],' +
   '"concreto":[{"aplica_a":"general","mr_kgcm2":{"v":0,"cita":""},"fc_kgcm2":{"v":0,"cita":""},"revenimiento_cm":{"v":0,"cita":""},"revenimiento_tol_cm":{"v":0,"cita":""},"temp_max_c":{"v":0,"cita":""},"aire_max_pct":{"v":0,"cita":""},"agregado_max_mm":{"v":0,"cita":""},"relacion_ac_max":{"v":0,"cita":""}}],' +
@@ -5334,7 +5699,7 @@ function _plLeerJSON(texto) {
 }
 function _plLimpiar(d) {
   d = d && typeof d === 'object' ? d : {};
-  ['losas', 'juntas', 'dovelas', 'columnas', 'notas', 'sellos', 'concreto', 'aislantes', 'refuerzos_esquina', 'tipos_junta'].forEach(function (k) { if (!Array.isArray(d[k])) d[k] = []; });
+  ['losas', 'juntas', 'dovelas', 'columnas', 'columnas_estructurales', 'escala_ref', 'notas', 'sellos', 'concreto', 'aislantes', 'refuerzos_esquina', 'tipos_junta'].forEach(function (k) { if (!Array.isArray(d[k])) d[k] = []; });
   d.lamina = d.lamina && typeof d.lamina === 'object' ? d.lamina : {};
   if (!Array.isArray(d.lamina.escalas)) d.lamina.escalas = [];
   return d;
@@ -5374,21 +5739,27 @@ async function _plProcesarPagina(proy, arch, n, doc) {
     var lineas = await _plTexto(page, vp);
     var plano = lineas.map(function (l) { return l.t; }).join(' \n ');
     var geo = { escalas: _plEscalas(plano), w: Math.round(vp.width), h: Math.round(vp.height), polis: [] };
-    try { geo.polis = await _plPoligonos(page); } catch (eg) { console.warn('polígonos lámina ' + n + ':', eg); }
+    var olPag = null;
+    try { olPag = await page.getOperatorList(); } catch (eo) { console.warn('operadores lámina ' + n + ':', eo); }
+    try { if (olPag) geo.polis = await _plPoligonos(page, olPag); } catch (eg) { console.warn('polígonos lámina ' + n + ':', eg); }
+    try { if (olPag) geo.vec = PLV.analizar(PLV.extraerSegmentos(olPag, pdfjsLib.OPS, vp.transform), vp.width, vp.height); } catch (ev) { console.warn('líneas lámina ' + n + ':', ev); }
     fila.geo = geo;
     _plDetalle(key, nombre + ': preparando imágenes…');
-    var imgs = await _plImagenes(page);
+    var imgs = await _plImagenes(page), usaLineas = false;
+    try { if (geo.vec && PLV.sirve(geo.vec)) { imgs.push({ rotulo: 'Imagen ' + (imgs.length + 1) + ': la lámina aclarada con las LÍNEAS RECTAS DEL DIBUJO marcadas en colores y numeradas (G1, G2… y cadenas de cotas M1…)', b64: await _plImagenMarcada(page, geo.vec) }); usaLineas = true; } } catch (em) { console.warn('imagen de líneas lámina ' + n + ':', em); }
     var txt = lineas.map(function (l) { return '[' + l.x + ',' + l.y + (l.v ? ',v' : '') + '] ' + l.t; }).join('\n'), cortado = false;
     if (txt.length > PL_MAX_TEXTO) { txt = txt.slice(0, PL_MAX_TEXTO); cortado = true; }
     var cont = [];
     imgs.forEach(function (im) { cont.push({ type: 'text', text: im.rotulo + ':' }); cont.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: im.b64 } }); });
     cont.push({ type: 'text', text: 'Archivo: ' + arch.nombre + ' · lámina ' + n + ' de ' + arch.paginas + '\nEscalas halladas en el texto: ' + (geo.escalas.length ? geo.escalas.map(function (e) { return '1:' + e; }).join(', ') : 'ninguna') +
       '\nTEXTO VECTORIAL de la lámina (formato [x,y] texto; x,y de 0 a 1000 sobre la lámina, y=0 arriba; «v» = texto vertical)' + (cortado ? ' — SE CORTÓ por largo' : '') + ':\n' + (txt || '(la lámina no tiene texto vectorial; guíate por las imágenes)') +
+      (usaLineas ? '\n\nLÍNEAS MEDIDAS DEL DIBUJO (ver la última imagen; son rectas reales del PDF, con su largo exacto; NO tienes que medirlas):\n' + PLV.resumenTexto(geo.vec) +
+        '\nUsa estos números para llenar «grupos» y «escala_ref» como dice la regla 7C.' : '') +
       '\n\nDevuelve el JSON.' });
     _plDetalle(key, nombre + ': la IA está leyendo la lámina (' + imgs.length + ' imagen(es))…');
     var d = await _plLlamarIA(cont);
     d.v = PL_VERSION;
-    var vacia = !(d.losas.length || d.juntas.length || d.columnas.length || d.dovelas.length || d.notas.length);
+    var vacia = !(d.losas.length || d.juntas.length || d.columnas.length || d.columnas_estructurales.length || d.dovelas.length || d.notas.length);
     if (vacia && /^(otro|portada)$/i.test(String(d.lamina.tipo || 'otro'))) fila.estado = 'descartada';   // sin información de losas: se descarta sola
     fila.datos = d;
   } catch (e) { fila.estado = 'error'; fila.error = String((e && e.message) || e).slice(0, 300); fila.datos = null; }
@@ -5636,7 +6007,8 @@ function _plPantallaProyecto(root) {
   var ok = cnt('ok'), de = cnt('descartada') + cnt('omitida'), er = cnt('error'), pend = cnt('pend');
   var hayLectura = ok > 0, vieja = _plVersionVieja();
   var h = '<div class="pl"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px"><button class="btn2" onclick="plIr(\'lista\')">← Análisis</button>' +
-    (hayLectura ? '<button class="btn2" onclick="plImprimir()">🖨 Imprimir informe</button>' : '') + '</div>' +
+    (hayLectura ? '<button class="btn2" onclick="plImprimir()">🖨 Imprimir informe</button>' : '') +
+    (hayLectura ? '<button class="btn2" onclick="plExportar()" title="Guarda en un archivo lo que la IA leyó de cada lámina, para revisarlo y mejorar el lector">⬇ Descargar lectura (para revisión)</button>' : '') + '</div>' +
     '<h2>' + _plEsc(p.nombre) + '</h2><div class="sub">' + (p.cliente ? 'Cliente: ' + _plEsc(p.cliente) + ' · ' : '') + (p.archivos || []).length + ' PDF · ' + total + ' láminas</div>';
   if (_pl.leyendo) h += '<div class="enmarcha" id="pl-banner"><span class="pl-giro"></span> ' + _plEsc(g && g.total ? 'Leyendo láminas: ' + g.hechas + ' de ' + g.total : (g ? g.fase : 'Preparando…')) + '</div>';
   if (_pl.msg) h += '<div class="aviso">' + _plEsc(_pl.msg) + '</div>';
@@ -5660,7 +6032,7 @@ function _plPantallaProyecto(root) {
 }
 
 // ─────────────────────────────────────────── informe ──────────────────────
-var PL_MET = { cotas: 'suma de cotas', lista: 'conteo de ubicaciones', rotulo: 'rótulo del plano', geometria: 'medida en el dibujo', derivado: 'cálculo con datos del plano' };
+var PL_MET = { lineas: 'líneas medidas en el dibujo', cotas: 'suma de cotas', lista: 'conteo de ubicaciones', rotulo: 'rótulo del plano', geometria: 'medida en el dibujo', derivado: 'cálculo con datos del plano' };
 function _plMetTxt(m) { return (m || []).map(function (x) { return PL_MET[x] || x; }).join(' + '); }
 function _plChip(c) {
   return c === 'verde' ? '<span class="chip verde">✔ coinciden</span>' : c === 'rojo' ? '<span class="chip rojo">✖ no coinciden</span>' : c === 'gris' ? '<span class="chip gris">una sola fuente</span>' : '';
@@ -5753,29 +6125,54 @@ function _plInforme(p, pags, imprimir) {
     h += '<div class="tarj"><div style="font-weight:900;font-size:calc(15px*var(--fs,1))">' + _plEsc(L.nombre) + '</div><div class="fuente">' + _plEsc([L.nivel, L.ejes ? 'ejes ' + L.ejes : '', L.ubicacion].filter(Boolean).join(' · ')) + '</div>' +
       (cmp ? '<div class="rej" style="margin-top:8px">' + cmp + '</div>' : '') + '<div class="fuente" style="margin-top:6px">Láminas: ' + _plEsc(L.laminas.filter(function (x, i, a) { return a.indexOf(x) === i; }).join(' · ')) + '</div></div>';
   });
-  // tipos de junta según sus detalles (JT-01, JT-02…): qué es cada código, dónde se define y cuántos metros hay
-  if (R.tiposJunta.length) {
+  // ── JUNTAS: UNA tabla, UNA fila por junta o código (las láminas ya vienen unidas); no se muestran columnas sin ningún dato ──
+  (function () {
     var TJN = { blindada: 'Blindada (construcción con perfil metálico)', contraccion: 'Aserrada (corte de control)', construccion: 'Construcción sin perfil', aislamiento: 'Aislamiento', otra: 'Sin clasificar' };
-    h += '<div class="tarj"><b style="font-size:calc(14px*var(--fs,1))">Tipos de junta según los detalles de los planos</b><div class="fuente">Cada código de la planta se clasifica con su detalle; no por cómo se ve la línea.</div><table style="margin-top:6px"><thead><tr><th>Código</th><th>Tipo</th><th>Qué dice el detalle</th><th class="num">Metros en planta</th><th>Qué se hace</th></tr></thead><tbody>' + R.tiposJunta.map(function (t) {
-      return '<tr><td><b>' + _plEsc(t.cod) + '</b></td><td>' + (t.pendiente ? '<span class="chip rojo">por elegir</span>' : _plEsc(TJN[t.tipo] || t.tipo)) + (!t.definido && !t.pendiente ? '<div class="fuente">⚠ sin detalle: se tomó lo leído en la planta</div>' : '') + '</td><td class="fuente">' + _plEsc(t.desc || '—') + (t.lamina ? '<br>📄 ' + _plEsc(t.lamina) + (t.cita ? ' — «' + _plEsc(t.cita) + '»' : '') : '') + '</td><td class="num">' + (t.usada ? (t.ml > 0 ? fx(t.ml, 2) + ' ml' : (t.pend ? 'por elegir' : '—')) : '<span class="fuente">no se vio en planta</span>') + '</td><td>' + _plEsc(t.accion) + '</td></tr>';
-    }).join('') + '</tbody></table></div>';
-  }
-  // juntas: cuáles y cuántas, por tipo (solo los tipos que existen; solo las columnas con datos)
-  ['blindada', 'contraccion', 'construccion', 'aislamiento', 'otra'].filter(function (t) { return R.totJuntas[t]; }).forEach(function (t) {
-    var x = R.totJuntas[t], lst = x.lista;
-    var hayProf = lst.some(function (J) { return J.prof.estado === 'pendiente' || J.prof.valor != null; }), hayAn = lst.some(function (J) { return J.ancho.estado === 'pendiente' || J.ancho.valor != null; }), haySep = lst.some(function (J) { return J.sep.estado === 'pendiente' || J.sep.valor != null; });
-    h += '<div class="tarj"><div style="font-weight:900">Juntas ' + TJ[t].toLowerCase() + ': ' + x.n + ' · ' + fx(x.ml, 2) + ' ml' + (x.pend ? ' <span class="chip rojo">' + x.pend + ' por elegir</span>' : '') + (x.sinLargo ? ' <span class="chip amar">' + x.sinLargo + ' sin longitud en planos</span>' : '') + '</div>' + (TJ_NOTA[t] ? '<div class="fuente">' + TJ_NOTA[t] + '</div>' : '') +
-      '<table style="margin-top:6px"><thead><tr><th>Junta</th><th>Losa</th><th class="num">Longitud</th>' + (hayProf ? '<th class="num">Prof. de corte</th>' : '') + (hayAn ? '<th class="num">Ancho</th>' : '') + (haySep ? '<th class="num">Separación</th>' : '') + '<th>Detalle y fuente</th></tr></thead><tbody>' + lst.map(function (J) {
-        var cel = function (r, f) { return r.estado === 'pendiente' ? 'por elegir' : r.valor != null ? f(r.valor) : '—'; };
-        return '<tr><td><b>' + _plEsc(J.codigo || J.id || '—') + '</b><div class="fuente">' + _plEsc(J.ubicacion) + '</div></td><td>' + _plEsc(J.losa) + '</td><td class="num">' + cel(J.ml, function (v) { return fx(v, 2) + ' ml'; }) + (J.ml.estado === 'ok' && J.ml.conf === 'verde' ? _plChip('verde') : '') + (J.ml.op ? '<div class="fuente">' + _plEsc(J.ml.op) + '</div>' : '') + '</td>' +
-          (hayProf ? '<td class="num">' + cel(J.prof, function (v) { return fx(v, 1) + ' cm'; }) + (J.prof.op && J.prof.valor != null ? '<div class="fuente">' + _plEsc(J.prof.op) + '</div>' : '') + '</td>' : '') + (hayAn ? '<td class="num">' + cel(J.ancho, function (v) { return fx(v, 1) + ' mm'; }) + '</td>' : '') + (haySep ? '<td class="num">' + cel(J.sep, function (v) { return fx(v, 2) + ' m'; }) + '</td>' : '') +
-          '<td class="fuente">' + _plEsc(J.descripcion) + '<br>📄 ' + _plEsc(J.laminas[0]) + '</td></tr>';
+    var TIPOS = ['blindada', 'contraccion', 'construccion', 'aislamiento', 'otra'].filter(function (t) { return R.totJuntas[t]; });
+    var todas = []; TIPOS.forEach(function (t) { R.totJuntas[t].lista.forEach(function (J) { todas.push(J); }); });
+    var sinTrazo = R.tiposJunta.filter(function (c) { return !c.usada; });
+    if (!todas.length && !sinTrazo.length) return;
+    var tj = {}; R.tiposJunta.forEach(function (c) { tj[c.cod] = c; });
+    var hay = function (f) { return todas.some(f); };
+    var hayLin = hay(function (J) { return J.nLineas > 0; }), hayProf = hay(function (J) { return J.prof.estado === 'pendiente' || J.prof.valor != null; }), hayAn = hay(function (J) { return J.ancho.estado === 'pendiente' || J.ancho.valor != null; }), haySep = hay(function (J) { return J.sep.estado === 'pendiente' || J.sep.valor != null; });
+    var cel = function (r, f) { return r.estado === 'pendiente' ? '<span class="chip rojo">por elegir</span>' : r.valor != null ? f(r.valor) : '<span class="fuente">no indicado</span>'; };
+    var ncol = 4 + (hayLin ? 1 : 0) + (hayProf ? 1 : 0) + (hayAn ? 1 : 0) + (haySep ? 1 : 0);
+    var avisos = [];
+    h += '<div class="tarj"><b style="font-size:calc(14px*var(--fs,1))">Juntas</b><div class="fuente">Cada junta o código aparece una sola vez, con los datos de todas las láminas. El tipo lo define el detalle del código, no cómo se ve la línea. Si dos láminas dicen cosas distintas se muestran ambas en «Diferencias a elegir».</div>' +
+      '<table style="margin-top:6px"><thead><tr><th>Junta</th><th>Tipo</th>' + (hayLin ? '<th class="num">Líneas</th>' : '') + '<th class="num">Longitud</th>' + (hayProf ? '<th class="num">Prof. de corte</th>' : '') + (hayAn ? '<th class="num">Ancho</th>' : '') + (haySep ? '<th class="num">Separación</th>' : '') + '<th>Detalle y fuente</th></tr></thead><tbody>' +
+      TIPOS.map(function (t) {
+        var x = R.totJuntas[t];
+        return '<tr><td colspan="' + ncol + '" style="background:#f3f3f3"><b>' + _plEsc(TJ[t]) + ': ' + x.n + ' · ' + fx(x.ml, 2) + ' ml</b>' + (x.pend ? ' <span class="chip rojo">' + x.pend + ' por elegir</span>' : '') + (x.sinLargo ? ' <span class="chip amar">' + x.sinLargo + ' sin longitud en planos</span>' : '') + (TJ_NOTA[t] ? ' <span class="fuente">' + _plEsc(TJ_NOTA[t]) + '</span>' : '') + '</td></tr>' +
+          x.lista.map(function (J) {
+            var c = J.codigo ? tj[J.codigo] : null;
+            (J.avisos || []).forEach(function (a) { avisos.push('<b>' + _plEsc(J.codigo || J.id || 'Junta') + '</b>: la suma de cotas que se leyó da ' + fx(a.valor, 2) + ' ml, pero en el dibujo hay ' + a.lineas + ' línea(s) que suman ' + fx(a.medido, 2) + ' ml; se usó lo medido en el dibujo. (' + _plEsc(a.lamina) + ')'); });
+            if (J.rotulos > 0 && J.nLineas > J.rotulos * 1.25) avisos.push('<b>' + _plEsc(J.codigo || J.id) + '</b>: el dibujo trae ' + J.nLineas + ' líneas de este tipo y la lectura vio ' + J.rotulos + ' rótulos. No todas las líneas llevan rótulo; confirme que todas son de este código.');
+            if (J.escalaSupuesta) avisos.push('<b>' + _plEsc(J.codigo || J.id) + '</b>: el largo se calculó con la escala impresa del plano; si el PDF no está a tamaño de papel puede variar.');
+            return '<tr><td><b>' + _plEsc(J.codigo || J.id || '—') + '</b>' + (J.ubicacion ? '<div class="fuente">' + _plEsc(J.ubicacion) + '</div>' : '') + (J.losa && J.losaId !== 'GEN' ? '<div class="fuente">' + _plEsc(J.losa) + '</div>' : '') + '</td>' +
+              '<td>' + (c && c.pendiente ? '<span class="chip rojo">por elegir</span>' : _plEsc(TJN[J.tipo] || J.tipo)) + (J.sinDetalle ? '<div class="fuente">⚠ sin detalle: se tomó lo leído en la planta</div>' : '') + '</td>' +
+              (hayLin ? '<td class="num">' + (J.nLineas > 0 ? J.nLineas : '<span class="fuente">—</span>') + '</td>' : '') +
+              '<td class="num">' + cel(J.ml, function (v) { return fx(v, 2) + ' ml'; }) + (J.ml.estado === 'ok' && J.ml.conf === 'verde' ? _plChip('verde') : '') + (J.ml.op ? '<div class="fuente">' + _plEsc(J.ml.op) + '</div>' : '') + '</td>' +
+              (hayProf ? '<td class="num">' + cel(J.prof, function (v) { return fx(v, 1) + ' cm'; }) + (J.prof.op && J.prof.valor != null ? '<div class="fuente">' + _plEsc(J.prof.op) + '</div>' : '') + '</td>' : '') +
+              (hayAn ? '<td class="num">' + cel(J.ancho, function (v) { return fx(v, 1) + ' mm'; }) + '</td>' : '') + (haySep ? '<td class="num">' + cel(J.sep, function (v) { return fx(v, 2) + ' m'; }) + '</td>' : '') +
+              '<td class="fuente">' + _plEsc(J.descripcion || '') + '<br>📄 ' + _plEsc(J.laminas.filter(function (z, i, a) { return a.indexOf(z) === i; }).join(' · ')) + '</td></tr>';
+          }).join('');
+      }).join('') +
+      sinTrazo.map(function (c) { return '<tr><td><b>' + _plEsc(c.cod) + '</b></td><td>' + (c.pendiente ? '<span class="chip rojo">por elegir</span>' : _plEsc(TJN[c.tipo] || c.tipo)) + '</td>' + (hayLin ? '<td class="num">—</td>' : '') + '<td class="num"><span class="fuente">no se vio en planta</span></td>' + (hayProf ? '<td></td>' : '') + (hayAn ? '<td></td>' : '') + (haySep ? '<td></td>' : '') + '<td class="fuente">' + _plEsc(c.desc || '') + (c.lamina ? '<br>📄 ' + _plEsc(c.lamina) : '') + '</td></tr>'; }).join('') +
+      '</tbody></table>' + (avisos.length ? '<div class="aviso" style="margin-top:8px">' + avisos.map(function (x) { return '<div>⚠ ' + x + '</div>'; }).join('') + '</div>' : '') + '</div>';
+  })();
+  // columnas reales del proyecto (láminas estructurales)
+  if (R.columnasReales && R.columnasReales.total > 0) {
+    var CR = R.columnasReales;
+    h += '<div class="tarj"><b style="font-size:calc(14px*var(--fs,1))">Columnas del proyecto: ' + fx(CR.total, 0) + '</b><div class="fuente">Solo las columnas rotuladas en las láminas estructurales o de cimentación; no se cuentan círculos, burbujas de ejes ni símbolos de juntas.</div>' +
+      '<table style="margin-top:6px"><thead><tr><th>Tipo</th><th class="num">Cantidad</th><th>Dónde están y fuente</th></tr></thead><tbody>' + CR.tipos.map(function (E) {
+        return '<tr><td><b>' + _plEsc(E.tipo) + '</b></td><td class="num">' + (E.cant.estado === 'pendiente' ? '<span class="chip rojo">por elegir</span>' : E.cant.valor != null ? fx(E.cant.valor, 0) : '—') + (E.cant.estado === 'ok' && E.cant.conf === 'verde' ? _plChip('verde') : '') + '</td><td class="fuente">' + _plEsc(E.ubicLista.slice(0, 40).join(', ')) + (E.ubicLista.length > 40 ? '…' : '') + '<br>📄 ' + _plEsc(E.laminas[0]) + '</td></tr>';
       }).join('') + '</tbody></table></div>';
-  });
+  }
+  if (R.avisos && R.avisos.length) h += '<div class="aviso">' + R.avisos.map(function (x) { return '<div>⚠ ' + _plEsc(x) + '</div>'; }).join('') + '</div>';
   // columnas, rombos y círculos
   if (R.columnas.length) {
     h += '<div class="tarj"><b style="font-size:calc(14px*var(--fs,1))">Columnas con rombo o círculo de aislamiento</b><div class="fuente">Su contorno se abre (se corta) y se sella.</div><table style="margin-top:6px"><thead><tr><th>Forma</th><th>Posición</th><th>Medida</th><th class="num">Cantidad</th><th class="num">Contorno a abrir y sellar</th><th>Dónde están y fuente</th></tr></thead><tbody>' + R.columnas.map(function (K) {
-      return '<tr><td><b>' + _plEsc(K.forma) + '</b>' + (K.id ? '<div class="fuente">' + _plEsc(K.id) + '</div>' : '') + '</td><td>' + _plEsc(K.posicion === 'cuarto' ? 'Cuarto de columna (esquina)' : K.posicion === 'media' ? 'Media columna (borde o muro)' : K.posicion === 'completa' ? 'Columna completa' : 'No se indica') + '</td><td>' + _plEsc(K.dimension || 'No se indica') + '</td><td class="num">' + (K.cant.estado === 'pendiente' ? 'por elegir' : K.cant.valor != null ? fx(K.cant.valor, 0) : '—') + (K.cant.estado === 'ok' && K.cant.conf === 'verde' ? _plChip('verde') : '') + '</td><td class="num">' + (K.mlTotal != null ? fx(K.mlTotal, 2) + ' ml<div class="fuente">' + _plEsc(K.perim.op) + (K.perim.supuesto ? '<br>⚠ ' + _plEsc(K.perim.supuesto) : '') + '</div>' : '<span class="fuente">No se calcula</span>') + '</td><td class="fuente">' + _plEsc(K.ubicLista.slice(0, 30).join(', ')) + (K.ubicLista.length > 30 ? '…' : '') + '<br>📄 ' + _plEsc(K.laminas[0]) + '</td></tr>';
+      return '<tr><td><b>' + _plEsc(K.forma) + '</b>' + (K.id ? '<div class="fuente">' + _plEsc(K.id) + '</div>' : '') + '</td><td>' + _plEsc(K.posicion === 'cuarto' ? 'Cuarto de columna (esquina)' : K.posicion === 'media' ? 'Media columna (borde o muro)' : K.posicion === 'completa' ? 'Columna completa' : 'No se indica') + '</td><td>' + _plEsc(K.dimension || (K.perim && K.perim.tipico ? 'No indicada: se usó el valor típico (' + fx(1.5, 2) + ' m por lado)' : 'No se indica')) + '</td><td class="num">' + (K.cant.estado === 'pendiente' ? 'por elegir' : K.cant.valor != null ? fx(K.cant.valor, 0) : '—') + (K.cant.estado === 'ok' && K.cant.conf === 'verde' ? _plChip('verde') : '') + '</td><td class="num">' + (K.mlTotal != null ? fx(K.mlTotal, 2) + ' ml<div class="fuente">' + _plEsc(K.perim.op) + (K.perim.supuesto ? '<br>⚠ ' + _plEsc(K.perim.supuesto) : '') + '</div>' : '<span class="fuente">No se calcula</span>') + '</td><td class="fuente">' + _plEsc(K.ubicLista.slice(0, 30).join(', ')) + (K.ubicLista.length > 30 ? '…' : '') + (K.descartadas && K.descartadas.length ? '<div style="color:#7a4b00">⚠ ' + K.descartadas.length + ' ubicación(es) descartadas: no son columnas según las láminas estructurales (' + _plEsc(K.descartadas.slice(0, 8).join(', ')) + ')</div>' : '') + '<br>📄 ' + _plEsc(K.laminas[0]) + '</td></tr>';
     }).join('') + '</tbody></table></div>';
   }
   var aisl = R.aislantes;
@@ -5834,13 +6231,24 @@ function _plInforme(p, pags, imprimir) {
   }
   return h;
 }
+// Descarga lo que la IA leyó de cada lámina (más las medidas del dibujo) para poder revisar el lector contra cantidades conocidas.
+function plExportar() {
+  var p = _pl.proy; if (!p) return;
+  var pags = _plListaPaginas().map(function (x) { return { archivo: x.archivo, nombre: x.archivoNombre || '', pagina: x.pagina, estado: x.estado, error: x.error || null, datos: x.datos || null, geo: x.geo || null }; });
+  var obj = { formato: 'concre-lectura-planos', lector: PL_VERSION, modelo: PL_MODELO, creado: new Date().toISOString(),
+    proyecto: { nombre: p.nombre, cliente: p.cliente || '', archivos: (p.archivos || []).map(function (a) { return { id: a.id, nombre: a.nombre, paginas: a.paginas, bytes: a.bytes }; }), decisiones: p.decisiones || {} }, paginas: pags };
+  var blob = new Blob([JSON.stringify(obj)], { type: 'application/json' }), url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url; a.download = 'lectura_' + String(p.nombre || 'proyecto').replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 40) + '.json';
+  document.body.appendChild(a); a.click(); document.body.removeChild(a); setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+  toast('Lectura descargada: ' + a.download);
+}
 function plImprimir() {
   var p = _pl.proy; if (!p) return;
   var cuerpo = _plInforme(p, _plListaPaginas(), true);
   var w = window.open('', '_blank'); if (!w) { toast('El navegador bloqueó la ventana: permita ventanas emergentes.'); return; }
   w.document.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Informe de lectura de planos — ' + _plEsc(p.nombre) + '</title><style>' + PL_CSS +
     'body{font-family:Arial,sans-serif;margin:0;color:#111}.pl{max-width:none;padding:18px}.pl .btn,.pl .btn2{display:none}.pl details>summary{list-style:none}@media print{.pl h3{page-break-after:avoid}.pl .tarj{page-break-inside:avoid}}' +
-    '</style></head><body><div class="pl"><div style="border-bottom:3px solid #E31837;padding-bottom:8px;margin-bottom:10px"><div style="font-size:calc(24px*var(--fs,1));font-weight:900;letter-spacing:1px">CON<span style="color:#E31837">C</span>RE</div><div style="font-size:calc(13px*var(--fs,1));font-weight:700">Informe de lectura de planos — ' + _plEsc(p.nombre) + (p.cliente ? ' · ' + _plEsc(p.cliente) : '') + '</div><div class="fuente">Generado: ' + new Date().toLocaleDateString('es-CR') + ' · Elaborado por CONCRE</div></div>' + cuerpo +
+    '</style></head><body><div class="pl"><div style="border-bottom:3px solid #E31837;padding-bottom:8px;margin-bottom:10px"><div style="font-size:calc(24px*var(--fs,1));font-weight:900;letter-spacing:1px">CON<span style="color:#E31837">C</span>RE</div><div style="font-size:13px;font-weight:700">Informe de lectura de planos — ' + _plEsc(p.nombre) + (p.cliente ? ' · ' + _plEsc(p.cliente) : '') + '</div><div class="fuente">Generado: ' + new Date().toLocaleDateString('es-CR') + ' · Elaborado por CONCRE</div></div>' + cuerpo +
     '<div class="fuente" style="margin-top:16px;border-top:1px solid #ccc;padding-top:8px">Cantidades tomadas de los planos suministrados, sin desperdicios. Los datos que no aparecen en los planos no se asumieron. Este informe no sustituye la revisión de un profesional responsable.</div></div></body></html>');
   w.document.close(); setTimeout(function () { try { w.focus(); w.print(); } catch (e) { /* el usuario puede imprimir a mano */ } }, 400);
 }
