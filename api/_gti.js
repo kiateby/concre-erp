@@ -125,6 +125,13 @@ async function sbSubir(bucket, ruta, contenido, tipo) {
   return ruta;
 }
 
+// Baja un archivo del bucket privado (con la llave de servicio). Devuelve un Buffer.
+async function sbBajar(bucket, ruta) {
+  const r = await fetch(SB_URL + '/storage/v1/object/' + bucket + '/' + ruta, { headers: { 'apikey': SB_KEY, 'Authorization': 'Bearer ' + SB_KEY } });
+  if (!r.ok) { const t = await r.text(); throw new Error('storage bajar ' + ruta + ' ' + r.status + ': ' + t.slice(0, 120)); }
+  return Buffer.from(await r.arrayBuffer());
+}
+
 // ── Credenciales de GTI, por empresa ────────────────────────────────────────
 // El sufijo sale del id de la empresa en fact_empresas: 'concre' →
 // GTI_USUARIO_CONCRE. Si falta alguna, se dice cuál, sin imprimir su valor.
@@ -329,6 +336,6 @@ async function llamarGTI(cred, met, opciones) {
 
 module.exports = {
   SIMULADOR,
-  sbGet, sbPatch, sbInsert, sbSubir,
+  sbGet, sbPatch, sbInsert, sbSubir, sbBajar,
   credenciales, variablesDeUsuario, sinSecretos, llamarGTI, baseDocumentos,
 };

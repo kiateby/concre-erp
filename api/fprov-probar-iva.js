@@ -151,11 +151,39 @@ module.exports = async function handler(req, res) {
       catch (e) { return res.status(200).json({ ok: false, ambiente: AMBIENTE, paso: 'entrar', error: G.sinSecretos(String(e.message || e)) }); }
       if (!ent.ok) return res.status(200).json({ ok: false, ambiente: AMBIENTE, paso: 'entrar', motivo: ent.motivo, http: ent.http || null, id_usado: usaIdPropio ? 'GTI_PORTAL_ID_' + suf : 'el usuario del API (GTI_USUARIO_' + suf + ')',
         pista: usaIdPropio ? null : 'Si el portal pide la cédula y no el correo, cree en Vercel la variable GTI_PORTAL_ID_' + suf + ' con el número de identificación y vuelva a intentar.' });
-      let lectura, salio = false;
+      let lectura, salio = false, carga = null, bandeja = null, htmlFinal = null, urlFinal = null;
       try { lectura = await PT.leerAceptacion(AMBIENTE, ent.ses); }
       catch (e) { lectura = { error: G.sinSecretos(String(e.message || e)) }; }
-      if (lectura && lectura.html) { salio = await PT.salir(ent.ses, lectura.html); delete lectura.html; }
-      return res.status(200).json({ ok: !!(lectura && lectura.es_la_pantalla), ambiente: AMBIENTE, paso: 'leer_aceptacion', id_usado: usaIdPropio ? 'GTI_PORTAL_ID_' + suf : 'el usuario del API', sesion_cerrada: salio, pantalla: lectura });
+      htmlFinal = lectura && lectura.html; urlFinal = lectura && lectura.url;
+      // paso 2 (solo si se pide): cargar el XML+PDF de UNA factura recibida al portal de PRUEBAS y buscarla en la bandeja. No acepta.
+      //   &portal=cargar&clave=<50 dígitos>
+      if (String(req.query.portal) === 'cargar' && lectura && lectura.es_la_pantalla) {
+        try {
+          const clave = String(req.query.clave || '').replace(/\D/g, '');
+          const q = 'empresa_id=eq.' + encodeURIComponent(empresaId) + (clave ? '&clave=eq.' + encodeURIComponent(clave) : '&estado=eq.Pendiente&order=creado.asc') + '&limit=1';
+          const rec = (await G.sbGet('fprov_recibidas', q))[0];
+          if (!rec) carga = { ok: false, motivo: 'No se encontró la factura recibida.' };
+          else {
+            const arch = rec.archivos || {};
+            if (!arch.xml || !arch.xml.ruta) carga = { ok: false, motivo: 'La factura no tiene el XML guardado.' };
+            else {
+              const xml = await G.sbBajar('fact-comprobantes', arch.xml.ruta);
+              const pdf = arch.pdf && arch.pdf.ruta ? await G.sbBajar('fact-comprobantes', arch.pdf.ruta) : null;
+              const nom = String(rec.clave);
+              const c = await PT.cargarDocumento(ent.ses, htmlFinal, urlFinal, { nombre: nom + '.xml', contenido: xml }, pdf ? { nombre: nom + '.pdf', contenido: pdf } : null);
+              carga = { ok: c.ok, http: c.http, mensajes_del_portal: c.mensajes, factura: { proveedor: rec.emisor_nombre, consecutivo: rec.consecutivo, total: rec.total }, subio_pdf: !!pdf };
+              if (c.html) { htmlFinal = c.html; urlFinal = c.url || urlFinal; }
+              const hoy = hoyCR().split('-').reverse().join('-');
+              const b = await PT.buscarBandeja(ent.ses, htmlFinal, urlFinal, 0, '01-11-2026', hoy);
+              bandeja = { ok: b.ok, http: b.http, pendientes: b.filas, sin_documentos: b.sin_documentos, mensajes_del_portal: b.mensajes };
+              if (b.html) { htmlFinal = b.html; urlFinal = b.url || urlFinal; }
+            }
+          }
+        } catch (e) { carga = { ok: false, error: G.sinSecretos(String(e.message || e)) }; }
+      }
+      if (htmlFinal) salio = await PT.salir(ent.ses, htmlFinal, urlFinal);
+      if (lectura) { delete lectura.html; delete lectura.url; }
+      return res.status(200).json({ ok: !!(lectura && lectura.es_la_pantalla) && (carga ? carga.ok !== false : true), ambiente: AMBIENTE, paso: carga ? 'cargar' : 'leer_aceptacion', id_usado: usaIdPropio ? 'GTI_PORTAL_ID_' + suf : 'el usuario del API', sesion_cerrada: salio, carga, bandeja_pendientes: bandeja, pantalla: carga ? undefined : lectura });
     }
 
     // Etapa D (parte 2): ¿existe otro método de GTI para las confirmaciones? Solo lectura de la ayuda de GTI y pedidos de prueba a PRUEBAS.

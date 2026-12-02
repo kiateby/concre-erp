@@ -122,12 +122,12 @@ async function entrar(ambiente, id, clave) {
   return { ok: true, ses, paginaInicio: res };
 }
 
-async function salir(ses, html) {
+async function salir(ses, html, urlPagina) {
   try {
     const boton = /__doPostBack\('(ctl00\$lbtnCerraSesion[^']*)'/i.exec(html || '');
     if (!boton) return false;
     const cuerpo = cuerpoDeFormulario(html, { __EVENTTARGET: boton[1], __EVENTARGUMENT: '' });
-    await pedir(ses, accionDelFormulario(html, ses.base + '/'), { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: cuerpo }, 2);
+    await pedir(ses, accionDelFormulario(html, urlPagina || (ses.base + '/')), { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: cuerpo }, 2);
     return true;
   } catch (e) { return false; }
 }
@@ -140,7 +140,7 @@ async function leerAceptacion(ambiente, ses) {
   const selects = {}; const re = /<select\b[^>]*name\s*=\s*"([^"]+)"[^>]*>([\s\S]*?)<\/select>/gi; let m;
   while ((m = re.exec(r.html))) { const ops = []; const ro = /<option\b[^>]*value\s*=\s*"([^"]*)"[^>]*>([\s\S]*?)<\/option>/gi; let o; while ((o = ro.exec(m[2])) && ops.length < 8) ops.push(decodificar(o[1]) + ':' + textoVisible(o[2])); selects[decodificar(m[1]).replace(/^ctl00\$ContentPlaceHolder1\$/, '')] = ops; }
   return {
-    http: r.status, ruta: r.url.replace(ses.base, ''),
+    http: r.status, ruta: r.url.replace(ses.base, ''), url: r.url,
     es_la_pantalla: /Aceptaci[oó]n de Documentos/i.test(r.html) && /txtNombreEmisor/i.test(r.html),
     botones: nombresCortos(campos.filter((c) => c.tipo === 'submit' || c.tipo === 'button')),
     campos_de_texto: nombresCortos(campos.filter((c) => c.tipo === 'text')),
@@ -153,4 +153,73 @@ async function leerAceptacion(ambiente, ses) {
   };
 }
 
-module.exports = { BASES, entrar, salir, leerAceptacion, pedir, camposDelFormulario, cuerpoDeFormulario, accionDelFormulario, textoVisible, nuevaSesion, guardarCookies, atributo };
+
+// ── Mensajes que el portal muestra en ventanitas (openPopupMsg('I', 'texto')) ──
+function mensajesDelPortal(html) {
+  const out = []; const re = /openPopupMsg\w*\(([^;]*?)\)\s*;/g; let m;
+  while ((m = re.exec(html)) && out.length < 6) {
+    const arg = m[1].replace(/'\s*\+\s*String\.fromCharCode\((\d+)\)\s*\+\s*'/g, (x, n) => String.fromCharCode(Number(n)));
+    const partes = []; const rq = /'((?:[^'\\]|\\.)*)'/g; let q;
+    while ((q = rq.exec(arg))) partes.push(decodificar(q[1]));
+    if (partes.length) out.push({ tipo: partes[0], texto: partes.slice(1).join(' ').slice(0, 300) });
+  }
+  return out;
+}
+
+// ── Cuerpo multipart (para subir archivos) ──
+function multipart(campos, archivos) {
+  const b = '----concre' + Math.random().toString(16).slice(2) + Date.now().toString(16);
+  const partes = [];
+  const esc = (t) => String(t).replace(/"/g, '%22').replace(/[\r\n]/g, ' ');
+  for (const k of Object.keys(campos)) partes.push(Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="' + esc(k) + '"\r\n\r\n' + campos[k] + '\r\n', 'utf8'));
+  for (const a of archivos) {
+    partes.push(Buffer.from('--' + b + '\r\nContent-Disposition: form-data; name="' + esc(a.campo) + '"; filename="' + esc(a.nombre || '') + '"\r\nContent-Type: ' + (a.tipo || 'application/octet-stream') + '\r\n\r\n', 'utf8'));
+    if (a.contenido && a.contenido.length) partes.push(Buffer.from(a.contenido));
+    partes.push(Buffer.from('\r\n', 'utf8'));
+  }
+  partes.push(Buffer.from('--' + b + '--\r\n', 'utf8'));
+  return { tipo: 'multipart/form-data; boundary=' + b, cuerpo: Buffer.concat(partes) };
+}
+
+// Campos ordinarios del formulario (sin botones ni archivos) como objeto
+function camposComoObjeto(html, cambios) {
+  const o = {};
+  for (const c of camposDelFormulario(html)) { if (['submit', 'button', 'image', 'file', 'reset'].includes(c.tipo) || c.valor === null) continue; o[c.nombre] = c.valor; }
+  return Object.assign(o, cambios || {});
+}
+const nombreDe = (html, parte, tipos) => (camposDelFormulario(html).find((c) => new RegExp(parte, 'i').test(c.nombre) && (!tipos || tipos.includes(c.tipo))) || {}).nombre;
+
+// ── Cargar un documento recibido (XML + PDF) — «Cargar documentos» del portal ──
+// Es un envío completo del formulario (el botón es PostBackTrigger), con los dos archivos.
+async function cargarDocumento(ses, html, urlPagina, xml, pdf) {
+  const btn = nombreDe(html, 'btnAplicarCarga', ['submit']), fx = nombreDe(html, 'floArchXML', ['file']), fp = nombreDe(html, 'floArchPDF', ['file']);
+  if (!btn || !fx) return { ok: false, motivo: 'La pantalla cambió: no se encontró el botón o el campo del XML para cargar.' };
+  const campos = camposComoObjeto(html, { [btn]: 'Cargar Documento' });
+  const archivos = [{ campo: fx, nombre: xml.nombre, tipo: 'text/xml', contenido: xml.contenido }];
+  if (fp) archivos.push({ campo: fp, nombre: pdf ? pdf.nombre : '', tipo: 'application/pdf', contenido: pdf ? pdf.contenido : null });
+  for (const c of camposDelFormulario(html)) if (c.tipo === 'file' && c.nombre !== fx && c.nombre !== fp) archivos.push({ campo: c.nombre, nombre: '', contenido: null });
+  const mp = multipart(campos, archivos);
+  const r = await pedir(ses, accionDelFormulario(html, urlPagina), { method: 'POST', headers: { 'Content-Type': mp.tipo, Referer: urlPagina }, body: mp.cuerpo, timeout: 20000 });
+  return { ok: r.status === 200, http: r.status, mensajes: mensajesDelPortal(r.html), html: r.html, url: r.url };
+}
+
+// ── Buscar en la bandeja (Pendiente 0 · Aceptados 1 · Parcial 2 · Rechazados 3) ──
+const filasDeLaBandeja = (html) => {
+  const filas = []; const rt = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi; let m;
+  while ((m = rt.exec(html)) && filas.length < 40) {
+    const celdas = []; const rc = /<td\b[^>]*>([\s\S]*?)<\/td>/gi; let c;
+    while ((c = rc.exec(m[1]))) celdas.push(textoVisible(c[1]).slice(0, 90));
+    if (celdas.length >= 6 && /\d{15,}/.test(celdas.join(' '))) { const chk = /<input\b[^>]*type\s*=\s*"checkbox"[^>]*name\s*=\s*"([^"]+)"|<input\b[^>]*name\s*=\s*"([^"]+)"[^>]*type\s*=\s*"checkbox"/i.exec(m[1]); filas.push({ casilla: chk ? decodificar(chk[1] || chk[2]) : null, celdas }); }
+  }
+  return filas;
+};
+async function buscarBandeja(ses, html, urlPagina, estado, desde, hasta) {
+  const btn = nombreDe(html, 'imbtnBuscar', ['submit']), fe = nombreDe(html, 'ddlEstado', ['select']), fd = nombreDe(html, 'txtFechaDesde', ['text']), fh = nombreDe(html, 'txtFechaHasta', ['text']);
+  if (!btn || !fe) return { ok: false, motivo: 'La pantalla cambió: no se encontró el botón Buscar.' };
+  const cambios = { [fe]: String(estado) }; if (fd && desde) cambios[fd] = desde; if (fh && hasta) cambios[fh] = hasta;
+  const cuerpo = cuerpoDeFormulario(html, cambios, { nombre: btn, valor: 'Buscar' });
+  const r = await pedir(ses, accionDelFormulario(html, urlPagina), { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: urlPagina }, body: cuerpo, timeout: 15000 });
+  return { ok: r.status === 200, http: r.status, filas: filasDeLaBandeja(r.html), mensajes: mensajesDelPortal(r.html), sin_documentos: /No se han cargado documentos/i.test(r.html), html: r.html, url: r.url };
+}
+
+module.exports = { BASES, entrar, salir, leerAceptacion, cargarDocumento, buscarBandeja, mensajesDelPortal, multipart, filasDeLaBandeja, pedir, camposDelFormulario, cuerpoDeFormulario, accionDelFormulario, textoVisible, nuevaSesion, guardarCookies, atributo };
