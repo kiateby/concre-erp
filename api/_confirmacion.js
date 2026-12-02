@@ -4,7 +4,7 @@
 //
 // El manual de GTI trae los códigos (Tabla 1) pero NO los campos de cada uno. Se descubren probando en el GTI de
 // PRUEBAS (/api/fprov-probar-iva?confirmacion=5…): GTI dice qué falta y se agrega. Lo aprendido hasta ahora (1-dic-2026):
-//   · exige el apartado Medios de Pago  · exige al menos una línea de detalle (Lineas)
+//   · exige el apartado Medios de Pago · exige al menos una línea de detalle (Lineas) · exige el nodo Impuestos en la línea
 // Por eso el documento se arma con el mismo armador de las facturas (P.armar): una línea resumen con el monto de la
 // factura recibida, sus Totales y el Receptor (= el proveedor), y se le cambia TipoDoc y se le agrega la Referencia
 // a la clave de 50 dígitos de la factura que se confirma.
@@ -52,6 +52,9 @@ function armarConfirmacion(tipo, rec, emp, variante, opc) {
   const d = cuerpo.Documentos[0];
 
   d.Encabezado.TipoDoc = Number(tipo);
+  // GTI exige el nodo de Impuestos en la línea de toda confirmación (prueba del 1-dic-2026: «Los Impuestos son obligatorios»);
+  // una factura sin IVA lo lleva con tarifa exenta, que es la que va con TotalServExento en los totales.
+  for (const l of d.Lineas) if (!l.Impuestos) l.Impuestos = [{ CodigoImp: P.IMP_IVA, PorcentajeImp: 0, MontoImp: 0, CodigoTarifa: P.TARIFA_EXENTA }];
   // El armador exige correo para una venta; aquí el «receptor» es el proveedor y NO se le debe mandar nada desde GTI
   if (d.Encabezado.Receptor) { delete d.Encabezado.Receptor.Correo; delete d.Encabezado.Receptor.Copia; }
   d.Referencia = {
