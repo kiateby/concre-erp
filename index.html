@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261202110146';
+var APP_BUILD='20261202114326';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -20119,7 +20119,7 @@ function renderLiqSinLigar(){
   var kAnt=_liqAnteriorPeriodo(base), kSig=_liqSiguientePeriodo(base);
   var subs=getLiqSubs()||[], subSel=LIQ_SUB?subs.filter(function(x){return x.id===LIQ_SUB;}):subs;
   var filas=[];
-  [kAnt,kSig].forEach(function(k){
+  [kAnt,base,kSig].forEach(function(k){
     if(!k) return;
     subSel.forEach(function(sb){
       var pd=(getLiqData(sb.id)||{})[k]; if(!pd) return;
@@ -20128,9 +20128,9 @@ function renderLiqSinLigar(){
   });
   filas.sort(function(a,b){return a.k.localeCompare(b.k)||String(a.pr.fecha||'').localeCompare(String(b.pr.fecha||''));});
   window._liqVecFilas=filas.map(function(x){return {sid:x.sub.id,k:x.k,pid:x.pr.id};});
-  if(tit) tit.textContent='Proyectos de la quincena anterior ('+kAnt+') y de la siguiente ('+kSig+') a la que está viendo ('+base+')';
+  if(tit) tit.textContent='Proyectos de la quincena anterior ('+kAnt+'), la que está viendo ('+base+') y la siguiente ('+kSig+')';
   if(sub) sub.textContent=(LIQ_SUB?'Subcontratista: '+((subs.find(function(x){return x.id===LIQ_SUB;})||{}).nombre||'')+'. ':'Todos los subcontratistas. ')+'Elija a qué quincena va el proyecto y pulse «Mover». Las quincenas cerradas no admiten cambios: ábralas primero.';
-  if(!filas.length){ lst.innerHTML='<div style="color:var(--text3);font-size:calc(12px*var(--fs,1));padding:6px 0">Esas dos quincenas no tienen proyectos.</div>'; return; }
+  if(!filas.length){ lst.innerHTML='<div style="color:var(--text3);font-size:calc(12px*var(--fs,1));padding:6px 0">Esas tres quincenas no tienen proyectos.</div>'; return; }
   lst.innerHTML='<div style="overflow-x:auto"><table class="atbl" style="width:100%"><thead><tr><th>Quincena</th><th>Encargado</th><th>Fecha</th><th>Proyecto</th><th>Tipo</th><th style="text-align:right">A depositar</th><th>Mover a</th><th></th></tr></thead><tbody>'+filas.map(function(x,i){
     var cerr=!!(x.pd.cerrada||x.pd.pagado), opts=_liqKeysAlrededor(base,2,2), c;
     try{ c=calcProject(x.pr); }catch(e){ c={aDepositar:0}; }
@@ -20138,7 +20138,7 @@ function renderLiqSinLigar(){
       var adm=_liqDestinoAdmite(x.sub.id,k), pd=(getLiqData(x.sub.id)||{})[k];
       return '<option value="'+k+'"'+(adm.ok?'':' disabled')+'>'+k+(adm.ok?(pd&&(pd.proyectos||[]).length?' · abierta':' · nueva'):' · cerrada')+'</option>';
     }).join('')+'</select>';
-    return '<tr><td style="white-space:nowrap">'+(cerr?(x.pd.pagado?'✅ ':'🔒 '):'🟡 ')+x.k+'</td><td>'+escHtml(x.sub.nombre||'')+'</td><td style="white-space:nowrap">'+formatDate(parseDate(x.pr.fecha))+'</td><td style="font-weight:700">'+escHtml(x.pr.nombre||'—')+'</td><td style="font-size:calc(11px*var(--fs,1))">'+escHtml(x.pr.tipoNombre||'')+'</td><td style="text-align:right;font-family:var(--cond)">'+fmt(c.aDepositar||0)+'</td><td>'+sel+'</td><td>'+(cerr?'<span style="font-size:calc(11px*var(--fs,1));color:var(--text3)">Quincena cerrada</span>':'<button class="liq-new-pill" onclick="liqMoverDesdeTabla('+i+')">Mover</button>')+'</td></tr>';
+    return '<tr'+(x.k===base?' style="background:rgba(37,99,235,.06)"':'')+'><td style="white-space:nowrap">'+(cerr?(x.pd.pagado?'✅ ':'🔒 '):'🟡 ')+x.k+(x.k===base?' <span style="font-size:calc(9.5px*var(--fs,1));font-weight:800;color:var(--blue)">viendo</span>':'')+'</td><td>'+escHtml(x.sub.nombre||'')+'</td><td style="white-space:nowrap">'+formatDate(parseDate(x.pr.fecha))+'</td><td style="font-weight:700">'+escHtml(x.pr.nombre||'—')+'</td><td style="font-size:calc(11px*var(--fs,1))">'+escHtml(x.pr.tipoNombre||'')+'</td><td style="text-align:right;font-family:var(--cond)">'+fmt(c.aDepositar||0)+'</td><td>'+sel+'</td><td>'+(cerr?'<span style="font-size:calc(11px*var(--fs,1));color:var(--text3)">Quincena cerrada</span>':'<button class="liq-new-pill" onclick="liqMoverDesdeTabla('+i+')">Mover</button>')+'</td></tr>';
   }).join('')+'</tbody></table></div>';
 }
 // Mueve un proyecto de una quincena a cualquier otra (conserva id y todos sus datos; solo cambia la quincena)
