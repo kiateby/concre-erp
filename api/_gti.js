@@ -213,7 +213,11 @@ function credenciales(empresaId, ambiente, usuarioId) {
 // La bitácora la lee la aplicación, o sea el navegador.
 function sinSecretos(obj) {
   const malas = /^(usuario|user|username|clave|password|pass|token|secret|authorization|pusuario|pclave|purl|url)$/i;
+  // GTI, cuando no encuentra un método (404), repite en el mensaje la dirección completa de la consulta,
+  // y esa dirección lleva pUsuario y pClave. Se tapan también DENTRO de los textos (descubierto el 1-dic-2026).
+  const enUrl = /((?:^|[?&;\s'"])p?(?:usuario|clave|token|password)=)[^&\s'"\\]*/gi;
   function limpiar(v) {
+    if (typeof v === 'string') return v.replace(enUrl, '$1···');
     if (Array.isArray(v)) return v.map(limpiar);
     if (v && typeof v === 'object') {
       const o = {};
