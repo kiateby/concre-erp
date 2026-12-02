@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261201190000';
+var APP_BUILD='20261202080000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -6953,10 +6953,10 @@ function fprovSubPermitida(sesion, sub) {
   return fs[sub] === true;
 }
 
-var _fpv = { root: null, empresas: [], empId: null, sub: null, config: {}, edit: {}, filas: [], cargando: false, error: '', prueba: null, ocupado: '' };
+var _fpv = { root: null, empresas: [], empId: null, sub: null, config: {}, edit: {}, filas: [], cargando: false, error: '', prueba: null, ocupado: '', correo: null, lecturaMsg: null };
 var FPV_ESTADOS = {
   'Por validar': 'amar', 'Pendiente': 'amar', 'Enviada': 'azul', 'Aceptada': 'verde',
-  'Rechazada': 'rojo', 'Error': 'rojo', 'En espera: empresa no activa': 'gris',
+  'Rechazada': 'rojo', 'Error': 'rojo', 'En espera: empresa no activa': 'gris', 'Sin aceptación de Hacienda': 'gris',
 };
 
 function _fpvSes() { return (typeof SESSION !== 'undefined' && SESSION) ? SESSION : {}; }
@@ -7012,6 +7012,9 @@ async function _fpvCargarFilas() {
   var r = await q;
   if (r.error) throw _fpvFalta(r.error);
   _fpv.filas = r.data || [];
+  if (tabla === 'fprov_recibidas' && _fpvEsSA()) {   // por dónde va la lectura del correo (solo la ve el superadmin)
+    try { var c = await DB.from('fprov_correo_estado').select('*').eq('id', 'principal').limit(1); _fpv.correo = (c.data && c.data[0]) || null; } catch (e) { _fpv.correo = null; }
+  }
 }
 
 function initFprov(rootId) {
@@ -7053,7 +7056,7 @@ function _fpvMonto(f) {
 function fpvRender() {
   var root = _fpv.root; if (!root) return;
   var vis = _fpvSubsVisibles(), sa = _fpvEsSA();
-  var h = '<div class="fpv"><h2>🧾 Facturas de Proveedores <span class="chip amar">Etapa C</span></h2>' +
+  var h = '<div class="fpv"><h2>🧾 Facturas de Proveedores <span class="chip amar">Etapa D</span></h2>' +
     '<div class="sub">Registro de las facturas que reciben nuestras empresas: las electrónicas que llegan por correo y las de régimen simplificado escaneadas con el teléfono.</div>';
   if (!vis.length) {
     root.innerHTML = h + '<div class="aviso">Esta pestaña no tiene ninguna subpestaña habilitada para su usuario. Pídale al superadmin que se la active.</div></div>'; return;
@@ -7076,6 +7079,137 @@ function fpvRender() {
   root.innerHTML = h + '</div>';
 }
 
+
+// ───────────── Electrónicas recibidas (Etapa D) ─────────────
+// Feriados de Costa Rica para contar días hábiles. DEBE ser igual a FERIADOS de api/_recibir.js (las pruebas lo comprueban).
+var FPV_FERIADOS = ['2026-01-01', '2026-04-02', '2026-04-03', '2026-04-11', '2026-05-01', '2026-07-25', '2026-08-02', '2026-08-15', '2026-08-31', '2026-09-15', '2026-12-01', '2026-12-25',
+  '2027-01-01', '2027-03-25', '2027-03-26', '2027-04-11', '2027-05-01', '2027-07-25', '2027-08-02', '2027-08-15', '2027-08-31', '2027-09-15', '2027-12-01', '2027-12-25'];
+function _fpvSumarDias(f, n) { var d = new Date(f + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+function _fpvEsHabil(f) { var d = new Date(f + 'T00:00:00Z').getUTCDay(); return d !== 0 && d !== 6 && FPV_FERIADOS.indexOf(f) < 0; }
+function _fpvHoyCR() { return new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 10); }
+// Días hábiles que faltan desde hoy hasta el límite (0 = hoy es el último día; negativo = ya pasó)
+function _fpvHabilesRestantes(limite, hoy) {
+  hoy = hoy || _fpvHoyCR();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(limite || ''))) return null;
+  if (limite === hoy) return 0;
+  var sentido = limite > hoy ? 1 : -1, n = 0, d = hoy;
+  for (var i = 0; i < 800 && d !== limite; i++) { d = _fpvSumarDias(d, sentido); if (_fpvEsHabil(d)) n += sentido; }
+  return n;
+}
+var FPV_MESES_CORTOS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+function _fpvFechaLarga(f) { f = String(f || '').slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(f) ? Number(f.slice(8, 10)) + '-' + FPV_MESES_CORTOS[Number(f.slice(5, 7)) - 1] + '-' + f.slice(0, 4) : ''; }
+function _fpvPlazoHtml(f) {
+  if (f.estado !== 'Pendiente' && f.estado !== 'En espera: empresa no activa') return '<span style="color:#555">—</span>';
+  var d = _fpvHabilesRestantes(f.fecha_limite); if (d == null) return '';
+  var cuando = _fpvFechaLarga(f.fecha_limite), clase = 'verde', txt;
+  if (d < 0) { clase = 'rojo'; txt = 'Venció hace ' + (-d) + (d === -1 ? ' día hábil' : ' días hábiles'); }
+  else if (d === 0) { clase = 'rojo'; txt = 'Hoy es el último día'; }
+  else { clase = d <= 3 ? 'amar' : 'verde'; txt = 'Faltan ' + d + (d === 1 ? ' día hábil' : ' días hábiles'); }
+  return '<span class="chip ' + clase + '">' + _fpvEsc(txt) + '</span><div class="sub" style="margin:2px 0 0;font-size:.85em">Plazo: ' + _fpvEsc(cuando) + '</div>';
+}
+function _fpvChipRec(est) {
+  var nom = est === 'Pendiente' ? 'Por aceptar' : est;
+  return '<span class="chip ' + (FPV_ESTADOS[est] || 'gris') + '">' + _fpvEsc(nom) + '</span>' +
+    (est === 'Sin aceptación de Hacienda' ? '<div class="sub" style="margin:2px 0 0;font-size:.85em">Hacienda aún no le aceptó la factura al proveedor. No cuenta hasta que llegue o usted la apruebe.</div>' : '') +
+    (est === 'En espera: empresa no activa' ? '<div class="sub" style="margin:2px 0 0;font-size:.85em">Se podrá aceptar cuando la empresa esté activa en GTI.</div>' : '');
+}
+function _fpvArchivosRec(f) {
+  var a = f.archivos || {}, d = (a.drive && typeof a.drive === 'object') ? a.drive : {}, h = [];
+  function link(id, txt) { return '<a href="https://drive.google.com/file/d/' + encodeURIComponent(id) + '/view" target="_blank" rel="noopener">' + txt + '</a>'; }
+  if (d.pdf) h.push(link(d.pdf, '📄 PDF')); else if (a.pdf) h.push('<span title="Guardado; se copia a Drive en la próxima revisión">📄 PDF…</span>');
+  if (d.xml) h.push(link(d.xml, '🗎 XML')); else if (a.xml) h.push('<span title="Guardado; se copia a Drive en la próxima revisión">🗎 XML…</span>');
+  if (d.respuesta) h.push(link(d.respuesta, '✔ Hacienda'));
+  return h.join('<br>') || '<span style="color:#555">—</span>';
+}
+function _fpvRecibidasHtml(e) {
+  var h = '', c = _fpv.correo, lm = _fpv.lecturaMsg;
+  h += '<div class="tarj"><b>📥 Correo de facturas</b>' +
+    '<div class="sub" style="margin:4px 0 8px">Se revisa solo, y aquí se puede revisar a mano. Solo se guardan los correos con una factura electrónica válida a nombre de una de nuestras empresas y con la aceptación de Hacienda; lo demás se ignora sin tocar el correo.' +
+    (c ? '<br>Última revisión: <b>' + (c.revisado_en ? _fpvEsc(new Date(c.revisado_en).toLocaleString('es-CR')) : 'todavía ninguna') + '</b>' +
+      (c.resumen ? ' · ' + (c.resumen.guardadas || 0) + ' guardadas, ' + (c.resumen.n_ignorados || 0) + ' ignoradas' + (c.resumen.pendientes ? ', ' + c.resumen.pendientes + ' por revisar' : '') : '') +
+      '<br>Se leen solo los correos que llegaron desde el <b>' + _fpvEsc(new Date(c.desde).toLocaleDateString('es-CR')) + '</b>.' : '') + '</div>' +
+    '<button class="btn2" onclick="fpvRevisarCorreo()"' + (_fpv.ocupado === 'correo' ? ' disabled' : '') + '>' + (_fpv.ocupado === 'correo' ? 'Revisando…' : '📥 Revisar el correo ahora') + '</button> ' +
+    '<button class="btn2" onclick="fpvProbarLectura()"' + (_fpv.ocupado === 'lectura' ? ' disabled' : '') + ' title="Lee los últimos correos con XML y le dice qué haría con cada uno. No guarda nada.">' + (_fpv.ocupado === 'lectura' ? 'Leyendo…' : '🔎 Probar lectura (no guarda nada)') + '</button>' +
+    (lm ? '<div class="' + (lm.ok ? 'bien' : 'aviso') + '" style="margin-top:8px">' + lm.html + '</div>' : '') +
+    (c && c.resumen && (c.resumen.ignorados || []).length ? '<details style="margin-top:8px"><summary>Ver lo que se ignoró en la última revisión (' + c.resumen.ignorados.length + (c.resumen.n_ignorados > c.resumen.ignorados.length ? ' de ' + c.resumen.n_ignorados : '') + ')</summary><div class="sub" style="margin-top:6px">' +
+      c.resumen.ignorados.map(function (x) { return '• ' + _fpvEsc(x.de) + ' — «' + _fpvEsc(x.asunto) + '»: ' + _fpvEsc(x.motivo); }).join('<br>') + '</div></details>' : '') +
+    '</div>';
+  if (!_fpv.filas.length) {
+    return h + '<div class="tarj"><b>Todavía no hay facturas electrónicas recibidas de ' + _fpvEsc(e.nombre_comercial) + '.</b>' +
+      '<div class="sub" style="margin:6px 0 0">Aparecen solas cuando llega al correo de facturas una factura de un proveedor con su XML y la aceptación de Hacienda. Para comprobar que la lectura funciona, use «🔎 Probar lectura».</div></div>';
+  }
+  h += '<div class="tarj"><div class="sub" style="margin:0 0 8px">Cada factura se puede aceptar, aceptar parcialmente o rechazar ante Hacienda dentro del plazo (los primeros 8 días hábiles del mes siguiente). Esa parte llega en la próxima etapa; por ahora aquí se ven y se cuentan los días.</div>' +
+    '<table><thead><tr><th>Fecha</th><th>Proveedor</th><th>Documento</th><th class="num">Monto</th><th>Plazo para aceptar</th><th>Estado</th><th>Archivos</th></tr></thead><tbody>' +
+    _fpv.filas.map(function (f) {
+      var tipo = { FE: 'Factura', NC: 'Nota de crédito', ND: 'Nota de débito' }[f.tipo_doc] || 'Factura';
+      return '<tr><td>' + _fpvFecha(f.fecha_emision || f.creado) + '</td>' +
+        '<td>' + _fpvEsc(f.emisor_nombre || '') + '<div class="sub" style="margin:2px 0 0;font-size:.85em">Cédula ' + _fpvEsc(f.emisor_cedula || '') + '</div></td>' +
+        '<td>' + _fpvEsc(tipo) + '<div class="sub" style="margin:2px 0 0;font-size:.85em">N° ' + _fpvEsc(String(f.consecutivo || '').replace(/^0+/, '') || 's/n') + '</div></td>' +
+        '<td class="num">' + _fpvMonto(f) + '</td><td>' + _fpvPlazoHtml(f) + '</td>' +
+        '<td>' + _fpvChipRec(f.estado) + (f.estado === 'Sin aceptación de Hacienda' ? '<div style="margin-top:4px"><button class="btn2" onclick="fpvAprobarRecibida(\'' + _fpvEsc(f.id) + '\')">✅ Aprobar de todos modos</button></div>' : '') + '</td>' +
+        '<td>' + _fpvArchivosRec(f) + '</td></tr>';
+    }).join('') + '</tbody></table></div>';
+  return h;
+}
+async function _fpvLlamarDiario(cuerpo) {
+  var cab = { 'Content-Type': 'application/json' };
+  if (window.__ERP_TOKEN) cab['Authorization'] = 'Bearer ' + window.__ERP_TOKEN;
+  var r = await fetch('/api/fprov-diario', { method: 'POST', headers: cab, body: JSON.stringify(cuerpo), cache: 'no-store' });
+  var j = {}; try { j = await r.json(); } catch (e) { }
+  j._status = r.status; return j;
+}
+function _fpvFaltaLectura(j) {
+  if (j._status === 404 || (j._status === 400 && /desconocida/.test(j.error || ''))) return 'Falta subir a GitHub la versión nueva de la carpeta api (fprov-diario.js y _recibir.js).';
+  if (j.falta === 'delegacion') return 'Google todavía no deja leer el correo. Falta autorizar el permiso de LECTURA (gmail.readonly) en la delegación en todo el dominio, como se hizo con el de envío. ' + _fpvEsc(j.error || '');
+  if (j.falta === 'gmail_api') return 'La API de Gmail no está activada en el proyecto de Google Cloud.';
+  if (j.falta === 'FPROV_CORREO_REMITENTE') return 'Falta la variable FPROV_CORREO_REMITENTE en Vercel.';
+  return '';
+}
+async function fpvRevisarCorreo() {
+  if (!_fpvEsSA()) return;
+  _fpv.ocupado = 'correo'; _fpv.lecturaMsg = null; fpvRender();
+  try {
+    var j = await _fpvLlamarDiario({ accion: 'recibir' }), amable = _fpvFaltaLectura(j), r = j.resultado || {};
+    if (amable) _fpv.lecturaMsg = { ok: false, html: '⚠ ' + amable };
+    else if (!j.ok && !j.resultado) _fpv.lecturaMsg = { ok: false, html: '❌ ' + _fpvEsc(j.error || ('No se pudo revisar (' + j._status + ').')) };
+    else {
+      var partes = [(r.guardadas || 0) + ' guardada' + (r.guardadas === 1 ? '' : 's') + (r.sin_aceptacion ? ' (' + r.sin_aceptacion + ' sin aceptación de Hacienda)' : ''), (r.actualizadas || 0) + ' actualizada' + (r.actualizadas === 1 ? '' : 's'), (r.n_ignorados || 0) + ' ignorada' + (r.n_ignorados === 1 ? '' : 's')];
+      if (r.pendientes) partes.push(r.pendientes + ' por revisar en la próxima vuelta');
+      var errs = (r.errores || []).slice(0, 4);
+      _fpv.lecturaMsg = { ok: !errs.length, html: (errs.length ? '⚠ Revisé el correo, con avisos: ' : '✅ Listo. ') + _fpvEsc(partes.join(' · ')) + (errs.length ? '<br>⚠ ' + errs.map(_fpvEsc).join('<br>⚠ ') : '') };
+    }
+    try { await _fpvCargarFilas(); } catch (e) { }
+  } catch (e) { _fpv.lecturaMsg = { ok: false, html: 'No se pudo hablar con el servidor: ' + _fpvEsc(e.message || e) }; }
+  _fpv.ocupado = ''; fpvRender();
+}
+async function fpvProbarLectura() {
+  if (!_fpvEsSA()) return;
+  _fpv.ocupado = 'lectura'; _fpv.lecturaMsg = null; fpvRender();
+  try {
+    var j = await _fpvLlamarDiario({ accion: 'probar_lectura', dias: 30, max: 6 }), amable = _fpvFaltaLectura(j);
+    if (amable) _fpv.lecturaMsg = { ok: false, html: '⚠ ' + amable };
+    else if (!j.ok) _fpv.lecturaMsg = { ok: false, html: '❌ ' + _fpvEsc(j.error || ('No se pudo leer (' + j._status + ').')) };
+    else if (!(j.correos || []).length) _fpv.lecturaMsg = { ok: true, html: '✅ La lectura funciona (se entró al correo ' + _fpvEsc(j.buzon) + '), pero en los últimos 30 días no hay correos con un XML adjunto.' };
+    else _fpv.lecturaMsg = { ok: true, html: '✅ La lectura funciona (correo ' + _fpvEsc(j.buzon) + '). Esto es lo que se haría con los últimos correos con XML — <b>no se guardó nada</b>:' +
+      '<div class="sub" style="margin-top:6px">' + j.correos.map(function (c) {
+        var g = (c.guardaria || []).map(function (x) { return '&nbsp;&nbsp;✔ GUARDARÍA ' + _fpvEsc(x.tipo) + ' N° ' + _fpvEsc(String(x.consecutivo || '').replace(/^0+/, '')) + ' de ' + _fpvEsc(x.proveedor || '') + ' para ' + _fpvEsc(x.empresa) + ' (' + (x.moneda === 'USD' ? '$' : '₡') + Number(x.total || 0).toLocaleString('es-CR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ') → ' + _fpvEsc(x.estado === 'Pendiente' ? 'Por aceptar' : x.estado) + (x.limite ? ', plazo ' + _fpvEsc(_fpvFechaLarga(x.limite)) : ''); });
+        var i = (c.ignoraria || []).map(function (m) { return '&nbsp;&nbsp;✖ IGNORARÍA: ' + _fpvEsc(m); });
+        return '<div style="margin-bottom:6px"><b>' + _fpvEsc(c.de) + '</b> — «' + _fpvEsc(c.asunto) + '» (' + _fpvEsc(String(c.fecha || '').slice(0, 10)) + ')<br>' + g.concat(i).join('<br>') + '</div>';
+      }).join('') + '</div>' };
+  } catch (e) { _fpv.lecturaMsg = { ok: false, html: 'No se pudo hablar con el servidor: ' + _fpvEsc(e.message || e) }; }
+  _fpv.ocupado = ''; fpvRender();
+}
+async function fpvAprobarRecibida(id) {
+  if (!_fpvEsSA()) return;
+  var f = (_fpv.filas || []).find(function (x) { return x.id === id; }); if (!f) return;
+  if (!confirm('Esta factura de ' + (f.emisor_nombre || 'un proveedor') + ' (N° ' + String(f.consecutivo || '').replace(/^0+/, '') + ') no trae la aceptación de Hacienda al proveedor.\n\n¿Aprobarla de todos modos para que entre a la lista de facturas por aceptar?\n\nQuedará anotado quién la aprobó.')) return;
+  try {
+    var j = await _fpvLlamarDiario({ accion: 'aprobar_recibida', id: id });
+    if (!j.ok) { alert('No se pudo aprobar: ' + (j.error || ('error ' + j._status))); return; }
+    await _fpvCargarFilas(); fpvRender(); toast('✅ Factura aprobada');
+  } catch (e) { alert('No se pudo hablar con el servidor: ' + (e.message || e)); }
+}
+
 function _fpvListaHtml(sa) {
   var e = _fpvEmpresa();
   if (!e) return '<div class="aviso">Ninguna empresa está activa todavía en GTI.</div>';
@@ -7087,13 +7221,14 @@ function _fpvListaHtml(sa) {
     h += '<div class="aviso">ℹ La carpeta de Drive de esta empresa todavía no se ha creado. Se hace en ⚙ Configuración.</div>';
   if (!simp && !sa)
     return h + '<div class="tarj">Las facturas electrónicas llegan solas por correo y las ve el superadmin.</div>';
+  if (!simp) return h + _fpvRecibidasHtml(e);
   if (simp) h += '<div class="fila"><button class="btn" onclick="fpvEscanear()">📷 Escanear factura</button><span class="sub" style="margin:0">Factura en papel de un proveedor del régimen simplificado.</span></div>';
   if (simp) h += '<div class="fila"><b>📊 Excel del mes:</b><input type="month" value="' + _fpvEsc(_fpv.mesExcel || _fpvMesActual()) + '" onchange="_fpv.mesExcel=this.value" style="padding:6px;border:1.5px solid #bbb;border-radius:8px"> ' +
     '<button class="btn2" onclick="fpvDescargarExcel()"' + (_fpv.ocupado === 'excel' ? ' disabled' : '') + '>' + (_fpv.ocupado === 'excel' ? 'Preparando…' : '📥 Descargar Excel') + '</button>' +
     '<span class="sub" style="margin:0">' + (sa ? 'Todas las facturas del mes.' : 'Las facturas del mes que usted escaneó.') + ' El del mes en curso también se guarda solo en Drive.</span></div>';
   if (!_fpv.filas.length) {
     return h + '<div class="tarj"><b>Todavía no hay facturas ' + (simp ? 'de régimen simplificado' : 'electrónicas recibidas') + ' de ' + _fpvEsc(e.nombre_comercial) + '.</b>' +
-      (simp ? '' : '<div class="sub" style="margin:6px 0 0">La lectura automática del correo llega en la Etapa D.</div>') + '</div>';
+      '</div>';
   }
   h += '<div class="tarj"><table><thead><tr><th>Fecha</th><th>Proveedor</th><th>Consecutivo</th><th class="num">Monto</th>' + (simp ? '<th>Categoría</th>' : '') +
     '<th>Estado</th>' + (simp ? '<th>Emitida por</th>' : '') + (sa && simp ? '<th>Subida por</th>' : '') + (simp ? '<th></th>' : '') + '</tr></thead><tbody>' +
