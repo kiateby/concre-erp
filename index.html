@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261202080000';
+var APP_BUILD='20261202081000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -7144,7 +7144,7 @@ function _fpvRecibidasHtml(e) {
       var tipo = { FE: 'Factura', NC: 'Nota de crédito', ND: 'Nota de débito' }[f.tipo_doc] || 'Factura';
       return '<tr><td>' + _fpvFecha(f.fecha_emision || f.creado) + '</td>' +
         '<td>' + _fpvEsc(f.emisor_nombre || '') + '<div class="sub" style="margin:2px 0 0;font-size:.85em">Cédula ' + _fpvEsc(f.emisor_cedula || '') + '</div></td>' +
-        '<td>' + _fpvEsc(tipo) + '<div class="sub" style="margin:2px 0 0;font-size:.85em">N° ' + _fpvEsc(String(f.consecutivo || '').replace(/^0+/, '') || 's/n') + '</div></td>' +
+        '<td>' + _fpvEsc(tipo) + '<div class="sub" style="margin:2px 0 0;font-size:.85em">N° ' + _fpvEsc(String(f.consecutivo || '') || 's/n') + '</div></td>' +
         '<td class="num">' + _fpvMonto(f) + '</td><td>' + _fpvPlazoHtml(f) + '</td>' +
         '<td>' + _fpvChipRec(f.estado) + (f.estado === 'Sin aceptación de Hacienda' ? '<div style="margin-top:4px"><button class="btn2" onclick="fpvAprobarRecibida(\'' + _fpvEsc(f.id) + '\')">✅ Aprobar de todos modos</button></div>' : '') + '</td>' +
         '<td>' + _fpvArchivosRec(f) + '</td></tr>';
@@ -7192,7 +7192,7 @@ async function fpvProbarLectura() {
     else if (!(j.correos || []).length) _fpv.lecturaMsg = { ok: true, html: '✅ La lectura funciona (se entró al correo ' + _fpvEsc(j.buzon) + '), pero en los últimos 30 días no hay correos con un XML adjunto.' };
     else _fpv.lecturaMsg = { ok: true, html: '✅ La lectura funciona (correo ' + _fpvEsc(j.buzon) + '). Esto es lo que se haría con los últimos correos con XML — <b>no se guardó nada</b>:' +
       '<div class="sub" style="margin-top:6px">' + j.correos.map(function (c) {
-        var g = (c.guardaria || []).map(function (x) { return '&nbsp;&nbsp;✔ GUARDARÍA ' + _fpvEsc(x.tipo) + ' N° ' + _fpvEsc(String(x.consecutivo || '').replace(/^0+/, '')) + ' de ' + _fpvEsc(x.proveedor || '') + ' para ' + _fpvEsc(x.empresa) + ' (' + (x.moneda === 'USD' ? '$' : '₡') + Number(x.total || 0).toLocaleString('es-CR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ') → ' + _fpvEsc(x.estado === 'Pendiente' ? 'Por aceptar' : x.estado) + (x.limite ? ', plazo ' + _fpvEsc(_fpvFechaLarga(x.limite)) : ''); });
+        var g = (c.guardaria || []).map(function (x) { return '&nbsp;&nbsp;✔ GUARDARÍA ' + _fpvEsc(x.tipo) + ' N° ' + _fpvEsc(String(x.consecutivo || '')) + ' de ' + _fpvEsc(x.proveedor || '') + ' para ' + _fpvEsc(x.empresa) + ' (' + (x.moneda === 'USD' ? '$' : '₡') + Number(x.total || 0).toLocaleString('es-CR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ') → ' + _fpvEsc(x.estado === 'Pendiente' ? 'Por aceptar' : x.estado) + (x.limite ? ', plazo ' + _fpvEsc(_fpvFechaLarga(x.limite)) : ''); });
         var i = (c.ignoraria || []).map(function (m) { return '&nbsp;&nbsp;✖ IGNORARÍA: ' + _fpvEsc(m); });
         return '<div style="margin-bottom:6px"><b>' + _fpvEsc(c.de) + '</b> — «' + _fpvEsc(c.asunto) + '» (' + _fpvEsc(String(c.fecha || '').slice(0, 10)) + ')<br>' + g.concat(i).join('<br>') + '</div>';
       }).join('') + '</div>' };
@@ -7202,7 +7202,7 @@ async function fpvProbarLectura() {
 async function fpvAprobarRecibida(id) {
   if (!_fpvEsSA()) return;
   var f = (_fpv.filas || []).find(function (x) { return x.id === id; }); if (!f) return;
-  if (!confirm('Esta factura de ' + (f.emisor_nombre || 'un proveedor') + ' (N° ' + String(f.consecutivo || '').replace(/^0+/, '') + ') no trae la aceptación de Hacienda al proveedor.\n\n¿Aprobarla de todos modos para que entre a la lista de facturas por aceptar?\n\nQuedará anotado quién la aprobó.')) return;
+  if (!confirm('Esta factura de ' + (f.emisor_nombre || 'un proveedor') + ' (N° ' + String(f.consecutivo || '') + ') no trae la aceptación de Hacienda al proveedor.\n\n¿Aprobarla de todos modos para que entre a la lista de facturas por aceptar?\n\nQuedará anotado quién la aprobó.')) return;
   try {
     var j = await _fpvLlamarDiario({ accion: 'aprobar_recibida', id: id });
     if (!j.ok) { alert('No se pudo aprobar: ' + (j.error || ('error ' + j._status))); return; }
