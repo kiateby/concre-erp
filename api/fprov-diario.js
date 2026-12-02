@@ -51,7 +51,7 @@ function filasExcel(filas, categorias) {
     const usd = String(f.moneda || 'CRC').toUpperCase() === 'USD', monto = f.monto_total == null ? null : Number(f.monto_total);
     return [String(f.fecha_factura || '').slice(0, 10), f.proveedor_nombre || '', f.proveedor_nombre_comercial || '', f.proveedor_cedula || '', f.consecutivo || '',
       nombreCat(f.categoria), usd ? 'USD' : 'CRC', usd ? null : monto, usd ? monto : null, f.estado || '', f.gti_consecutivo || '',
-      emisorTxt(f), f.usuario_nombre || '', REGIMEN[f.regimen_estado] || '',
+      emisorTxt(f), f.usuario_nombre || '', REGIMEN[f.regimen_estado] || 'Simplificado',   // las anteriores a la detección no traen el dato, pero esta lista ES de régimen simplificado
       (f.estado === 'Rechazada' || f.estado === 'Error') ? String(f.hacienda_mensaje || f.emision_error || '').slice(0, 300) : ''];
   });
 }
