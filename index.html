@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261202081003';
+var APP_BUILD='20261202081004';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -4452,25 +4452,54 @@ var PLV = (function () {
     return null;
   }
 
-  // metros de los grupos / líneas indicados: «G3» = todo el grupo, «G3.2» = solo esa línea (sin repetir nada)
+  // metros de los grupos / líneas indicados: «G3» = todo el grupo, «G3.2» = solo esa línea (sin repetir nada).
+  // Si la IA señala una línea de un grupo de trazo fino y claro (ejes) y encima de ella va una junta de trazo grueso
+  // (misma posición), se mide la junta: así pasa cuando la junta se dibuja sobre un eje y el eje la tapa en la imagen.
   function medir(vec, ids, esc) {
     if (!vec || !esc) return null;
-    var vistos = {}, n = 0, pt = 0, partes = [], hechoGrupo = {}, omitidos = [];
+    var vistos = {}, n = 0, pt = 0, partes = [], hechoGrupo = {}, omitidos = [], contada = {}, mapeadas = [];
+    function porId(gid) { return (vec.grupos || []).filter(function (x) { return x.id === gid; })[0]; }
+    function suma(g, k) {   // cuenta la línea k (0..n-1) de g una sola vez
+      var cl = g.id + '.' + (k + 1); if (contada[cl]) return 0; contada[cl] = 1;
+      var r = g.runs[k]; n += 1; pt += (r[2] - r[1]); partes.push({ id: cl, n: 1, m: (r[2] - r[1]) * esc.mmPorPt / 1000 }); return 1;
+    }
+    function encima(gClaro, k) {   // línea gruesa (no clara) en la misma posición que la línea k de un grupo claro
+      var r = gClaro.runs[k]; if (!r) return null; var mejor = null;
+      (vec.grupos || []).forEach(function (g) {
+        if (g.claro || g.o !== gClaro.o) return;
+        g.runs.forEach(function (q, i) {
+          if (Math.abs(q[0] - r[0]) > 2.5) return;
+          var ov = Math.min(q[2], r[2]) - Math.max(q[1], r[1]); if (ov < 0.5 * Math.min(q[2] - q[1], r[2] - r[1])) return;
+          if (!mejor) mejor = { g: g, k: i };
+        });
+      });
+      return mejor;
+    }
     (ids || []).forEach(function (raw) {
       var id = String(raw || '').toUpperCase().replace(/\s/g, ''), m = /^(G\d+)(?:\.(\d+))?$/.exec(id);
       if (!m || vistos[id]) return; vistos[id] = 1;
-      var g = (vec.grupos || []).filter(function (x) { return x.id === m[1]; })[0];
-      if (!g || hechoGrupo[g.id]) return;
-      if (g.claro) { omitidos.push(id); return; }   // trazo fino y claro = ejes o relleno, no juntas
-      if (m[2]) {
-        var r = g.runs[parseInt(m[2], 10) - 1]; if (!r) return;
-        n += 1; pt += (r[2] - r[1]); partes.push({ id: id, n: 1, m: (r[2] - r[1]) * esc.mmPorPt / 1000 });
-      } else {
-        hechoGrupo[g.id] = 1; n += g.n; pt += g.totalPt; partes.push({ id: id, n: g.n, m: g.totalPt * esc.mmPorPt / 1000, truncado: g.runs.length < g.n });
+      var g = porId(m[1]); if (!g) return;
+      if (g.claro) {   // trazo fino y claro = ejes o relleno: no son juntas, salvo que una junta gruesa vaya justo encima
+        if (!m[2]) { omitidos.push(id); return; }
+        var k0 = parseInt(m[2], 10) - 1, enc = encima(g, k0);
+        if (enc) { if (suma(enc.g, enc.k)) mapeadas.push(id + '→' + enc.g.id + '.' + (enc.k + 1)); } else omitidos.push(id);
+        return;
+      }
+      if (hechoGrupo[g.id]) return;
+      if (m[2]) { var k = parseInt(m[2], 10) - 1; if (!g.runs[k]) return; suma(g, k); }
+      else {
+        // todo el grupo: las líneas que ya se contaron una por una no se repiten
+        hechoGrupo[g.id] = 1;
+        g.runs.forEach(function (r, k) { suma(g, k); });
+        if (g.runs.length < g.n) { var faltan = g.n - g.runs.length; n += faltan; pt += g.totalPt - g.runs.reduce(function (t, r) { return t + (r[2] - r[1]); }, 0); partes.push({ id: g.id + ' (resto)', n: faltan, truncado: true }); }
       }
     });
     if (!n) return null;
-    return { n: n, m: pt * esc.mmPorPt / 1000, partes: partes, omitidos: omitidos };
+    // los ids se agrupan para el texto: «G1.1, G1.2, G1.3» → «G1» cuando son todas las del grupo
+    var porG = {}; partes.forEach(function (x) { var q = /^(G\d+)\.\d+$/.exec(x.id); if (q) (porG[q[1]] = porG[q[1]] || []).push(x); });
+    var etiquetas = [], vis = {};
+    partes.forEach(function (x) { var q = /^(G\d+)\.\d+$/.exec(x.id); if (q) { var g = porId(q[1]); if (g && porG[q[1]].length === g.runs.length && g.runs.length === g.n) { if (!vis[q[1]]) { vis[q[1]] = 1; etiquetas.push(q[1]); } return; } } etiquetas.push(x.id); });
+    return { n: n, m: pt * esc.mmPorPt / 1000, partes: etiquetas.map(function (e) { return { id: e }; }), lineas: partes, omitidos: omitidos, mapeadas: mapeadas };
   }
 
   // dibujo de las líneas marcadas sobre una imagen (para la IA): se usa en el navegador con un canvas 2D ya con la lámina pintada
@@ -4483,6 +4512,7 @@ var PLV = (function () {
       ctx.fillStyle = c; ctx.fillRect(x - tw / 2, y - th / 2, tw, th); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText(txt, x, y);
     }
     (vec.grupos || []).forEach(function (g, i) {
+      if (g.claro) return;   // los ejes (trazo fino y claro) no se marcan: tapaban a las juntas dibujadas encima
       var c = COLORES[i % COLORES.length]; ctx.strokeStyle = c; ctx.lineWidth = Math.max(3, 2.2 * e);
       ctx.globalAlpha = 0.85;
       g.runs.forEach(function (r) { trazo(g.o, r[0], r[1], r[2]); });
@@ -4502,7 +4532,7 @@ var PLV = (function () {
     if (!vec) return '';
     var lin = [], mayor = Math.max(vec.w, vec.h);
     (vec.grupos || []).forEach(function (g) {
-      lin.push(g.id + (g.n <= 12 ? ' (líneas ' + g.id + '.1 a ' + g.id + '.' + g.n + ')' : '') + (g.claro ? ' [trazo fino y claro: normalmente ejes o relleno, no juntas]' : '') + ': ' + g.n + ' línea(s) ' + (g.o === 'H' ? 'horizontales' : 'verticales') + ', largo ' + (g.minPt === g.maxPt ? Math.round(g.maxPt / mayor * 100) + ' % de la lámina' : 'entre ' + Math.round(g.minPt / mayor * 100) + ' y ' + Math.round(g.maxPt / mayor * 100) + ' % de la lámina'));
+      lin.push(g.id + (g.n <= 12 ? ' (líneas ' + g.id + '.1 a ' + g.id + '.' + g.n + ')' : '') + (g.claro ? ' [trazo fino y claro = ejes: NO son juntas, no los uses; si una junta va dibujada encima de un eje, la junta aparece en su propio grupo]' : '') + ': ' + g.n + ' línea(s) ' + (g.o === 'H' ? 'horizontales' : 'verticales') + ', largo ' + (g.minPt === g.maxPt ? Math.round(g.maxPt / mayor * 100) + ' % de la lámina' : 'entre ' + Math.round(g.minPt / mayor * 100) + ' y ' + Math.round(g.maxPt / mayor * 100) + ' % de la lámina'));
     });
     if (vec.contorno) lin.push('El contorno de la losa (rectángulo cerrado) ya se descartó solo y no aparece en los grupos; las juntas que el dibujo corta a poca distancia del borde se extendieron hasta él.');
     (vec.cadenas || []).forEach(function (c) { lin.push(c.id + ': cadena de ' + c.n + ' tramos iguales seguidos (' + (c.o === 'H' ? 'horizontal' : 'vertical') + ', línea de cotas)'); });
@@ -5009,12 +5039,37 @@ var PLM = (function () {
       var q = num(x.cantidad); if (q != null && q > 0) E.decl.push({ valor: q, metodo: 'rotulo', lamina: o.lamina, cita: x.cita || '' });
       E.laminas.push(o.lamina); if (!E.cita && x.cita) E.cita = x.cita;
     });
-    var colEst = Object.keys(cEst).map(function (k) {
-      var E = cEst[k], n = Object.keys(E.ubic).length, ob = [];
-      E.ubicLista = Object.keys(E.ubic).map(function (u) { return E.ubic[u]; });
-      if (n > 0) ob.push({ valor: n, metodo: 'lista', lamina: E.laminas[0], op: n + ' ubicaciones listadas: ' + E.ubicLista.slice(0, 12).join(', ') + (n > 12 ? '…' : ''), cita: E.cita });
-      ob = ob.concat(E.decl);
-      E.cant = resolver('CE:' + k, 'cant', 'Cantidad de columnas ' + E.tipo, ob, 0.0001, 'Columnas', function (v) { return fx(v, 0) + ' und'; }, MAY);
+    // Dos láminas pueden nombrar distinto a las MISMAS columnas (P1 en la cimentación, A1 en la planta de columnas): si sus ubicaciones
+    // coinciden (≥ 60 % y al menos 3) y vienen de láminas distintas, son un solo tipo y se cuentan UNA vez (unión de ubicaciones).
+    var clases = [];
+    Object.keys(cEst).forEach(function (k) {
+      var E = cEst[k], nE = Object.keys(E.ubic).length, hit = null;
+      if (nE > 0) clases.forEach(function (C) {
+        if (hit) return;
+        var nC = Object.keys(C.ubic).length, comunes = 0;
+        Object.keys(E.ubic).forEach(function (u) { if (C.ubic[u]) comunes++; });
+        var otraLamina = E.laminas.every(function (l) { return C.laminas.indexOf(l) < 0; });
+        if (otraLamina && comunes >= 3 && comunes >= 0.6 * Math.min(nE, nC)) hit = C;
+      });
+      if (hit) {
+        hit.tipos.push(E.tipo); Object.keys(E.ubic).forEach(function (u) { hit.ubic[u] = hit.ubic[u] || E.ubic[u]; (hit.en[u] = hit.en[u] || {})[E.laminas[0]] = 1; E.laminas.forEach(function (l) { hit.en[u][l] = 1; }); });
+        hit.decl = hit.decl.concat(E.decl); E.laminas.forEach(function (l) { if (hit.laminas.indexOf(l) < 0) hit.laminas.push(l); }); if (!hit.cita && E.cita) hit.cita = E.cita;
+      } else {
+        var C2 = { tipos: [E.tipo], ubic: {}, en: {}, decl: E.decl.slice(), laminas: E.laminas.filter(function (l, i, a) { return a.indexOf(l) === i; }), cita: E.cita };
+        Object.keys(E.ubic).forEach(function (u) { C2.ubic[u] = E.ubic[u]; C2.en[u] = {}; E.laminas.forEach(function (l) { C2.en[u][l] = 1; }); });
+        clases.push(C2);
+      }
+    });
+    var colEst = clases.map(function (C, ci) {
+      var n = Object.keys(C.ubic).length, ob = [], E = { tipo: C.tipos.join(' = '), ubic: C.ubic, laminas: C.laminas, cita: C.cita, equivalentes: C.tipos.length > 1 ? C.tipos.slice() : [] };
+      E.ubicLista = Object.keys(C.ubic).map(function (u) { return C.ubic[u]; });
+      if (n > 0) ob.push({ valor: n, metodo: 'lista', lamina: C.laminas[0], op: n + ' ubicaciones listadas' + (C.tipos.length > 1 ? ' (unión de las láminas, sin repetir: ' + C.tipos.join(' y ') + ' son las mismas columnas)' : '') + ': ' + E.ubicLista.slice(0, 12).join(', ') + (n > 12 ? '…' : ''), cita: C.cita });
+      C.decl.forEach(function (d) { if (n === 0 || d.valor >= n) ob.push(d); });   // una cantidad rotulada menor que las ubicaciones listadas no puede ser cierta
+      E.cant = resolver('CE:' + ci, 'cant', 'Cantidad de columnas ' + E.tipo, ob, 0.0001, 'Columnas', function (v) { return fx(v, 0) + ' und'; }, MAY);
+      if (C.laminas.length > 1) {
+        var solo = Object.keys(C.ubic).filter(function (u) { return Object.keys(C.en[u]).length < 2; });
+        if (solo.length) E.nota = solo.length + ' de las ' + n + ' ubicaciones aparece(n) en una sola lámina (' + solo.map(function (u) { return C.ubic[u]; }).slice(0, 8).join(', ') + '): conviene revisarlas.';
+      }
       return E;
     });
     var estTotal = sum(colEst.map(function (E) { return E.cant.valor || 0; })), estSet = {};
@@ -6165,7 +6220,7 @@ function _plInforme(p, pags, imprimir) {
     var CR = R.columnasReales;
     h += '<div class="tarj"><b style="font-size:calc(14px*var(--fs,1))">Columnas del proyecto: ' + fx(CR.total, 0) + '</b><div class="fuente">Solo las columnas rotuladas en las láminas estructurales o de cimentación; no se cuentan círculos, burbujas de ejes ni símbolos de juntas.</div>' +
       '<table style="margin-top:6px"><thead><tr><th>Tipo</th><th class="num">Cantidad</th><th>Dónde están y fuente</th></tr></thead><tbody>' + CR.tipos.map(function (E) {
-        return '<tr><td><b>' + _plEsc(E.tipo) + '</b></td><td class="num">' + (E.cant.estado === 'pendiente' ? '<span class="chip rojo">por elegir</span>' : E.cant.valor != null ? fx(E.cant.valor, 0) : '—') + (E.cant.estado === 'ok' && E.cant.conf === 'verde' ? _plChip('verde') : '') + '</td><td class="fuente">' + _plEsc(E.ubicLista.slice(0, 40).join(', ')) + (E.ubicLista.length > 40 ? '…' : '') + '<br>📄 ' + _plEsc(E.laminas[0]) + '</td></tr>';
+        return '<tr><td><b>' + _plEsc(E.tipo) + '</b></td><td class="num">' + (E.cant.estado === 'pendiente' ? '<span class="chip rojo">por elegir</span>' : E.cant.valor != null ? fx(E.cant.valor, 0) : '—') + (E.cant.estado === 'ok' && E.cant.conf === 'verde' ? _plChip('verde') : '') + '</td><td class="fuente">' + _plEsc(E.ubicLista.slice(0, 40).join(', ')) + (E.ubicLista.length > 40 ? '…' : '') + '<br>📄 ' + _plEsc(E.laminas.join(' · ')) + (E.equivalentes && E.equivalentes.length ? '<br><b>Mismas columnas con nombres distintos en cada lámina (' + _plEsc(E.equivalentes.join(', ')) + '): se cuentan una sola vez.</b>' : '') + (E.nota ? '<br>⚠ ' + _plEsc(E.nota) : '') + '</td></tr>';
       }).join('') + '</tbody></table></div>';
   }
   if (R.avisos && R.avisos.length) h += '<div class="aviso">' + R.avisos.map(function (x) { return '<div>⚠ ' + _plEsc(x) + '</div>'; }).join('') + '</div>';
