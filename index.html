@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261201163000';
+var APP_BUILD='20261201190000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -7181,6 +7181,8 @@ function _fpvConfigHtml() {
     '<div class="sub" style="margin:4px 0 8px">Comprueba que el robot de Google ve la unidad compartida «Facturas ERP» y puede crear carpetas.</div>' +
     '<button class="btn2" onclick="fpvProbarDrive()"' + (_fpv.ocupado === 'probar' ? ' disabled' : '') + '>' + (_fpv.ocupado === 'probar' ? 'Probando…' : '🔌 Probar conexión') + '</button> ' +
     '<button class="btn2" onclick="fpvCorrerDiario()"' + (_fpv.ocupado === 'diario' ? ' disabled' : '') + ' title="Hace ahora lo mismo que se hace solo a las 7:00 am y a las 3:00 pm">' + (_fpv.ocupado === 'diario' ? 'Trabajando…' : '▶ Correr el trabajo diario ahora') + '</button>' +
+    '<button class="btn2" onclick="fpvProbarCorreo(\'yo\')"' + (_fpv.ocupado === 'correo' ? ' disabled' : '') + ' title="Le manda un correo de prueba a usted">✉ Probar correo</button> ' +
+    '<button class="btn2" onclick="fpvProbarCorreo(\'impresora\')"' + (_fpv.ocupado === 'correo' ? ' disabled' : '') + ' title="Manda una hoja de prueba a la impresora de la empresa escogida (gasta 1 hoja)">🖨 Probar impresora (1 hoja)</button>' +
     (_fpv.diarioMsg ? '<div class="' + (_fpv.diarioMsg.ok ? 'bien' : 'aviso') + '" style="margin-top:8px">' + _fpv.diarioMsg.html + '</div>' : '');
   var p = _fpv.prueba;
   if (p) h += '<div class="' + (p.ok ? 'bien' : 'aviso') + '" style="margin-top:8px">' + (p.ok
@@ -7287,6 +7289,23 @@ function _fpvResumenDiario(cfg) {
   return '<small style="color:#444">' + _fpvEsc(new Date(cfg.diario_en).toLocaleString('es-CR')) + '</small><br>' + _fpvEsc(p.join(' · ')) +
     (pend ? '<br><small style="color:#7a4b00">Quedan ' + pend + ' por hacer: se completan en la próxima corrida.</small>' : '') +
     ((r.errores || []).length ? '<div class="aviso" style="margin-top:4px">⚠ ' + (r.errores || []).slice(0, 3).map(_fpvEsc).join('<br>⚠ ') + '</div>' : '');
+}
+async function fpvProbarCorreo(destino) {
+  if (!_fpvEsSA()) return;
+  if (destino === 'impresora' && !_fpv.empId) { toast('⚠ Escoja primero la empresa (arriba).'); return; }
+  _fpv.ocupado = 'correo'; _fpv.diarioMsg = null; fpvRender();
+  try {
+    var cab = { 'Content-Type': 'application/json' };
+    if (window.__ERP_TOKEN) cab['Authorization'] = 'Bearer ' + window.__ERP_TOKEN;
+    var r = await fetch('/api/fprov-diario', { method: 'POST', headers: cab, body: JSON.stringify({ accion: 'probar_correo', destino: destino, empresa: _fpv.empId }), cache: 'no-store' });
+    var j = {}; try { j = await r.json(); } catch (e) { }
+    if (r.status === 404 || (r.status === 400 && /desconocida/.test(j.error || ''))) _fpv.diarioMsg = { ok: false, html: 'Falta subir a GitHub la versión nueva de la carpeta api (fprov-diario.js).' };
+    else if (!j.ok) _fpv.diarioMsg = { ok: false, html: '❌ ' + _fpvEsc(j.error || ('No se pudo enviar (' + r.status + ').')) };
+    else _fpv.diarioMsg = { ok: true, html: destino === 'impresora'
+      ? '✅ Enviado a la impresora (' + _fpvEsc(j.enviado_a) + '). En un minuto debe salir 1 hoja que dice «Prueba de impresion del ERP». Si no sale, revise la lista de remitentes aprobados en Epson Connect.'
+      : '✅ Correo enviado a ' + _fpvEsc(j.enviado_a) + '. Revise su bandeja (y Spam). Si llegó, los avisos y la impresión pueden salir.' };
+  } catch (e) { _fpv.diarioMsg = { ok: false, html: 'No se pudo hablar con el servidor: ' + _fpvEsc(e.message || e) }; }
+  _fpv.ocupado = ''; fpvRender();
 }
 async function fpvCorrerDiario() {
   if (!_fpvEsSA()) return;
