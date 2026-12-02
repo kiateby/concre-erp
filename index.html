@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261202120654';
+var APP_BUILD='20261202125532';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -5025,7 +5025,7 @@ var PLM = (function () {
       }
       if (opt && opt.mayoria) {
         var fu = gs.map(fuerza), mx = Math.max.apply(null, fu), ganadores = gs.filter(function (g, i) { return fu[i] === mx; });
-        if (mx >= 2 && ganadores.length === 1) {
+        if (mx >= 2 && ganadores.length === 1 && !(opt.rango && opt.rango.siempre && gs.some(function (g) { return opt.rango.siempre(g); }) && !opt.rango.siempre(ganadores[0]))) {   // con cotas disponibles, la mayoría de «fuentes» no le gana a las cotas
           var G = ganadores[0], rr = repr(G.items);
           out.valor = rr.valor; out.estado = 'ok'; out.conf = 'verde'; out.fuentes = G.items; out.metodos = metsDe(G.items); out.op = rr.op || '';
           gs.forEach(function (g) { if (g !== G) g.items.forEach(function (i) { out.alt.push(i); }); });
@@ -5041,7 +5041,7 @@ var PLM = (function () {
         if (mejores.length === 1 && gs.length >= 2) {
           var G0 = mejores[0], otros = gs.filter(function (g) { return g !== G0; });
           var dif = otros.map(function (g) { return (g.valor - G0.valor) / (G0.valor || 1); }), mxd = Math.max.apply(null, dif.map(Math.abs));
-          if (mxd <= rg.tolSuave) {
+          if (mxd <= rg.tolSuave || (rg.siempre && rg.siempre(G0))) {
             var r0 = repr(G0.items), mets0 = metsDe(G0.items);
             out.valor = r0.valor; out.estado = 'ok'; out.fuentes = G0.items; out.metodos = mets0; out.op = r0.op || '';
             out.conf = mets0.length >= 2 ? 'verde' : 'gris';
@@ -5070,11 +5070,14 @@ var PLM = (function () {
     // si difieren más, se pregunta, pero con una sugerencia: medida mayor que lo escrito → las cotas cubren solo una parte; menor → el polígono es parcial.
     var RANGO_AREA = {
       tolSuave: 0.12,
-      rank: function (i) { return i.metodo === 'geometria' ? 1 : 0; },
+      // REGLA DE KIA (2-dic): si el plano tiene cotas, el área sale SIEMPRE de las cotas (aunque el rótulo o el dibujo digan otra cosa); solo si no hay cotas se usa el rótulo y luego la medida del dibujo
+      rank: function (i) { return i.metodo === 'cotas' ? 0 : (i.metodo === 'geometria' ? 2 : 1); },
+      siempre: function (G) { return G.items.some(function (i) { return i.metodo === 'cotas' && !/franja|parcial|sector/i.test(i.cita || ''); }); },   // cotas completas; si la cita dice que cubren solo una parte, se sigue preguntando
       // el polígono es mayor que lo escrito: solo se prefiere el polígono si la cita de las cotas dice que cubren una parte («franja oeste», «zona»…); si no, manda lo escrito
       preferirOtra: function (G0, G1, d) { return d > 0 && G0.items.some(function (i) { return /franja|parcial|sector|solo|tramo|zona|modulo|módulo/i.test(i.cita || ''); }); },
       motivo: function (G0, otros, mx) {
         var o = otros[0], mo = o.items[0] && o.items[0].metodo, v = fx(o.valor, 2);
+        if (this.siempre(G0)) return 'Se usó el área calculada con las COTAS del plano (regla: las cotas mandan). ' + otros.map(function (g) { var m0 = g.items[0] && g.items[0].metodo; return (m0 === 'rotulo' ? 'El rótulo dice ' : m0 === 'geometria' ? 'La medición del dibujo dio ' : 'Otra lectura dio ') + fx(g.valor, 2) + ' m²'; }).join('; ') + ' (' + fx(mx * 100, 1) + ' % de diferencia máxima).';
         return 'Se usó el área que está ESCRITA en el plano (' + (G0.items.some(function (i) { return i.metodo === 'rotulo'; }) ? 'rótulo' : 'cotas') + '). La medición del polígono dio ' + v + ' m² (' + fx(mx * 100, 1) + ' % de diferencia), dentro de lo normal por el grosor de las líneas y la escala.';
       }
     };
@@ -5857,9 +5860,11 @@ if (typeof module !== 'undefined' && module.exports) module.exports = PLM;
 //  Requiere sql/planos-1-tablas.sql corrido en Supabase ANTES de subir el index.html.
 // ═══════════════════════════════════════════════════════════════════════════
 var PL_PROXY = 'https://hfgpnmayazytnjunjymi.supabase.co/functions/v1/anthropic-proxy';
-var PL_MODELO = 'claude-opus-5-5';            // modelo más avanzado: razona mejor al juntar detalles, cotas y notas de una lámina
-var PL_MODELO_RESPALDO = 'claude-sonnet-5-5';  // si el servidor no acepta el avanzado, se lee con este (y queda anotado en el archivo exportado)
-var _plModeloUsado = PL_MODELO;
+var PL_MODELO = 'claude-sonnet-5-5';            // lector estándar (el que funciona hoy con el servidor)
+var PL_MODELO_AVANZADO = 'claude-opus-5-5';      // lector avanzado: opcional, lo elige el usuario en la pantalla; cuesta más por lámina
+var PL_MODELO_RESPALDO = PL_MODELO;              // si el servidor no acepta el avanzado, se lee con el estándar (queda anotado en el archivo exportado)
+var _plModeloUsado = (function () { try { return localStorage.getItem('pl_modelo') === 'avanzado' ? PL_MODELO_AVANZADO : PL_MODELO; } catch (e) { return PL_MODELO; } })();
+function plModelo(v) { _plModeloUsado = v === 'avanzado' ? PL_MODELO_AVANZADO : PL_MODELO; try { localStorage.setItem('pl_modelo', v === 'avanzado' ? 'avanzado' : 'estandar'); } catch (e) { /* sin almacenamiento */ } }
 var PL_BUCKET = 'documentos';
 var PL_PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js';
 var PL_WORKER = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
@@ -6166,11 +6171,12 @@ async function _plLlamarIA(contenido) {
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (window.__ERP_TOKEN || SUPABASE_KEY), 'apikey': SUPABASE_KEY },
         body: JSON.stringify({ model: _plModeloUsado, max_tokens: 8000, thinking: { type: 'between_tools' }, system: PL_SISTEMA, messages: [{ role: 'user', content: contenido }] })
       });
-      var data = await resp.json();
+      var data = await resp.json().catch(function () { return {}; });
+      if (!(data && data.error) && resp.status >= 400) data = { error: { message: 'La IA respondió con el código ' + resp.status + ' sin explicación' } };
       if (data && data.error) {
-        var m = typeof data.error === 'string' ? data.error : (data.error.message || 'Error de la IA'); var er = new Error(m); er.reintentar = (resp.status === 429 || resp.status >= 500);
+        var m = (typeof data.error === 'string' ? data.error : (data.error.message || 'Error de la IA')) + ' [código ' + resp.status + (_plModeloUsado !== PL_MODELO ? ', modelo ' + _plModeloUsado : '') + ']'; var er = new Error(m); er.reintentar = (resp.status === 429 || resp.status >= 500);
         // el modelo avanzado no está permitido o no existe en el servidor (error 400/403/404): se sigue con el de respaldo, sin perder la lámina
-        if (!er.reintentar && _plModeloUsado !== PL_MODELO_RESPALDO && (resp.status === 400 || resp.status === 403 || resp.status === 404)) { _plModeloUsado = PL_MODELO_RESPALDO; intento--; continue; }
+        if (!er.reintentar && _plModeloUsado !== PL_MODELO_RESPALDO && (resp.status === 400 || resp.status === 403 || resp.status === 404)) { _plModeloUsado = PL_MODELO_RESPALDO; _pl.avisoModelo = 'El servidor no aceptó el lector avanzado: se leyó con el estándar (' + PL_MODELO + ').'; intento--; continue; }
         throw er;
       }
       var texto = (data.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
@@ -6245,7 +6251,7 @@ async function plLeer(opc) {   // opc = {todo:true} para releer todo
   var proy = _pl.proy; if (!proy) return;
   var todo = !!(opc && opc.todo);
   // 1) lo primero: que se VEA que arrancó (antes de cargar nada)
-  _pl.leyendo = true; _pl.detener = false; _pl.msg = '';
+  _pl.leyendo = true; _pl.detener = false; _pl.msg = ''; _pl.errSeg = null; _pl.avisoModelo = '';
   _pl.prog = { fase: 'Preparando…', hechas: 0, total: 0, t0: Date.now(), tPag: [], det: {}, act: {} };
   _plTimer(true); plRender();
   try {
@@ -6270,6 +6276,9 @@ async function plLeer(opc) {   // opc = {todo:true} para releer todo
           var f = { proyecto_id: proy.id, archivo: t.a.id, pagina: t.n, estado: 'error', datos: null, geo: null, error: String((e && e.message) || e).slice(0, 300), actualizado: new Date().toISOString() };
           try { await plGuardarPagina(f); } catch (e2) { /* se muestra abajo */ }
           f.archivoNombre = t.a.nombre; _pl.paginas[key] = f;
+          // tres láminas seguidas con el MISMO error: es un problema general (saldo, permiso, servidor), no de la lámina → se detiene para no seguir gastando intentos
+          var msgE = f.error.replace(/\d+/g, '#'); _pl.errSeg = (_pl.errSeg && _pl.errSeg.m === msgE) ? { m: msgE, n: _pl.errSeg.n + 1 } : { m: msgE, n: 1 };
+          if (_pl.errSeg.n >= 3 && !_pl.detener) { _pl.detener = true; _pl.msg = 'Se detuvo la lectura: la IA respondió lo mismo en 3 láminas seguidas → ' + f.error; }
         }
         delete _pl.prog.act[key]; delete _pl.prog.det[key];
         _pl.prog.hechas++; _pl.prog.tPag.push(Date.now() - t0); _plPintarProgreso(key);
@@ -6280,7 +6289,7 @@ async function plLeer(opc) {   // opc = {todo:true} para releer todo
     var todas = _plListaPaginas(), pendientes = todas.filter(function (p) { return !p || p.estado === 'error' || p.estado === 'pend'; }).length;
     var estado = _pl.detener ? 'nuevo' : (pendientes ? 'con_errores' : 'completo');
     proy.estado = estado; await plActualizarProy(proy.id, { estado: estado });
-    if (_pl.detener) _pl.msg = 'Lectura detenida. Puede reanudarla cuando quiera: lo ya leído quedó guardado.';
+    if (_pl.detener && !_pl.msg) _pl.msg = 'Lectura detenida. Puede reanudarla cuando quiera: lo ya leído quedó guardado.';
     else if (pendientes) _pl.msg = 'Terminó, pero ' + pendientes + ' lámina(s) no se pudieron leer. Pulse «Reanudar» para reintentarlas.';
   } catch (e) { _pl.msg = 'No se pudo leer: ' + ((_plFalta(e) || e).message || e); }
   _pl.leyendo = false; _pl.detener = false; _pl.prog = null; _plTimer(false);
@@ -6478,9 +6487,12 @@ function _plPantallaProyecto(root) {
       var c = ''; for (var n = 1; n <= a.paginas; n++) { var x = _pl.paginas[a.id + '|' + n], key = a.id + '|' + n, est = (g && g.act[key]) ? 'leyendo' : (x ? x.estado : 'pend'); c += '<span id="pl-c-' + a.id + '-' + n + '" class="pl-cuad pl-' + est + '" title="' + _plEsc(a.nombre) + ' · lámina ' + n + '"></span>'; }
       return '<div style="margin-top:6px"><span class="fuente"><b>' + _plEsc(a.nombre) + '</b> · ' + a.paginas + ' láminas</span><div class="cuads">' + c + '</div></div>';
     }).join('') +
+    (er ? '<div class="aviso" style="margin-top:8px"><b>Qué respondió la IA:</b> ' + _plEsc(Object.keys(_plListaPaginas().filter(function (x) { return x && x.estado === 'error' && x.error; }).reduce(function (o, x) { o[x.error] = 1; return o; }, {})).slice(0, 3).join(' · ')) + '</div>' : '') +
+    (_pl.avisoModelo ? '<div class="fuente" style="margin-top:6px">ℹ ' + _plEsc(_pl.avisoModelo) + '</div>' : '') +
     '<div style="margin:8px 0" class="barra' + (_pl.leyendo && g && !g.total ? ' pl-indet' : '') + '"><div id="pl-bar" style="width:' + (_pl.leyendo ? (g && g.total ? Math.max(3, Math.round(g.hechas / g.total * 100)) : 100) : (total ? Math.round((ok + de) / total * 100) : 0)) + '%"></div></div>' +
     '<div id="pl-txt" class="fuente" style="white-space:pre-line;font-weight:700">' + (_pl.leyendo ? _plEsc(_plTextoProgreso()) : '') + '</div>' +
-    '<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">' +
+    '<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+    (_pl.leyendo ? '' : '<label class="fuente">Lector: <select onchange="plModelo(this.value)"><option value="estandar"' + (_plModeloUsado === PL_MODELO ? ' selected' : '') + '>Estándar (Sonnet 5.5)</option><option value="avanzado"' + (_plModeloUsado === PL_MODELO_AVANZADO ? ' selected' : '') + '>Avanzado (Opus 5.5, cuesta más)</option></select></label>') +
     (_pl.leyendo ? '<button class="btn" disabled>⏳ Leyendo…</button><button class="btn2" onclick="plDetener()">⏸ Detener</button>'
       : (vieja ? '<button class="btn" onclick="plLeer({todo:true})">🔄 Releer con el lector nuevo</button>'
         : (pend || er ? '<button class="btn" onclick="plLeer()">' + (ok || de ? '▶ Reanudar lectura' + (er ? ' (incluye las ' + er + ' con error)' : '') : '▶ Leer planos') + '</button>' : '') +
