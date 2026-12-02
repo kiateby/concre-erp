@@ -155,35 +155,59 @@ module.exports = async function handler(req, res) {
       try { lectura = await PT.leerAceptacion(AMBIENTE, ent.ses); }
       catch (e) { lectura = { error: G.sinSecretos(String(e.message || e)) }; }
       htmlFinal = lectura && lectura.html; urlFinal = lectura && lectura.url;
-      // paso 2 (solo si se pide): cargar el XML+PDF de UNA factura recibida al portal de PRUEBAS y buscarla en la bandeja. No acepta.
-      //   &portal=cargar&clave=<50 dígitos>
-      if (String(req.query.portal) === 'cargar' && lectura && lectura.es_la_pantalla) {
+      // pasos 2 y 3 (solo si se piden), siempre en el portal de PRUEBAS, con UNA factura recibida:
+      //   &portal=cargar&clave=<50 dígitos>      sube XML+PDF y la busca en «Pendiente»
+      //   &portal=aceptar&clave=…&detalle=texto  además la selecciona, la acepta con el detalle y la busca en «Aceptados»
+      let aceptacion = null;
+      const modo = String(req.query.portal);
+      if ((modo === 'cargar' || modo === 'aceptar') && lectura && lectura.es_la_pantalla) {
         try {
           const clave = String(req.query.clave || '').replace(/\D/g, '');
           const q = 'empresa_id=eq.' + encodeURIComponent(empresaId) + (clave ? '&clave=eq.' + encodeURIComponent(clave) : '&estado=eq.Pendiente&order=creado.asc') + '&limit=1';
           const rec = (await G.sbGet('fprov_recibidas', q))[0];
+          const hoy = hoyCR().split('-').reverse().join('-');
+          const buscar = async (estado) => { const b = await PT.buscarBandeja(ent.ses, htmlFinal, urlFinal, estado, '01-11-2026', hoy); if (b.html) { htmlFinal = b.html; urlFinal = b.url || urlFinal; } return b; };
+          const suya = (b) => (b.filas || []).find((f) => f.celdas.join(' ').indexOf(String(rec.consecutivo)) >= 0);
           if (!rec) carga = { ok: false, motivo: 'No se encontró la factura recibida.' };
           else {
-            const arch = rec.archivos || {};
-            if (!arch.xml || !arch.xml.ruta) carga = { ok: false, motivo: 'La factura no tiene el XML guardado.' };
+            let b0 = modo === 'aceptar' ? await buscar(0) : null;
+            if (b0 && suya(b0)) { carga = { ok: true, ya_estaba_en_la_bandeja: true, factura: { proveedor: rec.emisor_nombre, consecutivo: rec.consecutivo, total: rec.total } }; }
             else {
-              const xml = await G.sbBajar('fact-comprobantes', arch.xml.ruta);
-              const pdf = arch.pdf && arch.pdf.ruta ? await G.sbBajar('fact-comprobantes', arch.pdf.ruta) : null;
-              const nom = String(rec.clave);
-              const c = await PT.cargarDocumento(ent.ses, htmlFinal, urlFinal, { nombre: nom + '.xml', contenido: xml }, pdf ? { nombre: nom + '.pdf', contenido: pdf } : null);
-              carga = { ok: c.ok, http: c.http, mensajes_del_portal: c.mensajes, factura: { proveedor: rec.emisor_nombre, consecutivo: rec.consecutivo, total: rec.total }, subio_pdf: !!pdf };
-              if (c.html) { htmlFinal = c.html; urlFinal = c.url || urlFinal; }
-              const hoy = hoyCR().split('-').reverse().join('-');
-              const b = await PT.buscarBandeja(ent.ses, htmlFinal, urlFinal, 0, '01-11-2026', hoy);
-              bandeja = { ok: b.ok, http: b.http, pendientes: b.filas, sin_documentos: b.sin_documentos, mensajes_del_portal: b.mensajes };
-              if (b.html) { htmlFinal = b.html; urlFinal = b.url || urlFinal; }
+              const arch = rec.archivos || {};
+              if (!arch.xml || !arch.xml.ruta) carga = { ok: false, motivo: 'La factura no tiene el XML guardado.' };
+              else {
+                const xml = await G.sbBajar('fact-comprobantes', arch.xml.ruta);
+                const pdf = arch.pdf && arch.pdf.ruta ? await G.sbBajar('fact-comprobantes', arch.pdf.ruta) : null;
+                const nom = String(rec.clave);
+                const c = await PT.cargarDocumento(ent.ses, htmlFinal, urlFinal, { nombre: nom + '.xml', contenido: xml }, pdf ? { nombre: nom + '.pdf', contenido: pdf } : null);
+                carga = { ok: c.ok, http: c.http, mensajes_del_portal: c.mensajes, factura: { proveedor: rec.emisor_nombre, consecutivo: rec.consecutivo, total: rec.total }, subio_pdf: !!pdf };
+                if (c.html) { htmlFinal = c.html; urlFinal = c.url || urlFinal; }
+              }
+            }
+            if (carga && carga.ok !== false) {
+              const b = await buscar(0);
+              bandeja = { ok: b.ok, http: b.http, pendientes: b.filas, sin_documentos: b.sin_documentos };
+              if (modo === 'aceptar') {
+                const fila = suya(b);
+                if (!fila || !fila.casilla) aceptacion = { ok: false, motivo: 'La factura no apareció en la bandeja de pendientes, no se puede aceptar.' };
+                else {
+                  const detalle = String(req.query.detalle || 'Prueba de aceptación automática').slice(0, 160);
+                  const a = await PT.accionSobreFacturas(ent.ses, htmlFinal, urlFinal, [fila.casilla], 'aceptar', detalle);
+                  aceptacion = { ok: a.ok, paso: a.paso, http: a.http, motivo: a.motivo || null, mensajes_del_portal: a.mensajes, detalle_enviado: detalle };
+                  if (a.html) { htmlFinal = a.html; urlFinal = a.url || urlFinal; }
+                  const ba = await buscar(1);
+                  aceptacion.en_aceptados = (ba.filas || []).filter((f) => f.celdas.join(' ').indexOf(String(rec.consecutivo)) >= 0);
+                  const bp = await buscar(0);
+                  aceptacion.sigue_pendiente = !!suya(bp);
+                }
+              }
             }
           }
-        } catch (e) { carga = { ok: false, error: G.sinSecretos(String(e.message || e)) }; }
+        } catch (e) { carga = carga || { ok: false }; carga.error = G.sinSecretos(String(e.message || e)); }
       }
       if (htmlFinal) salio = await PT.salir(ent.ses, htmlFinal, urlFinal);
       if (lectura) { delete lectura.html; delete lectura.url; }
-      return res.status(200).json({ ok: !!(lectura && lectura.es_la_pantalla) && (carga ? carga.ok !== false : true), ambiente: AMBIENTE, paso: carga ? 'cargar' : 'leer_aceptacion', id_usado: usaIdPropio ? 'GTI_PORTAL_ID_' + suf : 'el usuario del API', sesion_cerrada: salio, carga, bandeja_pendientes: bandeja, pantalla: carga ? undefined : lectura });
+      return res.status(200).json({ ok: !!(lectura && lectura.es_la_pantalla) && (carga ? carga.ok !== false : true) && (aceptacion ? aceptacion.ok !== false : true), ambiente: AMBIENTE, paso: aceptacion ? 'aceptar' : (carga ? 'cargar' : 'leer_aceptacion'), id_usado: usaIdPropio ? 'GTI_PORTAL_ID_' + suf : 'el usuario del API', sesion_cerrada: salio, carga, bandeja_pendientes: bandeja, aceptacion, pantalla: carga ? undefined : lectura });
     }
 
     // Etapa D (parte 2): ¿existe otro método de GTI para las confirmaciones? Solo lectura de la ayuda de GTI y pedidos de prueba a PRUEBAS.

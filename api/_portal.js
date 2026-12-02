@@ -124,7 +124,7 @@ async function entrar(ambiente, id, clave) {
 
 async function salir(ses, html, urlPagina) {
   try {
-    const boton = /__doPostBack\('(ctl00\$lbtnCerraSesion[^']*)'/i.exec(html || '');
+    const boton = /__doPostBack\((?:'|&#39;|&quot;)(ctl00\$lbtnCerraSesion[^'&]*)(?:'|&#39;|&quot;)/i.exec(html || '');
     if (!boton) return false;
     const cuerpo = cuerpoDeFormulario(html, { __EVENTTARGET: boton[1], __EVENTARGUMENT: '' });
     await pedir(ses, accionDelFormulario(html, urlPagina || (ses.base + '/')), { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: cuerpo }, 2);
@@ -158,6 +158,7 @@ async function leerAceptacion(ambiente, ses) {
 function mensajesDelPortal(html) {
   const out = []; const re = /openPopupMsg\w*\(([^;]*?)\)\s*;/g; let m;
   while ((m = re.exec(html)) && out.length < 6) {
+    if (/function\s+validarAcceso/.test(html.slice(Math.max(0, m.index - 400), m.index))) continue;   // texto fijo del código de la página, no un aviso
     const arg = m[1].replace(/'\s*\+\s*String\.fromCharCode\((\d+)\)\s*\+\s*'/g, (x, n) => String.fromCharCode(Number(n)));
     const partes = []; const rq = /'((?:[^'\\]|\\.)*)'/g; let q;
     while ((q = rq.exec(arg))) partes.push(decodificar(q[1]));
@@ -222,4 +223,24 @@ async function buscarBandeja(ses, html, urlPagina, estado, desde, hasta) {
   return { ok: r.status === 200, http: r.status, filas: filasDeLaBandeja(r.html), mensajes: mensajesDelPortal(r.html), sin_documentos: /No se han cargado documentos/i.test(r.html), html: r.html, url: r.url };
 }
 
-module.exports = { BASES, entrar, salir, leerAceptacion, cargarDocumento, buscarBandeja, mensajesDelPortal, multipart, filasDeLaBandeja, pedir, camposDelFormulario, cuerpoDeFormulario, accionDelFormulario, textoVisible, nuevaSesion, guardarCookies, atributo };
+// ── Aceptar · Aceptar parcial · Rechazar las facturas seleccionadas de la bandeja ──
+// Dos envíos, como el portal: (1) casillas + botón de la acción, (2) el diálogo con el detalle y «Aceptar».
+const BOTON_ACCION = { aceptar: 'btnAceptar', parcial: 'btnAcptarParcial', rechazar: 'btnRechazar' };
+async function accionSobreFacturas(ses, html, urlPagina, casillas, accion, detalle) {
+  const nb = BOTON_ACCION[accion]; if (!nb) throw new Error('Acción no válida.');
+  const btn = camposDelFormulario(html).find((c) => c.tipo === 'submit' && new RegExp(nb + '$', 'i').test(c.nombre));
+  if (!btn) return { ok: false, motivo: 'La pantalla cambió: no se encontró el botón de la acción.' };
+  if (!casillas || !casillas.length) return { ok: false, motivo: 'No hay facturas seleccionadas.' };
+  const marcas = {}; for (const c of casillas) marcas[c] = 'on';
+  const accionUrl = accionDelFormulario(html, urlPagina);
+  const enviar = async (h, cambios, boton) => pedir(ses, accionUrl, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: urlPagina }, body: cuerpoDeFormulario(h, Object.assign({}, marcas, cambios), boton), timeout: 20000 });
+  const r1 = await enviar(html, {}, { nombre: btn.nombre, valor: btn.valor || 'Aceptar' });
+  const ok2 = camposDelFormulario(r1.html).find((c) => c.tipo === 'submit' && /btnAceptarAcep$/i.test(c.nombre));
+  if (!ok2) return { ok: false, paso: 'abrir_dialogo', http: r1.status, mensajes: mensajesDelPortal(r1.html), motivo: 'El portal no mostró el diálogo de confirmación.', html: r1.html, url: r1.url };
+  const campoDetalle = nombreDe(r1.html, 'txtMensajeDetalle', ['text']);
+  const cambios = campoDetalle ? { [campoDetalle]: String(detalle || '').slice(0, 160) } : {};
+  const r2 = await enviar(r1.html, cambios, { nombre: ok2.nombre, valor: ok2.valor || 'Aceptar' });
+  return { ok: r2.status === 200, paso: 'confirmar', http: r2.status, mensajes: mensajesDelPortal(r2.html), html: r2.html, url: r2.url };
+}
+
+module.exports = { BASES, entrar, salir, leerAceptacion, cargarDocumento, buscarBandeja, accionSobreFacturas, mensajesDelPortal, multipart, filasDeLaBandeja, pedir, camposDelFormulario, cuerpoDeFormulario, accionDelFormulario, textoVisible, nuevaSesion, guardarCookies, atributo };
