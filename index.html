@@ -2038,7 +2038,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261201151500';
+var APP_BUILD='20261201163000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -7088,6 +7088,9 @@ function _fpvListaHtml(sa) {
   if (!simp && !sa)
     return h + '<div class="tarj">Las facturas electrónicas llegan solas por correo y las ve el superadmin.</div>';
   if (simp) h += '<div class="fila"><button class="btn" onclick="fpvEscanear()">📷 Escanear factura</button><span class="sub" style="margin:0">Factura en papel de un proveedor del régimen simplificado.</span></div>';
+  if (simp) h += '<div class="fila"><b>📊 Excel del mes:</b><input type="month" value="' + _fpvEsc(_fpv.mesExcel || _fpvMesActual()) + '" onchange="_fpv.mesExcel=this.value" style="padding:6px;border:1.5px solid #bbb;border-radius:8px"> ' +
+    '<button class="btn2" onclick="fpvDescargarExcel()"' + (_fpv.ocupado === 'excel' ? ' disabled' : '') + '>' + (_fpv.ocupado === 'excel' ? 'Preparando…' : '📥 Descargar Excel') + '</button>' +
+    '<span class="sub" style="margin:0">' + (sa ? 'Todas las facturas del mes.' : 'Las facturas del mes que usted escaneó.') + ' El del mes en curso también se guarda solo en Drive.</span></div>';
   if (!_fpv.filas.length) {
     return h + '<div class="tarj"><b>Todavía no hay facturas ' + (simp ? 'de régimen simplificado' : 'electrónicas recibidas') + ' de ' + _fpvEsc(e.nombre_comercial) + '.</b>' +
       (simp ? '' : '<div class="sub" style="margin:6px 0 0">La lectura automática del correo llega en la Etapa D.</div>') + '</div>';
@@ -7134,7 +7137,10 @@ function _fpvMensajeEstado(f) {
   else if ((f.estado === 'Rechazada' || f.estado === 'Error') && (f.hacienda_mensaje || f.emision_error)) m = f.hacienda_mensaje || f.emision_error;
   else if (f.estado === 'Pendiente' || f.estado === 'Enviada') m = 'En camino a Hacienda…';
   var rev = f.regimen_estado === 'no_indica' ? '<div class="sub" style="margin:2px 0 0;font-size:.85em;color:#7a4b00;font-weight:700" title="La factura no indica el régimen: revisar con la jefatura">⚠ Régimen sin confirmar</div>' : '';
-  return (m ? '<div class="sub" style="margin:2px 0 0;font-size:.85em;color:' + (f.estado === 'Pendiente' || f.estado === 'Enviada' ? '#555' : '#8a1010') + '">' + _fpvEsc(String(m).slice(0, 220)) + '</div>' : '') + rev;
+  var imp = f.estado !== 'Aceptada' ? '' : (f.impresa
+    ? '<div class="sub" style="margin:2px 0 0;font-size:.85em;color:#1b5e20;font-weight:700">🖨 Enviada a la impresora</div>'
+    : (f.impresion_error ? '<div class="sub" style="margin:2px 0 0;font-size:.85em;color:#8a1010;font-weight:700" title="' + _fpvEsc(f.impresion_error) + '">⚠ No se pudo imprimir</div>' : ''));
+  return (m ? '<div class="sub" style="margin:2px 0 0;font-size:.85em;color:' + (f.estado === 'Pendiente' || f.estado === 'Enviada' ? '#555' : '#8a1010') + '">' + _fpvEsc(String(m).slice(0, 220)) + '</div>' : '') + rev + imp;
 }
 
 // Mientras haya facturas en camino, se empuja la cola y se refresca la lista cada 15 s
@@ -7173,7 +7179,9 @@ function _fpvConfigHtml() {
   if (!_fpvEsSA()) return '';
   var h = '<div class="tarj"><b>Conexión con Google Drive</b>' +
     '<div class="sub" style="margin:4px 0 8px">Comprueba que el robot de Google ve la unidad compartida «Facturas ERP» y puede crear carpetas.</div>' +
-    '<button class="btn2" onclick="fpvProbarDrive()"' + (_fpv.ocupado === 'probar' ? ' disabled' : '') + '>' + (_fpv.ocupado === 'probar' ? 'Probando…' : '🔌 Probar conexión') + '</button>';
+    '<button class="btn2" onclick="fpvProbarDrive()"' + (_fpv.ocupado === 'probar' ? ' disabled' : '') + '>' + (_fpv.ocupado === 'probar' ? 'Probando…' : '🔌 Probar conexión') + '</button> ' +
+    '<button class="btn2" onclick="fpvCorrerDiario()"' + (_fpv.ocupado === 'diario' ? ' disabled' : '') + ' title="Hace ahora lo mismo que se hace solo a las 7:00 am y a las 3:00 pm">' + (_fpv.ocupado === 'diario' ? 'Trabajando…' : '▶ Correr el trabajo diario ahora') + '</button>' +
+    (_fpv.diarioMsg ? '<div class="' + (_fpv.diarioMsg.ok ? 'bien' : 'aviso') + '" style="margin-top:8px">' + _fpv.diarioMsg.html + '</div>' : '');
   var p = _fpv.prueba;
   if (p) h += '<div class="' + (p.ok ? 'bien' : 'aviso') + '" style="margin-top:8px">' + (p.ok
     ? '✅ Conectado. El robot (' + _fpvEsc(p.robot) + ') ve la unidad «' + _fpvEsc(p.raiz && p.raiz.nombre) + '» y puede crear carpetas.'
@@ -7190,6 +7198,9 @@ function _fpvConfigHtml() {
         : '<button class="btn2" onclick="fpvCrearCarpeta(\'' + id + '\')"' + (_fpv.ocupado === 'carpeta' + id ? ' disabled' : '') + '>📁 Crear carpeta de ' + _fpvEsc(e.nombre_comercial) + '</button>') + '</div>' +
       '<div class="campo"><b>Emite si quien escanea no tiene usuario de GTI</b>' + _fpvEsc(cfg.emisor_defecto_nombre || cfg.emisor_defecto_id || 'Sin configurar') + ' <small style="color:#444">(usuario ' + _fpvEsc(cfg.emisor_defecto_id || '—') + ')</small></div>' +
       '<div class="campo"><b>Correo de la impresora (Epson Connect)</b><input type="text" value="' + _fpvEsc(ed.correo_impresora) + '" placeholder="ejemplo@print.epsonconnect.com" oninput="fpvEd(\'' + id + '\',\'correo_impresora\',this.value)"></div>' +
+      '<div class="campo"><b>Imprimir solo las FEC aceptadas</b><label style="display:flex;gap:6px;align-items:center;font-weight:600"><input type="checkbox"' + (ed.imprimir_auto ? ' checked' : '') + ' onchange="fpvEd(\'' + id + '\',\'imprimir_auto\',this.checked)"> Mandar el PDF a la impresora cuando Hacienda la acepte</label>' +
+        '<small style="color:#444">Solo se imprimen las FEC aceptadas a partir de que se encienda y se guarde. Las anteriores no.' + (cfg.imprimir_desde ? ' Encendida desde ' + _fpvEsc(String(cfg.imprimir_desde).slice(0, 10)) + '.' : '') + '</small></div>' +
+      '<div class="campo"><b>Último trabajo diario</b>' + _fpvResumenDiario(cfg) + '</div>' +
       '</div>' +
       '<div style="margin:10px 0 4px"><b>Resoluciones del régimen normal</b> <span class="sub">(una por línea. Si una factura escaneada trae alguna, se bloquea porque no es del régimen simplificado. Hacienda las cambia con el tiempo: agregue la nueva si cambia.)</span></div>' +
       '<textarea rows="3" style="width:100%" oninput="fpvEd(\'' + id + '\',\'resoluciones\',this.value)">' + _fpvEsc(ed.resoluciones) + '</textarea>' +
@@ -7234,13 +7245,66 @@ async function fpvGuardarConfig(emp) {
   var correo = String(ed.correo_impresora || '').trim();
   if (correo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) { toast('⚠ El correo de la impresora no es válido.'); return; }
   var prev = _fpv.config[emp] || {};
-  var fila = { empresa_id: emp, drive_carpeta_id: prev.drive_carpeta_id || null, correo_impresora: correo || null, imprimir_auto: !!ed.imprimir_auto, categorias: cats, resoluciones_normal: resol, actualizado: new Date().toISOString() };
+  var fila = { empresa_id: emp, drive_carpeta_id: prev.drive_carpeta_id || null, correo_impresora: correo || null, imprimir_auto: !!ed.imprimir_auto, imprimir_desde: ed.imprimir_auto ? ((prev.imprimir_auto && prev.imprimir_desde) ? prev.imprimir_desde : new Date().toISOString()) : null, categorias: cats, resoluciones_normal: resol, actualizado: new Date().toISOString() };
   _fpv.ocupado = 'guardar' + emp; fpvRender();
   var r = await DB.from('fprov_config').upsert(fila, { onConflict: 'empresa_id' });
   _fpv.ocupado = '';
   if (r.error) { _fpv.error = _fpvFalta(r.error).message; fpvRender(); return; }
   _fpv.config[emp] = Object.assign({}, prev, fila); delete _fpv.edit[emp]; _fpv.error = '';
   fpvRender(); toast('✅ Configuración guardada');
+}
+
+// ── Etapa E: Excel, trabajo diario ──────────────────────────────────────────
+function _fpvMesActual() { var d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
+async function fpvDescargarExcel() {
+  var mes = _fpv.mesExcel || _fpvMesActual();
+  if (!/^\d{4}-\d{2}$/.test(mes)) { toast('⚠ Escoja el mes.'); return; }
+  if (!_fpv.empId) { toast('⚠ Escoja la empresa.'); return; }
+  _fpv.ocupado = 'excel'; fpvRender();
+  try {
+    var cab = { 'Content-Type': 'application/json' };
+    if (window.__ERP_TOKEN) cab['Authorization'] = 'Bearer ' + window.__ERP_TOKEN;
+    var r = await fetch('/api/fprov-diario', { method: 'POST', headers: cab, body: JSON.stringify({ accion: 'excel', empresa: _fpv.empId, mes: mes }), cache: 'no-store' });
+    if (r.status === 404 && String(r.headers.get('Content-Type') || '').indexOf('json') < 0) { toast('⚠ Falta subir la carpeta api (fprov-diario.js) a Vercel.'); }
+    else if (r.status === 401) { toast('⚠ La sesión venció. Salga y vuelva a entrar.'); }
+    else if (String(r.headers.get('Content-Type') || '').indexOf('json') >= 0 || !r.ok) {
+      var j = {}; try { j = await r.json(); } catch (e) { }
+      toast('⚠ ' + (j.error || 'No se pudo preparar el Excel (' + r.status + ').'));
+    } else {
+      var blob = await r.blob(), nom = (/filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '') || [])[1] || ('Facturas-proveedores_' + mes + '.xlsx');
+      var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nom; document.body.appendChild(a); a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+      toast('✅ Excel descargado (' + (r.headers.get('X-Filas') || '?') + ' facturas)');
+    }
+  } catch (e) { toast('⚠ No se pudo hablar con el servidor: ' + (e.message || e)); }
+  _fpv.ocupado = ''; fpvRender();
+}
+function _fpvResumenDiario(cfg) {
+  if (!cfg || !cfg.diario_en) return '<span class="sub" style="margin:0">Todavía no ha corrido.</span>';
+  var r = cfg.diario_resultado || {}, n = function (x) { return Number(x) || 0; };
+  var p = ['Copiadas a Drive: ' + n(r.copiadas), 'Impresas: ' + n(r.impresas), 'Avisos enviados: ' + n(r.alertas), 'Excel: ' + (r.excel || []).map(function (e) { return e.mes + ' (' + n(e.filas) + ')'; }).join(', ')];
+  var pend = n(r.copia_pendiente) + n(r.impresion_pendiente);
+  return '<small style="color:#444">' + _fpvEsc(new Date(cfg.diario_en).toLocaleString('es-CR')) + '</small><br>' + _fpvEsc(p.join(' · ')) +
+    (pend ? '<br><small style="color:#7a4b00">Quedan ' + pend + ' por hacer: se completan en la próxima corrida.</small>' : '') +
+    ((r.errores || []).length ? '<div class="aviso" style="margin-top:4px">⚠ ' + (r.errores || []).slice(0, 3).map(_fpvEsc).join('<br>⚠ ') + '</div>' : '');
+}
+async function fpvCorrerDiario() {
+  if (!_fpvEsSA()) return;
+  _fpv.ocupado = 'diario'; _fpv.diarioMsg = null; fpvRender();
+  try {
+    var cab = { 'Content-Type': 'application/json' };
+    if (window.__ERP_TOKEN) cab['Authorization'] = 'Bearer ' + window.__ERP_TOKEN;
+    var r = await fetch('/api/fprov-diario', { method: 'POST', headers: cab, body: JSON.stringify({ accion: 'correr' }), cache: 'no-store' });
+    var j = {}; try { j = await r.json(); } catch (e) { }
+    if (r.status === 404) _fpv.diarioMsg = { ok: false, html: 'Falta subir la carpeta api (fprov-diario.js) a Vercel.' };
+    else if (!j.ok) _fpv.diarioMsg = { ok: false, html: _fpvEsc(j.error || ('No se pudo correr (' + r.status + ').')) };
+    else {
+      var errs = []; (j.empresas || []).forEach(function (e) { (e.errores || []).forEach(function (x) { errs.push(x); }); });
+      _fpv.diarioMsg = errs.length ? { ok: false, html: 'Corrió, pero con avisos:<br>⚠ ' + errs.slice(0, 5).map(_fpvEsc).join('<br>⚠ ') } : { ok: true, html: '✅ Listo. El detalle está en «Último trabajo diario» de cada empresa.' };
+      try { await _fpvCargarBase(); } catch (e) { }
+    }
+  } catch (e) { _fpv.diarioMsg = { ok: false, html: 'No se pudo hablar con el servidor: ' + _fpvEsc(e.message || e) }; }
+  _fpv.ocupado = ''; fpvRender();
 }
 
 async function fpvProbarDrive() {
@@ -7261,7 +7325,7 @@ async function fpvCrearCarpeta(emp) {
   var r = await DB.from('fprov_config').upsert(fila, { onConflict: 'empresa_id' });
   _fpv.ocupado = '';
   if (r.error) { _fpv.error = _fpvFalta(r.error).message; fpvRender(); return; }
-  _fpv.config[emp] = fila; _fpv.error = ''; fpvRender();
+  _fpv.config[emp] = Object.assign({}, prev, fila); _fpv.error = ''; fpvRender();
   toast('✅ Carpeta de ' + e.nombre_comercial + (out.nueva ? ' creada en Drive' : ' encontrada en Drive'));
 }
 
