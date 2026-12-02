@@ -220,7 +220,8 @@ async function buscarBandeja(ses, html, urlPagina, estado, desde, hasta) {
   const cambios = { [fe]: String(estado) }; if (fd && desde) cambios[fd] = desde; if (fh && hasta) cambios[fh] = hasta;
   const cuerpo = cuerpoDeFormulario(html, cambios, { nombre: btn, valor: 'Buscar' });
   const r = await pedir(ses, accionDelFormulario(html, urlPagina), { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: urlPagina }, body: cuerpo, timeout: 15000 });
-  return { ok: r.status === 200, http: r.status, filas: filasDeLaBandeja(r.html), mensajes: mensajesDelPortal(r.html), sin_documentos: /No se han cargado documentos/i.test(r.html), html: r.html, url: r.url };
+  const encabezados = []; const rth = /<th\b[^>]*>([\s\S]*?)<\/th>/gi; let th; while ((th = rth.exec(r.html)) && encabezados.length < 16) { const x = textoVisible(th[1]).slice(0, 40); if (x) encabezados.push(x); }
+  return { ok: r.status === 200, http: r.status, filas: filasDeLaBandeja(r.html), encabezados, mensajes: mensajesDelPortal(r.html), sin_documentos: /No se han cargado documentos/i.test(r.html), html: r.html, url: r.url };
 }
 
 // ── Aceptar · Aceptar parcial · Rechazar las facturas seleccionadas de la bandeja ──

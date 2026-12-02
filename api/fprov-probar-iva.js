@@ -160,6 +160,21 @@ module.exports = async function handler(req, res) {
       //   &portal=aceptar&clave=…&detalle=texto  además la selecciona, la acepta con el detalle y la busca en «Aceptados»
       let aceptacion = null;
       const modo = String(req.query.portal);
+      // &portal=estado&clave=…  SOLO LECTURA: busca la factura en Pendiente, Aceptados, Parcial y Rechazados y devuelve las filas y los encabezados. No sube ni acepta nada.
+      if (modo === 'estado' && lectura && lectura.es_la_pantalla) {
+        try {
+          const clave = String(req.query.clave || '').replace(/\D/g, '');
+          const cons = clave.length === 50 ? clave.slice(21, 41) : '';
+          const hoy = hoyCR().split('-').reverse().join('-');
+          const estados = { 0: 'pendiente', 1: 'aceptados', 2: 'parcial', 3: 'rechazados' }; const out = {};
+          for (const k of Object.keys(estados)) {
+            const b = await PT.buscarBandeja(ent.ses, htmlFinal, urlFinal, k, '01-11-2026', hoy);
+            if (b.html) { htmlFinal = b.html; urlFinal = b.url || urlFinal; }
+            out[estados[k]] = { ok: b.ok, encabezados: b.encabezados, filas: (b.filas || []).filter((f) => !cons || f.celdas.join(' ').indexOf(cons) >= 0), mensajes: b.mensajes };
+          }
+          carga = { ok: true, solo_lectura: true, consecutivo_buscado: cons || '(todos)', estados: out };
+        } catch (e) { carga = { ok: false, error: G.sinSecretos(String(e.message || e)) }; }
+      }
       if ((modo === 'cargar' || modo === 'aceptar') && lectura && lectura.es_la_pantalla) {
         try {
           const clave = String(req.query.clave || '').replace(/\D/g, '');
