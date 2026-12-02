@@ -137,6 +137,30 @@ module.exports = async function handler(req, res) {
     //   /api/fprov-probar-iva?llave=…&confirmacion=5[&variante=1|2|3|todas][&clave=<50 dígitos>][&motivo=texto]
     // Toma los datos de una factura recibida real (la que se indique, o la primera «Por aceptar») y los manda al GTI de PRUEBAS.
     // No cambia nada en fprov_recibidas.
+    // Etapa D (parte 2): ¿existe otro método de GTI para las confirmaciones? Solo lectura de la ayuda de GTI y pedidos de prueba a PRUEBAS.
+    //   /api/fprov-probar-iva?llave=…&buscar_metodos=1[&clave=…]
+    if (req.query && req.query.buscar_metodos) {
+      const base = G.baseDocumentos(cred.url), raiz = base.replace(/\/api\/Documentos$/i, '');
+      const leer = async (url, init) => { try { const r = await fetch(url, Object.assign({ signal: AbortSignal.timeout(12000) }, init || {})); const t = await r.text(); return { http: r.status, texto: t }; } catch (e) { return { http: 0, texto: String(e.message || e) }; } };
+      const ayuda = [];
+      for (const ruta of ['/Help', '/api/Help', '/swagger/ui/index', '/swagger/docs/v1', '/swagger/v1/swagger.json', '/api/Documentos', '/api']) {
+        const r = await leer(raiz + ruta);
+        const metodos = Array.from(new Set((r.texto.match(/api\/Documentos\/[A-Za-z]+/g) || []).concat(r.texto.match(/"(?:operationId|path)"\s*:\s*"[^"]{3,80}"/g) || []))).slice(0, 60);
+        ayuda.push({ ruta, http: r.http, metodos_que_aparecen: metodos, inicio: r.http === 200 ? r.texto.replace(/\s+/g, ' ').slice(0, 200) : undefined });
+      }
+      const emp = (await G.sbGet('fact_empresas', 'id=eq.' + encodeURIComponent(empresaId) + '&limit=1'))[0];
+      const rec = (await G.sbGet('fprov_recibidas', 'empresa_id=eq.' + encodeURIComponent(empresaId) + '&estado=eq.Pendiente&order=creado.asc&limit=1'))[0];
+      const probados = [];
+      if (emp && rec) {
+        const cuerpo = C.armarConfirmacion('5', rec, emp, '1', { numCuenta: cred.cuenta });
+        for (const ruta of ['CargarConfirmacion', 'CargarMensajeReceptor', 'ConfirmarDocumento', 'CargarRecepcion', 'CargarDocumentoRecibido', 'AceptarDocumento', 'CargarAceptacion', 'RecepcionDocumento', 'CargarMensaje', 'ConfirmarComprobante', 'CargarConfirmacionDocumento', 'ConfirmarRecepcion', 'AceptarComprobante', 'CargarRespuesta']) {
+          const r = await G.llamarGTI(cred, { ruta, verbo: 'POST', cuerpo: true, respuesta: 'json' }, { cuerpo });
+          probados.push({ ruta, http: r.status, respuesta: r.datos ? JSON.stringify(G.sinSecretos(r.datos)).slice(0, 220) : (r.error || null) });
+        }
+      }
+      return res.status(200).json({ ok: true, ambiente: AMBIENTE, ayuda_de_gti: ayuda, metodos_probados: probados });
+    }
+
     if (req.query && req.query.confirmacion) {
       const tipo = String(req.query.confirmacion);
       if (!C.TIPO_CONFIRMACION[tipo]) return res.status(400).json({ ok: false, error: 'confirmacion debe ser 5, 6 o 7.' });
