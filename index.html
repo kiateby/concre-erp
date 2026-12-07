@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261207094500';
+var APP_BUILD='20261207101000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -2522,6 +2522,17 @@ function buildRadarHTML(rootId){
             <button class="btn-primary" id="radar-generar-btn" onclick="generarCampanaRadar()" style="margin-left:auto">🔍 Generar campaña</button>
             <div id="radar-bloqueo-msg" style="display:none;font-size:calc(11px*var(--fs,1));color:var(--text3);margin-left:8px"></div>
           </div>
+          <!-- Barra de avance de la búsqueda (se ve solo mientras se genera la campaña) -->
+          <div id="radar-progreso" style="display:none;margin-top:14px">
+            <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:calc(12px*var(--fs,1));margin-bottom:6px">
+              <span id="radar-progreso-fase" style="color:var(--text2);font-weight:600">Preparando…</span>
+              <span style="white-space:nowrap"><b id="radar-progreso-pct">0 %</b> <span id="radar-progreso-resta" style="color:var(--text3)"></span></span>
+            </div>
+            <div style="height:12px;background:var(--surface2);border:1px solid var(--border);border-radius:999px;overflow:hidden">
+              <div id="radar-progreso-barra" style="height:100%;width:0%;background:var(--blue,#2563eb);border-radius:999px;transition:width .4s ease"></div>
+            </div>
+            <div id="radar-progreso-det" style="font-size:calc(11px*var(--fs,1));color:var(--text3);margin-top:5px">No cierre ni cambie de pestaña hasta que termine.</div>
+          </div>
         </div>
 
         <!-- Historial de campañas -->
@@ -2693,7 +2704,47 @@ var RADAR_FUENTE_LABELS = {
   'google_places+tavily': '📍 Google Maps'
 };
 
+// ── Barra de avance del Radar: cuenta las consultas hechas contra las que faltan y estima el tiempo ──
+var _radarProg = null;
+function _radarProgInicio(total){
+  _radarProg = { total: Math.max(1, total), hechas: 0, inicio: Date.now() };
+  var c = document.getElementById('radar-progreso'); if(c) c.style.display = '';
+  _radarProgPintar();
+}
+function _radarProgFase(txt){ var el = document.getElementById('radar-progreso-fase'); if(el) el.textContent = txt; }
+function _radarProgSumar(n){ if(!_radarProg) return; _radarProg.total = Math.max(1, _radarProg.total + n); _radarProgPintar(); }
+function _radarProgPaso(){ if(!_radarProg) return; _radarProg.hechas = Math.min(_radarProg.total, _radarProg.hechas + 1); _radarProgPintar(); }
+function _radarProgPintar(){
+  if(!_radarProg) return;
+  var P = _radarProg, pct = Math.min(99, Math.floor(P.hechas * 100 / P.total));
+  var b = document.getElementById('radar-progreso-barra'); if(b) b.style.width = pct + '%';
+  var t = document.getElementById('radar-progreso-pct'); if(t) t.textContent = pct + ' %';
+  var r = document.getElementById('radar-progreso-resta');
+  if(r){
+    if(P.hechas < 3){ r.textContent = '· calculando el tiempo…'; }
+    else{
+      var seg = Math.round((Date.now() - P.inicio) / P.hechas * (P.total - P.hechas) / 1000);
+      r.textContent = '· faltan ' + (seg >= 90 ? 'unos ' + Math.round(seg / 60) + ' min' : (seg > 5 ? 'unos ' + seg + ' s' : 'segundos'));
+    }
+  }
+  var d = document.getElementById('radar-progreso-det'); if(d) d.textContent = 'Consulta ' + P.hechas + ' de ' + P.total + ' · No cierre ni cambie de pestaña hasta que termine.';
+  var btn = document.getElementById('radar-generar-btn'); if(btn) btn.textContent = '🔍 Buscando… ' + pct + ' %';
+}
+function _radarProgFin(ok){
+  if(_radarProg && ok){
+    var b = document.getElementById('radar-progreso-barra'); if(b) b.style.width = '100%';
+    var t = document.getElementById('radar-progreso-pct'); if(t) t.textContent = '100 %';
+    var r = document.getElementById('radar-progreso-resta'); if(r) r.textContent = '';
+    _radarProgFase('✅ Listo');
+  }
+  _radarProg = null;
+  setTimeout(function(){ if(_radarProg) return; var c = document.getElementById('radar-progreso'); if(c) c.style.display = 'none'; }, ok ? 1500 : 0);
+}
+
 async function llamarRadarServer(payload){
+  try { return await _llamarRadarServer(payload); } finally { _radarProgPaso(); }
+}
+async function _llamarRadarServer(payload){
   var resp = await fetch(RADAR_API_URL, {
     method: 'POST',
     headers: {
@@ -2709,6 +2760,17 @@ async function llamarRadarServer(payload){
 
 // ── Generar campaña REAL: consulta Google Places + Tavily, aplica scoring, guarda ──
 async function generarCampanaRadar(){
+  if(_radarProg) return;   // ya hay una búsqueda en curso
+  var ok = false;
+  try { ok = await _generarCampanaRadar(); }
+  finally {
+    _radarProgFin(ok === true);
+    // el botón vuelve a su estado normal (o bloqueado si ya se generó la campaña)
+    var b = document.getElementById('radar-generar-btn'); if(b && /Buscando/.test(b.textContent)){ b.textContent = '🔍 Generar campaña'; b.disabled = false; }
+    try { aplicarEstadoBloqueoRadar(); } catch(e){}
+  }
+}
+async function _generarCampanaRadar(){
   var btn = document.getElementById('radar-generar-btn');
 
   // ── CANDADO REAL: re-verificar contra Supabase en vivo, no solo el cache local ──
@@ -2751,6 +2813,13 @@ async function generarCampanaRadar(){
     var todosResultadosPlaces = [];
     var todasSenalesTavily = [];
 
+    // Total de consultas que se van a hacer, para la barra de avance (+2 por cargar el historial y guardar)
+    var _nPlaces = 0, _nTav = 0;
+    lineas.forEach(function(l){ _nPlaces += (RADAR_QUERIES_PLACES[l]||[]).length; _nTav += (RADAR_QUERIES_TAVILY[l]||[]).length; });
+    var _nCapas = RADAR_QUERIES_SENALES_OBRA.length + RADAR_QUERIES_INTENCION.length + RADAR_QUERIES_LICITACIONES.length + RADAR_QUERIES_CFIA.length + RADAR_QUERIES_ICCYC.length + RADAR_QUERIES_CAMARA.length + RADAR_QUERIES_ACTIVIDAD.length;
+    _radarProgInicio(zonasABuscar.length * (_nPlaces + _nTav + _nCapas) + 5 + 2);
+    _radarProgFase('1/4 · Buscando negocios en Google Maps…');
+
     // 1. Google Places: una búsqueda por categoría × línea × zona real
     for(var zi=0; zi<zonasABuscar.length; zi++){
       var zonaTextoActual = RADAR_ZONA_LABELS[zonasABuscar[zi]] + ', Costa Rica';
@@ -2767,6 +2836,7 @@ async function generarCampanaRadar(){
     }
 
     // 2. Tavily: noticias + LinkedIn público por línea × zona real (señal de actividad reciente)
+    _radarProgFase('2/4 · Buscando noticias, obras y licitaciones…');
     for(var zj=0; zj<zonasABuscar.length; zj++){
       var zonaTextoTavily = RADAR_ZONA_LABELS[zonasABuscar[zj]] + ', Costa Rica';
       for(var lj=0; lj<lineas.length; lj++){
@@ -2811,6 +2881,8 @@ async function generarCampanaRadar(){
     // Tavily solo da un fragmento corto (snippet); Firecrawl lee la página completa para
     // extraer detalles que el snippet no alcanza a mostrar (nombre de empresa, ubicación exacta).
     var topSenales = todasSenalesTavily.slice().sort(function(a,b){ return (b.score_relevancia||0)-(a.score_relevancia||0); }).slice(0,5);
+    _radarProgFase('3/4 · Leyendo a fondo las señales más fuertes…');
+    _radarProgSumar(topSenales.length - 5);   // si hubo menos de 5 señales, la barra no se queda corta
     for(var fc=0; fc<topSenales.length; fc++){
       try{
         var rfc = await llamarRadarServer({tipo:'firecrawl', url: topSenales[fc].url});
@@ -2844,6 +2916,7 @@ async function generarCampanaRadar(){
     ];
 
     // Cargar nombres de prospectos de TODAS las campañas anteriores (sin importar score, para no repetir a nadie ya visto)
+    _radarProgFase('4/4 · Calificando y guardando los prospectos…');
     var prospectosAnteriores = {};
     try{
       var _rpAll=[], _rpF=0;
@@ -2863,6 +2936,7 @@ async function generarCampanaRadar(){
         });
       }
     }catch(e){ console.warn('No se pudo cargar histórico de prospectos previos:', e); }
+    _radarProgPaso();
     var PALABRAS_EXCLUIDAS_NOMBRE = [
       'prefabricad', 'ferreter',
       // Competencia directa: empresas que venden lo mismo que CONCRE (no son clientes, son rivales)
@@ -3036,7 +3110,9 @@ async function generarCampanaRadar(){
     renderRadarProspectos();
     renderRadarResumenContacto();
     aplicarEstadoBloqueoRadar(); // la campaña recién creada activa el bloqueo de 7 días para todos
+    _radarProgPaso();
     toast('✅ Campaña real generada: ' + prospectos.length + ' prospectos encontrados. Próxima disponible en 7 días.');
+    return true;
 
   }catch(e){
     console.error('generarCampanaRadar error:', e);

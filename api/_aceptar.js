@@ -94,7 +94,11 @@ async function confirmarEmpresa(emp, filas, opc) {
   if (!filas.length) return out;
   const L = listo(emp, opc);
   if (!L.ok) { out.errores.push(L.motivo); return out; }
-  const desde = fechaCR(Math.min.apply(null, filas.map((f) => new Date((f.aceptacion && f.aceptacion.enviada_en) || f.actualizado || Date.now()).getTime())) - 86400000);
+  // El rango cubre la fecha de la factura Y la del envío: no se sabe con certeza por cuál de las dos filtra GTI
+  // (con solo la del envío, una factura del 2-dic aceptada el 7-dic podía quedar fuera y esperar para siempre).
+  const fechas = [];
+  filas.forEach((f) => [f.fecha_emision, f.aceptacion && f.aceptacion.enviada_en, f.creado, f.actualizado].forEach((x) => { const t = x ? new Date(x).getTime() : NaN; if (isFinite(t)) fechas.push(t); }));
+  const desde = fechaCR(Math.min.apply(null, fechas.length ? fechas : [Date.now()]) - 86400000);
   const hasta = fechaCR(Date.now() + 86400000);
   const r = await RC.procesados(L.cred, desde, hasta, RC.ACCION.aceptar);
   if (!r.ok || !Array.isArray(r.datos)) { out.errores.push('No se pudo consultar a GTI: ' + (r.error || ('respuesta ' + r.status))); return out; }
