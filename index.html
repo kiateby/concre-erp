@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261207103000';
+var APP_BUILD='20261207110500';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -12936,6 +12936,14 @@ function addGasto(){
   if(!monto){ alert('Ingresa el monto del gasto'); return; }
   const fecha=document.getElementById('g-fecha').value||todayCR();
 
+  // Descripción obligatoria (Kia, 7-dic-2026): el superadmin busca los gastos por ella
+  var _gDescEl=document.getElementById('g-desc');
+  if(!_gDescEl || _gDescEl.value.trim().length<3){
+    alert('Escriba la descripción del gasto: qué se compró o pagó. Es obligatoria.');
+    if(_gDescEl){ _gDescEl.focus(); _gDescEl.style.border='2px solid var(--red)'; setTimeout(function(){_gDescEl.style.border='';},2500); }
+    return;
+  }
+
   // Proyecto: debe ser uno de la pestaña Proyectos (no texto libre)
   var _gProy=document.getElementById('g-proyecto').value.trim();
   if(_gProy && !_validarProyectoGasto(_gProy)){
@@ -13309,8 +13317,8 @@ async function initAdminFondos(){
   renderAdminFondos();
 }
 
-function getAdminFondosPeriodData(){
-  const type=document.getElementById('af-period-type')?.value||'month';
+function getAdminFondosPeriodData(tipoForzado){
+  const type=tipoForzado||document.getElementById('af-period-type')?.value||'month';
   const month=parseInt(document.getElementById('af-month-sel')?.value??new Date().getMonth());
   const year=parseInt(document.getElementById('af-year-sel')?.value||2026);
   const filterUid=document.getElementById('af-user-sel')?.value||'all';
@@ -13586,8 +13594,36 @@ async function toggleFondoAprobado(gid){
 }
 // ───────────────────────────────────────────────────────────────
 
+// Búsqueda de gastos (Kia, 7-dic-2026): texto, fechas y categoría, juntos o por separado.
+// Con texto o fechas se busca en TODO el historial (no solo en el mes/año elegido arriba).
+function _afNorm(t){ return String(t==null?'':t).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,''); }
+function limpiarFiltrosFondos(){
+  ['af-buscar','af-desde','af-hasta'].forEach(function(id){ var el=document.getElementById(id); if(el) el.value=''; });
+  var c=document.getElementById('af-cat-filter'); if(c) c.value='all';
+  renderAdminFondosTable();
+}
 function renderAdminFondosTable(){
-  const {allGastos}=getAdminFondosPeriodData();
+  const _txt=_afNorm((document.getElementById('af-buscar')?.value||'').trim());
+  let _desde=document.getElementById('af-desde')?.value||'', _hasta=document.getElementById('af-hasta')?.value||'';
+  if(_desde&&_hasta&&_desde>_hasta){ const t=_desde; _desde=_hasta; _hasta=t; }
+  const _buscando=!!(_txt||_desde||_hasta);
+  const _aviso=document.getElementById('af-buscar-aviso');
+  if(_aviso) _aviso.style.display=_buscando?'':'none';
+  let {allGastos}=getAdminFondosPeriodData(_buscando?'all':null);
+  if(_buscando){
+    const _palabras=_txt?_txt.split(/\s+/):[];
+    allGastos=allGastos.filter(function(g){
+      const f=String(g.fecha||'').slice(0,10);
+      if(_desde&&(!f||f<_desde)) return false;
+      if(_hasta&&(!f||f>_hasta)) return false;
+      if(_palabras.length){
+        const cat=FONDOS_CATS[g.cat]||{};
+        const texto=_afNorm([g.desc,g.descripcion,g.otrosDesc,g.factura,g.proyecto,g.nota,cat.label].filter(Boolean).join(' '));
+        if(!_palabras.every(function(w){ return texto.indexOf(w)!==-1; })) return false;
+      }
+      return true;
+    });
+  }
   const catFilter=document.getElementById('af-cat-filter')?.value||'all';
   const isSA=SESSION&&SESSION.rol==='superadmin';
   const thAp=document.getElementById('af-th-aprobado');
@@ -13601,7 +13637,7 @@ function renderAdminFondosTable(){
   if(!body) return;
   if(!filtered.length){
     const cols=isSA?11:10;
-    body.innerHTML='<tr><td colspan="'+cols+'" style="text-align:center;color:var(--text3);padding:20px">Sin registros en este período</td></tr>';
+    body.innerHTML='<tr><td colspan="'+cols+'" style="text-align:center;color:var(--text3);padding:20px">'+(_buscando?'No se encontró ningún gasto con esos filtros':'Sin registros en este período')+'</td></tr>';
     return;
   }
   const rows=filtered.sort((a,b)=>a.fecha>b.fecha?-1:1).map(g=>{
@@ -13621,7 +13657,7 @@ function renderAdminFondosTable(){
       +'<td style="font-size:calc(11px*var(--fs,1));color:var(--text3)">'+formatDate(parseDate(g.fecha))+'</td>'
       +'<td><strong>'+(g.uname||g.uid)+'</strong></td>'
       +'<td><span class="gasto-cat '+cat.cls+'">'+cat.icon+' '+escHtml(cat.label)+'</span></td>'
-      +'<td style="font-size:calc(12px*var(--fs,1))">'+([g.desc||g.descripcion,g.otrosDesc].filter(Boolean).join(' ')||'—')+'</td>'
+      +'<td style="font-size:calc(12px*var(--fs,1))">'+(escHtml([g.desc||g.descripcion,g.otrosDesc].filter(Boolean).join(' '))||'—')+'</td>'
       +'<td style="font-size:calc(11px*var(--fs,1));color:var(--text2)">'+(g.cat==='comb_v'&&g.kilometraje!=null&&g.kilometraje!==''?g.kilometraje+' km':'—')+'</td>'
       +'<td style="font-size:calc(11px*var(--fs,1));color:var(--text3)">'+(escHtml(g.factura||'—'))+'</td>'
       +'<td style="font-family:var(--cond);font-weight:800">'+fmt(g.monto)+'</td>'
@@ -47367,8 +47403,12 @@ window.initLosas = initLosas;
           <!-- Expense detail table -->
           <div class="admin-table-wrap" style="margin-top:14px">
             <div class="admin-table-hdr">
-              <span class="ath-title">Detalle de gastos</span>
-              <div style="display:flex;gap:6px">
+              <span class="ath-title">Detalle de gastos</span><span id="af-buscar-aviso" style="display:none;font-size:calc(11px*var(--fs,1));color:var(--blue);margin-left:8px">Buscando en todo el historial</span>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                <input class="form-inp" id="af-buscar" type="search" placeholder="🔍 Buscar en descripción, factura o proyecto" oninput="renderAdminFondosTable()" style="font-size:calc(11px*var(--fs,1));padding:5px 8px;width:240px">
+                <label style="font-size:calc(11px*var(--fs,1));color:var(--text2)">Desde <input class="form-inp" id="af-desde" type="date" onchange="renderAdminFondosTable()" style="font-size:calc(11px*var(--fs,1));padding:4px 6px;width:auto"></label>
+                <label style="font-size:calc(11px*var(--fs,1));color:var(--text2)">Hasta <input class="form-inp" id="af-hasta" type="date" onchange="renderAdminFondosTable()" style="font-size:calc(11px*var(--fs,1));padding:4px 6px;width:auto"></label>
+                <button class="btn2" onclick="limpiarFiltrosFondos()" style="font-size:calc(11px*var(--fs,1));padding:5px 10px">Limpiar</button>
                 <select class="form-select" id="af-cat-filter" onchange="renderAdminFondosTable()" style="font-size:calc(11px*var(--fs,1));padding:5px 8px;width:auto;background:var(--surface);border:1.5px solid var(--border2);color:var(--text)">
                   <option value="all">Todas las categorías</option>
                   <option value="alerta">⚠ Solo alertas</option>
@@ -48655,8 +48695,8 @@ window.initLosas = initLosas;
             </div>
             <div class="ag-grid-2">
               <div>
-                <span class="ag-label">Descripción / Detalle</span>
-                <input type="text" class="ag-inp" id="g-desc" placeholder="Descripción del gasto...">
+                <span class="ag-label">Descripción / Detalle <span style="color:var(--red)">* obligatoria</span></span>
+                <input type="text" class="ag-inp" id="g-desc" placeholder="Qué se compró o pagó (ej.: almuerzo cuadrilla obra X, disco de corte 7&quot;)..." maxlength="300">
               </div>
               <div id="g-personas-wrap" style="display:none">
                 <span class="ag-label" id="g-personas-label">Cantidad de personas</span>
