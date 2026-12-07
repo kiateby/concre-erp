@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261207124500';
+var APP_BUILD='20261207143500';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -7993,9 +7993,16 @@ async function _fpvApi(cuerpo) {
 // ── Carga ───────────────────────────────────────────────────────────────────
 async function _fpvCargarBase() {
   _fpv.error = '';
-  var re = await DB.from('fact_empresas').select('id,nombre_comercial,identificacion,activa,gti_ambiente,orden').order('orden');
-  if (re.error) throw re.error;
-  _fpv.empresas = re.data || [];
+  // Las empresas se leen con fprov_empresas_lista() (7-dic-2026): devuelve solo estos datos y funciona para
+  // cualquier usuario con sesión. La tabla fact_empresas solo la ven admin y quien tiene el menú Facturación,
+  // y por eso a un usuario que solo escanea le salía «Ninguna empresa está activa». Si la función todavía no
+  // existe en la base, se usa la tabla como antes.
+  var re = await DB.rpc('fprov_empresas_lista');
+  if (re.error || !Array.isArray(re.data)) {
+    re = await DB.from('fact_empresas').select('id,nombre_comercial,identificacion,activa,gti_ambiente,orden').order('orden');
+    if (re.error) throw re.error;
+  }
+  _fpv.empresas = (re.data || []).slice().sort(function (x, y) { return (Number(x.orden) || 0) - (Number(y.orden) || 0); });
   var rc = await DB.from('fprov_config').select('*');
   if (rc.error) throw _fpvFalta(rc.error);
   _fpv.config = {};
