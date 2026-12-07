@@ -254,7 +254,8 @@ async function copiarADrive(c, cfg, fila) {
   if (!fechaValida(fecha)) throw new Error('la factura no tiene fecha');
   const t = await D.asegurar(c, cfg.drive_carpeta_id, 'Electronicas'), m = await D.asegurar(c, t.id, fecha.slice(0, 7)), d = await D.asegurar(c, m.id, fecha.slice(8, 10));
   const base = fecha + '_' + (D.limpioNombre(fila.emisor_cedula) || 'sin-cedula') + '_' + (D.limpioNombre(fila.consecutivo) || 'sin-numero');
-  const piezas = [['xml', '.xml', 'application/xml'], ['respuesta', '-respuesta.xml', 'application/xml'], ['pdf', '.pdf', 'application/pdf']];
+  const piezas = [['xml', '.xml', 'application/xml'], ['respuesta', '-respuesta.xml', 'application/xml'], ['pdf', '.pdf', 'application/pdf'],
+    ['aceptacion', '-aceptacion.xml', 'application/xml'], ['aceptacion_resp', '-aceptacion-respuesta.xml', 'application/xml']];   // constancia de NUESTRA aceptación (la baja _aceptar.js)
   const nuevo = Object.assign({}, prev, { carpeta_id: d.id }); let error = null;
   for (const [k, ext, mime] of piezas) {
     const a = arch[k]; if (!a || !a.ruta || (prev[k] && prev[k + '_ruta'] === a.ruta)) continue;

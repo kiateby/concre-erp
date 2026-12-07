@@ -54,7 +54,7 @@ async function _llamar(cred, ruta, { metodo, encabezados, cuerpo }) {
     const txt = await r.text();
     let datos;
     try { datos = txt ? JSON.parse(txt) : null; } catch (e) { datos = { crudo: txt.slice(0, 2000) }; }
-    return { ok: r.ok, status: r.status, datos: G.sinSecretos(datos), metodo: ruta };
+    return { ok: r.ok, status: r.status, datos: G.sinSecretos(datos), texto: txt, metodo: ruta };
   } catch (e) {
     return { ok: false, status: 0, datos: null, metodo: ruta, error: e.name === 'AbortError' ? 'GTI no contestó en 25 segundos' : G.sinSecretos(String(e.message || e)) };
   } finally { clearTimeout(reloj); }
@@ -75,6 +75,15 @@ function procesados(cred, desde, hasta, accion, cedulaProveedor) {
 
 function consultaXml(cred, consecutivoAceptacion, tipo) {
   return _llamar(cred, 'Consulta/ConsultaXML', { metodo: 'POST', encabezados: Object.assign(_cabCons(cred), { ConsecutivoAcep: String(consecutivoAceptacion), TipoDocumento: String(tipo || 3) }) });
+}
+
+// PDF de una factura recibida (GTI arma uno genérico si el proveedor no mandó PDF). Devuelve Buffer o null.
+async function obtenerPdf(cred, claveNumerica) {
+  const r = await _llamar(cred, 'Consulta/ObtienePDF', { metodo: 'POST', encabezados: Object.assign(_cabCons(cred), { ClaveNumericaDoc: String(claveNumerica) }) });
+  if (!r.ok) return null;
+  const t = String(r.texto || '');
+  const m = /JVBER[A-Za-z0-9+/=\r\n]{100,}/.exec(t);
+  return m ? Buffer.from(m[0].replace(/\s/g, ''), 'base64') : null;
 }
 
 // Sube la factura del proveedor (XML obligatorio, PDF opcional) y le aplica la acción en una sola llamada.
@@ -108,6 +117,18 @@ function procesarPendiente(cred, o) {
 }
 
 // Lee la respuesta de procesar: {Respuesta:"OK", ClaveDocumento, ConsAceptacion, ClaveAceptacion}
+// Saca un XML de lo que devuelva ConsultaXML (puede venir crudo, dentro de un JSON o en base64)
+function xmlDe(r) {
+  if (!r) return null;
+  const prueba = (v) => { if (typeof v !== 'string' || !v.trim()) return null; if (/^\s*</.test(v)) return v; try { const t = Buffer.from(v, 'base64').toString('utf8'); return /^\s*</.test(t) ? t : null; } catch (e) { return null; } };
+  const t = String(r.texto || '');
+  if (/^\s*</.test(t) && !/<html/i.test(t.slice(0, 200))) return t;
+  let j = null; try { j = JSON.parse(t); } catch (e) { j = null; }
+  if (typeof j === 'string') return prueba(j);
+  if (j && typeof j === 'object') { for (const k of Object.keys(j)) { const x = prueba(j[k]); if (x) return x; } }
+  return null;
+}
+
 function leerProceso(datos) {
   const d = (Array.isArray(datos) ? datos[0] : datos) || {};
   const resp = String(d.Respuesta || d.respuesta || d.Mensaje || d.mensaje || '');
@@ -115,4 +136,4 @@ function leerProceso(datos) {
   return { ok: /^ok$/i.test(resp.trim()) || !!cons, mensaje: resp, consecutivoAceptacion: cons, claveAceptacion: d.ClaveAceptacion || null, claveDocumento: d.ClaveDocumento || null };
 }
 
-module.exports = { ACCION, COND_IMPUESTO, baseRecepcion, pendientes, procesados, consultaXml, procesarDirecto, procesarPendiente, leerProceso };
+module.exports = { obtenerPdf, xmlDe, ACCION, COND_IMPUESTO, baseRecepcion, pendientes, procesados, consultaXml, procesarDirecto, procesarPendiente, leerProceso };

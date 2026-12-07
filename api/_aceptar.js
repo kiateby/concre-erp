@@ -6,8 +6,9 @@
 //   Pendiente     ya pasó el filtro del correo (_recibir.js): XML válido, a nuestro nombre, Hacienda se la aceptó al proveedor
 //   Enviada       el ERP la aceptó en GTI (ProcesaDocumentoDirecto); falta que Hacienda confirme
 //   Aceptada      Hacienda confirmó la aceptación (DocumentosProcesados → EstadoHacienda «Aceptado»)
-//   Para revisar  algo falló (GTI la rechazó, Hacienda rechazó la aceptación, falta el XML o Hacienda no responde en 2 días).
+//   Para revisar  algo falló de verdad (GTI no la acepta, Hacienda rechazó la aceptación o falta el XML).
 //                 NUNCA se rechaza sola ante Hacienda: una persona la revisa.
+//                 Si GTI o Hacienda no responden NO pasa a revisar: se sigue intentando/consultando en cada corrida.
 // El detalle queda en la columna «aceptacion» (jsonb): consecutivo y clave de la aceptación, ambiente, intentos, error.
 //
 // Seguridad:
@@ -78,7 +79,7 @@ async function aceptarUna(f, emp, opc) {
   }
   const msg = r.error || (r.datos && (r.datos.Message || r.datos.Mensaje || r.datos.Respuesta || (r.datos.crudo && 'GTI respondió algo que no es el API'))) || ('GTI respondió ' + r.status);
   const temporal = !r.status || r.status === 429 || r.status >= 500 || /no contestó/i.test(String(msg));
-  if (temporal && intentos < MAX_INTENTOS) {
+  if (temporal) {   // Kia 7-dic: si GTI o Hacienda están caídos se sigue intentando en cada corrida hasta tener respuesta
     await G.sbPatch('fprov_recibidas', 'id=eq.' + encodeURIComponent(f.id), { aceptacion: Object.assign({}, prev, base, { error: String(msg).slice(0, 300) }), actualizado: ahoraIso() });
     return { resultado: 'reintentar', motivo: String(msg).slice(0, 160) };
   }
@@ -111,11 +112,9 @@ async function confirmarEmpresa(emp, filas, opc) {
       out.para_revisar++;
     } else {
       const horas = (Date.now() - new Date(prev.enviada_en || f.actualizado || Date.now()).getTime()) / 3600000;
-      if (horas >= HORAS_SIN_RESPUESTA) {
-        await mover(f, 'Enviada', { estado: 'Para revisar', aceptacion: Object.assign({}, prev, { estado_hacienda: est || null, error: 'Hacienda no ha confirmado la aceptación en ' + HORAS_SIN_RESPUESTA + ' horas. Escale el caso a GTI.' }) });
-        await evento(f, 'para_revisar', 'Sin confirmación de Hacienda en ' + HORAS_SIN_RESPUESTA + ' h', opc && opc.quien);
-        out.para_revisar++;
-      } else out.esperando++;
+      // Sin respuesta: se sigue consultando en cada corrida (no pasa a revisar). Pasadas 48 h se anota para avisar.
+      if (horas >= HORAS_SIN_RESPUESTA && !prev.atrasada) await G.sbPatch('fprov_recibidas', 'id=eq.' + encodeURIComponent(f.id) + '&estado=eq.Enviada', { aceptacion: Object.assign({}, prev, { atrasada: ahoraIso() }), actualizado: ahoraIso() });
+      out.esperando++;
     }
   }
   return out;
@@ -134,6 +133,32 @@ async function yaProcesadas(emp, filas, opc) {
   return out;
 }
 
+// Baja de GTI la constancia de la aceptación (el XML que se mandó a Hacienda y la respuesta de Hacienda) de las ya Aceptadas,
+// la guarda en el almacén y la anota en «archivos» para que la copia a Drive la suba junto a la factura.
+async function bajarConstancias(emp, opc, tope) {
+  let n = 0;
+  const filas = await G.sbGet('fprov_recibidas', 'empresa_id=eq.' + encodeURIComponent(emp.id) + '&estado=eq.Aceptada&order=actualizado.desc&limit=50');
+  const faltan = filas.filter((f) => { const a = f.aceptacion || {}, ar = f.archivos || {}; return a.consecutivo && !ar.aceptacion_resp && (Number(a.constancia_intentos) || 0) < 5; });
+  if (!faltan.length) return 0;
+  const L = listo(emp, opc); if (!L.ok) return 0;
+  for (const f of faltan.slice(0, tope || 3)) {
+    const a = f.aceptacion || {}, arch = Object.assign({}, f.archivos || {});
+    const base = 'recibidas/' + f.empresa_id + '/' + f.clave + '/';
+    try {
+      const env = RC.xmlDe(await RC.consultaXml(L.cred, a.consecutivo, 2));
+      const resp = RC.xmlDe(await RC.consultaXml(L.cred, a.consecutivo, 3));
+      if (env) { await G.sbSubir(BUCKET, base + 'aceptacion.xml', Buffer.from(env, 'utf8'), 'application/xml'); arch.aceptacion = { ruta: base + 'aceptacion.xml' }; }
+      if (resp) { await G.sbSubir(BUCKET, base + 'aceptacion-respuesta.xml', Buffer.from(resp, 'utf8'), 'application/xml'); arch.aceptacion_resp = { ruta: base + 'aceptacion-respuesta.xml' }; }
+      if (arch.drive && (env || resp)) arch.drive = Object.assign({}, arch.drive, { copiado_en: null });   // la próxima copia a Drive sube las nuevas
+      await G.sbPatch('fprov_recibidas', 'id=eq.' + encodeURIComponent(f.id), { archivos: arch, aceptacion: Object.assign({}, a, { constancia_intentos: (Number(a.constancia_intentos) || 0) + 1 }), actualizado: ahoraIso() });
+      if (resp) n++;
+    } catch (e) {
+      await G.sbPatch('fprov_recibidas', 'id=eq.' + encodeURIComponent(f.id), { aceptacion: Object.assign({}, a, { constancia_intentos: (Number(a.constancia_intentos) || 0) + 1 }) }).catch(() => {});
+    }
+  }
+  return n;
+}
+
 // La corrida completa: acepta las Pendiente y confirma las Enviada. opc: {empresa, max, permitirPruebas, quien, condImpuesto}
 async function correr(opc) {
   opc = opc || {};
@@ -146,6 +171,7 @@ async function correr(opc) {
       const enviadas = await G.sbGet('fprov_recibidas', 'empresa_id=eq.' + encodeURIComponent(emp.id) + '&estado=eq.Enviada&limit=200');
       const c = await confirmarEmpresa(emp, enviadas, opc);
       res.aceptadas += c.aceptadas; res.para_revisar += c.para_revisar; res.esperando += c.esperando; c.errores.forEach((e) => res.errores.push(emp.id + ': ' + e));
+      try { res.constancias = (res.constancias || 0) + await bajarConstancias(emp, opc, 3); } catch (e) { /* se reintenta en la próxima */ }
       if (!cupo) continue;
       const pend = await G.sbGet('fprov_recibidas', 'empresa_id=eq.' + encodeURIComponent(emp.id) + '&estado=eq.Pendiente&order=fecha_limite.asc.nullslast,creado.asc&limit=' + cupo);
       // Las que alguien ya aceptó a mano en el portal de GTI no se vuelven a mandar: se marcan Aceptadas con lo que diga GTI
@@ -182,4 +208,4 @@ async function reintentar(id, quien) {
   return { ok };
 }
 
-module.exports = { correr, aceptarUna, confirmarEmpresa, reintentar, listo, ambienteDe, MAX_POR_CORRIDA, COND_IMPUESTO_DEFECTO };
+module.exports = { bajarConstancias, correr, aceptarUna, confirmarEmpresa, reintentar, listo, ambienteDe, MAX_POR_CORRIDA, COND_IMPUESTO_DEFECTO };

@@ -23,6 +23,7 @@ const M = require('./_correo');
 const X = require('./_xlsx');
 const R = require('./_recibir');
 const A = require('./_aceptar');
+const RC = require('./_recepcion');
 
 const BUCKET_FEC = 'fact-comprobantes';
 const MAX_COPIAS = 6;         // FEC por empresa y por corrida (el resto queda para la siguiente)
@@ -68,6 +69,58 @@ async function filasDelMes(empresaId, mes, soloUsuario) {
     + '&order=fecha_factura.asc,creado.asc&limit=5000';
   return await G.sbGet('fprov_simplificado', q);
 }
+// ── Excel de las facturas electrónicas RECIBIDAS (régimen normal) ──────────────
+const COLUMNAS_REC = [
+  { t: 'Fecha factura', ancho: 13, tipo: 'fecha' }, { t: 'Proveedor', ancho: 36 }, { t: 'Cédula proveedor', ancho: 17 }, { t: 'Documento', ancho: 15 },
+  { t: 'N° documento', ancho: 24 }, { t: 'Moneda', ancho: 9 }, { t: 'Monto ₡', ancho: 16, tipo: 'monto' }, { t: 'Monto US$', ancho: 14, tipo: 'monto' },
+  { t: 'IVA', ancho: 14, tipo: 'monto' }, { t: 'Estado', ancho: 16 }, { t: 'N° de aceptación', ancho: 24 }, { t: 'Fecha aceptación', ancho: 14, tipo: 'fecha' }, { t: 'Observación', ancho: 46 },
+];
+const ESTADO_REC_TXT = { Pendiente: 'Por aceptar', Enviada: 'Esperando Hacienda' };
+function filasExcelRec(filas) {
+  return filas.map((f) => {
+    const usd = String(f.moneda || 'CRC').toUpperCase() === 'USD', monto = f.total == null ? null : Number(f.total), a = f.aceptacion || {};
+    return [String(f.fecha_emision || '').slice(0, 10), f.emisor_nombre || '', f.emisor_cedula || '', { FE: 'Factura', NC: 'Nota de crédito', ND: 'Nota de débito' }[f.tipo_doc] || 'Factura',
+      f.consecutivo || '', usd ? 'USD' : 'CRC', usd ? null : monto, usd ? monto : null, f.impuesto == null ? null : Number(f.impuesto), ESTADO_REC_TXT[f.estado] || f.estado || '',
+      a.consecutivo || '', a.confirmada_en ? String(a.confirmada_en).slice(0, 10) : '', f.estado === 'Para revisar' ? String(a.error || '').slice(0, 300) : ''];
+  });
+}
+function crearExcelRec(mes, filas) {
+  return X.crearXlsx({ hoja: nombreMes(mes), columnas: COLUMNAS_REC, filas: filasExcelRec(filas),
+    totales: { etiqueta: 'Total de las ACEPTADAS', columnas: [6, 7, 8], si: { columna: 9, valor: 'Aceptada' } } });
+}
+async function filasRecDelMes(empresaId, mes) {
+  return await G.sbGet('fprov_recibidas', 'empresa_id=eq.' + encodeURIComponent(empresaId) + '&fecha_emision=gte.' + mes + '-01&fecha_emision=lt.' + mesSiguiente(mes) + '-01&order=fecha_emision.asc,creado.asc&limit=5000');
+}
+const nombreArchivoExcelRec = (empresa, mes) => 'Facturas-electronicas_' + (D.limpioNombre(empresa) || 'empresa') + '_' + mes + '.xlsx';
+async function excelRecDelMes(c, cfg, emp, mes) {
+  const filas = await filasRecDelMes(emp.id, mes);
+  if (!filas.length) return { mes, tipo: 'recibidas', filas: 0 };
+  const bytes = crearExcelRec(mes, filas);
+  const t = await D.asegurar(c, cfg.drive_carpeta_id, 'Electronicas');
+  const m = await D.asegurar(c, t.id, mes);
+  const mapa = (cfg.reporte_drive && typeof cfg.reporte_drive === 'object') ? Object.assign({}, cfg.reporte_drive) : {};
+  let id = mapa['rec:' + mes];
+  if (id) { try { await D.reemplazar(c, id, MIME_XLSX, bytes); } catch (e) { if (e.status === 404) id = null; else throw e; } }
+  if (!id) { const f = await D.subir(c, m.id, 'Reporte_' + nombreArchivoExcelRec(emp.nombre_comercial, mes), MIME_XLSX, bytes); id = f.id; }
+  mapa['rec:' + mes] = id; cfg.reporte_drive = mapa;
+  return { mes, tipo: 'recibidas', filas: filas.length, id };
+}
+
+// Imprime el PDF de una factura RECIBIDA ya aceptada por Hacienda (el del proveedor; si no vino, el que arma GTI)
+async function imprimirRecibida(cfg, emp, f) {
+  const a = f.aceptacion || {}, arch = f.archivos || {};
+  let bytes = null;
+  if (arch.pdf && arch.pdf.ruta) bytes = await D.bajar(R.BUCKET, arch.pdf.ruta);
+  if (!bytes) { try { bytes = await RC.obtenerPdf(G.credenciales(emp.id, a.ambiente || (emp.gti_ambiente === 'produccion' ? 'produccion' : 'pruebas'), null), f.clave); } catch (e) { bytes = null; } }
+  if (!bytes) throw new Error('la factura no tiene PDF y GTI no lo entregó');
+  const nombre = 'Factura-' + (D.limpioNombre(f.consecutivo) || f.id) + '_ACEPTADA-' + (D.limpioNombre(a.consecutivo) || '') + '.pdf';
+  await M.enviar({ para: [cfg.correo_impresora], asunto: 'Factura ' + (f.consecutivo || '') + ' · ' + (f.emisor_nombre || '') + ' · ACEPTADA',
+    texto: 'Factura electrónica recibida, ACEPTADA por Hacienda. Aceptación N° ' + (a.consecutivo || '?') + '.', adjuntos: [{ nombre, mime: 'application/pdf', bytes }] });
+  await G.sbPatch('fprov_recibidas', 'id=eq.' + encodeURIComponent(f.id), { impresa: true, impresa_fecha: new Date().toISOString(), aceptacion: Object.assign({}, a, { impresion_error: null }) });
+  try { await G.sbInsert('fprov_eventos', [{ empresa_id: f.empresa_id, tabla: 'fprov_recibidas', registro_id: f.id, tipo: 'impresa', detalle: 'PDF enviado a la impresora', usuario_id: 'sistema', usuario_nombre: 'Sistema' }]); } catch (e) { /* bitácora */ }
+  return { ok: true };
+}
+
 const nombreArchivoExcel = (empresa, mes) => 'Facturas-proveedores_' + (D.limpioNombre(empresa) || 'empresa') + '_' + mes + '.xlsx';
 const MIME_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -192,6 +245,26 @@ async function correrEmpresa(c, emp, cfg, destinos, ahora, t0) {
     }
   }
 
+  // 2b) Imprimir las facturas RECIBIDAS que Hacienda ya confirmó como aceptadas (mismas reglas: encendido, correo y fecha)
+  if (cfg.imprimir_auto && cfg.imprimir_desde && String(cfg.correo_impresora || '').trim() && !pasado(0.7)) {
+    const desdeR = new Date(cfg.imprimir_desde).getTime();
+    const recs = (await G.sbGet('fprov_recibidas', 'empresa_id=eq.' + encodeURIComponent(emp.id) + '&estado=eq.Aceptada&impresa=not.is.true&order=actualizado.asc&limit=50'))
+      .filter((f) => { const a = f.aceptacion || {}; return a.confirmada_en && new Date(a.confirmada_en).getTime() >= desdeR && (Number(a.impresion_intentos) || 0) < MAX_INTENTOS_IMPRESION; });
+    let p2 = 0;
+    for (const f of recs) {
+      if (p2 >= MAX_IMPRESIONES || pasado(0.75)) { res.impresion_pendiente++; continue; }
+      p2++;
+      try { await imprimirRecibida(cfg, emp, f); res.impresas++; }
+      catch (e) {
+        res.impresion_fallida++; res.errores.push('Impresión recibida ' + (f.consecutivo || f.id) + ': ' + String(e.message || e).slice(0, 160));
+        if (e.falta) res.falta = e.falta;
+        const a = f.aceptacion || {};
+        await G.sbPatch('fprov_recibidas', 'id=eq.' + encodeURIComponent(f.id), { aceptacion: Object.assign({}, a, { impresion_error: String(e.message || e).slice(0, 300), impresion_intentos: (Number(a.impresion_intentos) || 0) + 1 }) }).catch(() => {});
+        if (e.falta) break;
+      }
+    }
+  }
+
   // 3) FEC a Drive
   let n = 0;
   for (const r of aceptadas.filter(faltaCopiar)) {
@@ -207,6 +280,8 @@ async function correrEmpresa(c, emp, cfg, destinos, ahora, t0) {
   for (const m of meses) {
     try { res.excel.push(await excelDelMes(c, cfg, emp, m, cfg.categorias)); }
     catch (e) { res.errores.push('Excel ' + m + ': ' + String(e.message || e).slice(0, 160)); }
+    try { res.excel.push(await excelRecDelMes(c, cfg, emp, m)); }
+    catch (e) { res.errores.push('Excel recibidas ' + m + ': ' + String(e.message || e).slice(0, 160)); }
   }
   return res;
 }
@@ -215,7 +290,7 @@ async function correrTodo(opc) {
   opc = opc || {};
   const c = D.cuenta();
   if (c.error) return { ok: false, error: c.error, falta: 'GOOGLE_SERVICE_ACCOUNT_JSON' };
-  const empresas = (await G.sbGet('fact_empresas', 'activa=eq.true&select=id,nombre_comercial,identificacion&order=orden.asc'));
+  const empresas = (await G.sbGet('fact_empresas', 'activa=eq.true&select=id,nombre_comercial,identificacion,gti_ambiente&order=orden.asc'));
   const sa = (await G.sbGet('usuarios', 'rol=eq.superadmin&select=id,email,nombre,estado')).filter((u) => String(u.estado || 'activo').trim().toLowerCase() === 'activo');
   const out = [], t0 = Date.now();
   for (const emp of empresas) {
@@ -298,19 +373,7 @@ async function handler(req, res) {
       try { return res.status(200).json(await R.probarLectura({ dias: Number(body.dias) || 30, max: Math.min(Number(body.max) || 6, 10) })); }
       catch (e) { return res.status(200).json({ ok: false, error: String(e.message || e), falta: e.falta || null }); }
     }
-    if (accion === 'aprobar_recibida') {   // apartada por falta de aceptación de Hacienda: se aprueba a mano
-      if (!ses || ses.erp_rol !== 'superadmin') return res.status(403).json({ ok: false, error: 'Solo el superadmin.' });
-      const id = String(body.id || ''); if (!/^[\w\-]{1,60}$/.test(id)) return res.status(400).json({ ok: false, error: 'Factura no válida.' });
-      const f = (await G.sbGet('fprov_recibidas', 'id=eq.' + encodeURIComponent(id) + '&limit=1'))[0];
-      if (!f) return res.status(404).json({ ok: false, error: 'No se encontró la factura.' });
-      if (f.estado !== R.ESTADO_SIN_ACEPTACION) return res.status(409).json({ ok: false, error: 'Esta factura no está apartada.' });
-      const emp = (await G.sbGet('fact_empresas', 'id=eq.' + encodeURIComponent(f.empresa_id) + '&select=id,activa&limit=1'))[0];
-      const nuevo = emp && emp.activa === false ? R.ESTADO_ESPERA : 'Pendiente';
-      let quien = String(ses.erp_uid || 'superadmin'); try { const u = (await G.sbGet('usuarios', 'id=eq.' + encodeURIComponent(ses.erp_uid) + '&select=nombre&limit=1'))[0]; if (u && u.nombre) quien = u.nombre; } catch (e) { /* queda el id */ }
-      await G.sbPatch('fprov_recibidas', 'id=eq.' + encodeURIComponent(id), { estado: nuevo, aprobada_por: String(quien).slice(0, 80), aprobada_en: new Date().toISOString(), actualizado: new Date().toISOString() });
-      try { await G.sbInsert('fprov_eventos', [{ empresa_id: f.empresa_id, tabla: 'fprov_recibidas', registro_id: id, tipo: 'aprobada', detalle: 'Aprobada a mano aunque Hacienda no había aceptado la factura al proveedor.', usuario_id: ses.erp_uid || null, usuario_nombre: quien }]); } catch (e) { /* bitácora */ }
-      return res.status(200).json({ ok: true, estado: nuevo });
-    }
+    // «Aprobar de todos modos» se quitó (Kia 7-dic): ningún usuario manda facturas a aceptar; las «Sin aceptación de Hacienda» esperan la respuesta.
     // Aceptar facturas recibidas: SOLO el sistema (reloj con FPROV_ACEPTAR_AUTO=1). No hay acción para que un usuario acepte (decisión de Kia 7-dic).
     if (accion === 'probar_correo') {
       if (!ses || ses.erp_rol !== 'superadmin') return res.status(403).json({ ok: false, error: 'Solo el superadmin.' });
@@ -324,6 +387,15 @@ async function handler(req, res) {
       if (!mesValido(mes)) return res.status(400).json({ ok: false, error: 'Mes no válido (AAAA-MM).' });
       const emp = (await G.sbGet('fact_empresas', 'id=eq.' + encodeURIComponent(empresa) + '&select=id,nombre_comercial&limit=1'))[0];
       if (!emp) return res.status(404).json({ ok: false, error: 'No se encontró la empresa.' });
+      if (body.tipo === 'recibidas') {   // Excel de las electrónicas recibidas: solo el superadmin (la lista solo la ve él)
+        if (ses.erp_rol !== 'superadmin') return res.status(403).json({ ok: false, error: 'Solo el superadmin.' });
+        const fr = await filasRecDelMes(empresa, mes);
+        if (!fr.length) return res.status(200).json({ ok: false, vacio: true, error: 'No hay facturas electrónicas recibidas de ' + nombreMes(mes) + ' para esta empresa.' });
+        res.setHeader('Content-Type', MIME_XLSX);
+        res.setHeader('Content-Disposition', 'attachment; filename="' + nombreArchivoExcelRec(emp.nombre_comercial, mes) + '"');
+        res.setHeader('X-Filas', String(fr.length));
+        return res.status(200).end(crearExcelRec(mes, fr));
+      }
       const cfg = (await G.sbGet('fprov_config', 'empresa_id=eq.' + encodeURIComponent(empresa) + '&select=categorias&limit=1'))[0] || {};
       const filas = await filasDelMes(empresa, mes, ses.erp_rol === 'superadmin' ? null : ses.erp_uid);
       if (!filas.length) return res.status(200).json({ ok: false, vacio: true, error: 'No hay facturas de ' + nombreMes(mes) + ' para esta empresa.' });
@@ -340,4 +412,6 @@ async function handler(req, res) {
 }
 
 module.exports = handler;
+module.exports.crearExcelRec = crearExcelRec;
+module.exports.filasExcelRec = filasExcelRec;
 Object.assign(module.exports, { pdfPrueba, probarCorreo, correrEmpresa, correrTodo, crearExcel, filasExcel, filasDelMes, textoAlerta, mesValido, mesAnterior, mesSiguiente, hoyCR, nombreMes, nombreArchivoExcel, faltaCopiar, COLUMNAS });

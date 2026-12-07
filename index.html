@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261207090042';
+var APP_BUILD='20261207091615';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -8035,11 +8035,12 @@ function _fpvPlazoHtml(f) {
 }
 function _fpvChipRec(est, f) {
   var nom = est === 'Pendiente' ? 'Por aceptar' : est === 'Enviada' ? 'Aceptada en GTI' : est, a = (f && f.aceptacion) || {};
-  var extra = est === 'Enviada' ? '<div class="sub" style="margin:2px 0 0;font-size:.85em">Esperando que Hacienda la confirme' + (a.consecutivo ? ' · aceptación N° ' + _fpvEsc(a.consecutivo) : '') + '</div>'
+  var extra = est === 'Enviada' ? '<div class="sub" style="margin:2px 0 0;font-size:.85em' + (a.atrasada ? ';color:#7a4b00;font-weight:700' : '') + '">' + (a.atrasada ? 'Hacienda no ha respondido en más de 2 días; el sistema sigue consultando' : 'Esperando que Hacienda la confirme') + (a.consecutivo ? ' · aceptación N° ' + _fpvEsc(a.consecutivo) : '') + '</div>'
+    : est === 'Pendiente' && a.error ? '<div class="sub" style="margin:2px 0 0;font-size:.85em;color:#7a4b00">GTI no respondió (' + _fpvEsc(String(a.error).slice(0, 120)) + '); se vuelve a intentar solo</div>'
     : est === 'Aceptada' && a.consecutivo ? '<div class="sub" style="margin:2px 0 0;font-size:.85em">Aceptación N° ' + _fpvEsc(a.consecutivo) + (a.confirmada_en ? ' · ' + _fpvEsc(new Date(a.confirmada_en).toLocaleDateString('es-CR')) : '') + '</div>'
     : est === 'Para revisar' ? '<div class="sub" style="margin:2px 0 0;font-size:.85em;color:#8a1010;font-weight:700">' + _fpvEsc(String(a.error || 'Revise la factura.').slice(0, 260)) + '</div>' : '';
   return '<span class="chip ' + (FPV_ESTADOS[est] || 'gris') + '">' + _fpvEsc(nom) + '</span>' +
-    (est === 'Sin aceptación de Hacienda' ? '<div class="sub" style="margin:2px 0 0;font-size:.85em">Hacienda aún no le aceptó la factura al proveedor. No cuenta hasta que llegue o usted la apruebe.</div>' : '') +
+    (est === 'Sin aceptación de Hacienda' ? '<div class="sub" style="margin:2px 0 0;font-size:.85em">Hacienda aún no le aceptó la factura al proveedor. Se acepta sola cuando llegue esa respuesta.</div>' : '') +
     (est === 'En espera: empresa no activa' ? '<div class="sub" style="margin:2px 0 0;font-size:.85em">Se podrá aceptar cuando la empresa esté activa en GTI.</div>' : '') + extra;
 }
 function _fpvArchivosRec(f) {
@@ -8067,6 +8068,9 @@ function _fpvRecibidasHtml(e) {
     return h + '<div class="tarj"><b>Todavía no hay facturas electrónicas recibidas de ' + _fpvEsc(e.nombre_comercial) + '.</b>' +
       '<div class="sub" style="margin:6px 0 0">Aparecen solas cuando llega al correo de facturas una factura de un proveedor con su XML y la aceptación de Hacienda. Para comprobar que la lectura funciona, use «🔎 Probar lectura».</div></div>';
   }
+  h += '<div class="fila"><b>📊 Excel del mes:</b><input type="month" value="' + _fpvEsc(_fpv.mesExcel || _fpvMesActual()) + '" onchange="_fpv.mesExcel=this.value" style="padding:6px;border:1.5px solid #bbb;border-radius:8px"> ' +
+    '<button class="btn2" onclick="fpvDescargarExcel()"' + (_fpv.ocupado === 'excel' ? ' disabled' : '') + '>' + (_fpv.ocupado === 'excel' ? 'Preparando…' : '📥 Descargar Excel') + '</button>' +
+    '<span class="sub" style="margin:0">Las facturas electrónicas recibidas del mes. También se guarda solo en Drive (carpeta Electronicas).</span></div>';
   var cuenta = function (est) { return _fpv.filas.filter(function (f) { return f.estado === est; }).length; };
   var nRev = cuenta('Para revisar'), nPor = cuenta('Pendiente'), nGti = cuenta('Enviada'), nAcep = cuenta('Aceptada'), am = _fpv.aceptarMsg;
   h += '<div class="tarj"><b>✅ Aceptación ante Hacienda</b><div class="sub" style="margin:4px 0 8px">El sistema acepta solo cada factura que pasó la revisión y solo la marca <b>Aceptada</b> cuando Hacienda lo confirma. Nadie la acepta a mano. Las que fallan quedan <b>Para revisar</b>; nunca se rechazan solas.</div>' +
@@ -8082,7 +8086,7 @@ function _fpvRecibidasHtml(e) {
         '<td>' + _fpvEsc(f.emisor_nombre || '') + '<div class="sub" style="margin:2px 0 0;font-size:.85em">Cédula ' + _fpvEsc(f.emisor_cedula || '') + '</div></td>' +
         '<td>' + _fpvEsc(tipo) + '<div class="sub" style="margin:2px 0 0;font-size:.85em">N° ' + _fpvEsc(String(f.consecutivo || '') || 's/n') + '</div></td>' +
         '<td class="num">' + _fpvMonto(f) + '</td><td>' + _fpvPlazoHtml(f) + '</td>' +
-        '<td>' + _fpvChipRec(f.estado, f) + (f.estado === 'Sin aceptación de Hacienda' ? '<div style="margin-top:4px"><button class="btn2" onclick="fpvAprobarRecibida(\'' + _fpvEsc(f.id) + '\')">✅ Aprobar de todos modos</button></div>' : '') +
+        '<td>' + _fpvChipRec(f.estado, f) +
         '</td>' +
         '<td>' + _fpvArchivosRec(f) + '</td></tr>';
     }).join('') + '</tbody></table></div>';
@@ -8136,17 +8140,6 @@ async function fpvProbarLectura() {
   } catch (e) { _fpv.lecturaMsg = { ok: false, html: 'No se pudo hablar con el servidor: ' + _fpvEsc(e.message || e) }; }
   _fpv.ocupado = ''; fpvRender();
 }
-async function fpvAprobarRecibida(id) {
-  if (!_fpvEsSA()) return;
-  var f = (_fpv.filas || []).find(function (x) { return x.id === id; }); if (!f) return;
-  if (!confirm('Esta factura de ' + (f.emisor_nombre || 'un proveedor') + ' (N° ' + String(f.consecutivo || '') + ') no trae la aceptación de Hacienda al proveedor.\n\n¿Aprobarla de todos modos para que entre a la lista de facturas por aceptar?\n\nQuedará anotado quién la aprobó.')) return;
-  try {
-    var j = await _fpvLlamarDiario({ accion: 'aprobar_recibida', id: id });
-    if (!j.ok) { alert('No se pudo aprobar: ' + (j.error || ('error ' + j._status))); return; }
-    await _fpvCargarFilas(); fpvRender(); toast('✅ Factura aprobada');
-  } catch (e) { alert('No se pudo hablar con el servidor: ' + (e.message || e)); }
-}
-
 // Aceptación ante Hacienda: SOLO el sistema acepta (decisión de Kia 7-dic). En la pantalla no hay botón para aceptar ni reintentar.
 function _fpvListaHtml(sa) {
   var e = _fpvEmpresa();
@@ -8339,7 +8332,7 @@ async function fpvDescargarExcel() {
   try {
     var cab = { 'Content-Type': 'application/json' };
     if (window.__ERP_TOKEN) cab['Authorization'] = 'Bearer ' + window.__ERP_TOKEN;
-    var r = await fetch('/api/fprov-diario', { method: 'POST', headers: cab, body: JSON.stringify({ accion: 'excel', empresa: _fpv.empId, mes: mes }), cache: 'no-store' });
+    var r = await fetch('/api/fprov-diario', { method: 'POST', headers: cab, body: JSON.stringify({ accion: 'excel', empresa: _fpv.empId, mes: mes, tipo: _fpv.sub === 'recibidas' ? 'recibidas' : undefined }), cache: 'no-store' });
     if (r.status === 404 && String(r.headers.get('Content-Type') || '').indexOf('json') < 0) { toast('⚠ Falta subir la carpeta api (fprov-diario.js) a Vercel.'); }
     else if (r.status === 401) { toast('⚠ La sesión venció. Salga y vuelva a entrar.'); }
     else if (String(r.headers.get('Content-Type') || '').indexOf('json') >= 0 || !r.ok) {

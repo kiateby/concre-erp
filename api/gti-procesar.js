@@ -28,6 +28,20 @@ const MAX_POR_CORRIDA = 5;      // Vercel corta a los 30 s; 5 caben de sobra
 const MAX_INTENTOS = 4;
 // Hasta cuándo se le sigue preguntando a Hacienda por un documento sin resolver.
 const HORAS_SONDEO = 2;
+// Después de esas 2 horas NO se deja de preguntar (Kia 7-dic: «el sistema debe verificar periódicamente hasta tener la respuesta»):
+// se sigue una vez por hora, hasta 30 días.
+const DIAS_SONDEO = 30;
+const HORA = 3600000;
+// Cuando GTI o Hacienda están caídos se reintenta sin rendirse (con espera de hasta 1 hora), con un tope de seguridad.
+const MAX_INTENTOS_CAIDA = 300;
+// ¿Es una caída (vale la pena reintentar) y no un rechazo? Un tiempo de espera agotado al EMITIR no cuenta:
+// GTI pudo haber recibido el documento y reenviarlo lo duplicaría.
+function esCaida(r, alEmitir) {
+  if (!r) return false;
+  if (r.status === 429 || r.status >= 500) return true;
+  if (r.status === 0) return alEmitir ? !/no contestó/i.test(String(r.error || '')) : true;
+  return false;
+}
 
 // Cada cuánto se vuelve a preguntar, según lo que lleve esperando el documento.
 // Al principio seguido, porque es cuando el usuario está mirando la pantalla;
@@ -39,7 +53,8 @@ function esperaSiguienteConsulta(llevaEsperando) {
   if (m < 2)  return 20000;    // 20 segundos
   if (m < 5)  return 60000;    // 1 minuto
   if (m < 15) return 180000;   // 3 minutos
-  return 600000;               // 10 minutos
+  if (m < 120) return 600000;  // 10 minutos
+  return HORA;                 // después de 2 horas, cada hora
 }
 
 module.exports = async function handler(req, res) {
@@ -118,11 +133,12 @@ async function procesar(t) {
 // documento fiscal que existe. Se anota el problema y se deja el estado.
 async function fallar(t, e) {
   const msg = String(e.message || e).slice(0, 900);
-  const reintentar = (t.intentos || 0) + 1 < MAX_INTENTOS && !e.configuracion;
+  const n = (t.intentos || 0) + 1;
+  const reintentar = !e.configuracion && (n < MAX_INTENTOS || (e.caida && n < MAX_INTENTOS_CAIDA));
 
   await G.sbPatch('fact_emisiones', 'id=eq.' + t.id, reintentar
     ? { estado: 'pendiente', error: msg,
-        correr_en: new Date(Date.now() + 60000 * Math.pow(3, t.intentos || 0)).toISOString() }
+        correr_en: new Date(Date.now() + Math.min(HORA, 60000 * Math.pow(3, Math.min(t.intentos || 0, 6)))).toISOString() }
     : { estado: 'fallido', error: msg, terminado_en: new Date().toISOString() });
 
   if (!reintentar) {
@@ -244,8 +260,11 @@ async function emitir(t) {
 
   // GTI contesta 202 (Accepted), no 200: fetch lo da como ok, pero se deja
   // dicho acá para que no se «arregle» a 200 en el futuro.
-  if (!r.ok) throw new Error(r.error || ('GTI respondió ' + r.status + ': ' +
-    JSON.stringify(r.datos || {}).slice(0, 400)));
+  if (!r.ok) {
+    const eg = new Error(r.error || ('GTI respondió ' + r.status + ': ' + JSON.stringify(r.datos || {}).slice(0, 400)));
+    eg.caida = esCaida(r, true);
+    throw eg;
+  }
 
   const e = P.leerEmision(r.datos);
   if (!e.clave || !e.consecutivo) {
@@ -312,7 +331,7 @@ async function consultarEstado(t) {
     respuesta: G.sinSecretos(r.datos), http_status: r.status,
   });
 
-  if (!r.ok) throw new Error(r.error || ('GTI respondió ' + r.status));
+  if (!r.ok) { const eg = new Error(r.error || ('GTI respondió ' + r.status)); eg.caida = esCaida(r, false); throw eg; }
 
   const e = P.leerEstado(r.datos);
   const cambios = { estado_hacienda: e.estado || 'recibido',
@@ -345,7 +364,7 @@ async function consultarEstado(t) {
       'doc_id=eq.' + t.doc_id + '&accion=eq.estado&estado=eq.pendiente&limit=1');
     const desde = doc.enviado_en ? new Date(doc.enviado_en).getTime() : Date.now();
     const espera = esperaSiguienteConsulta(Date.now() - desde);
-    if (!pendientes.length && Date.now() - desde < HORAS_SONDEO * 3600000) {
+    if (!pendientes.length && Date.now() - desde < DIAS_SONDEO * 24 * HORA) {
       await G.sbInsert('fact_emisiones', [{
         empresa_id: doc.empresa_id, doc_id: t.doc_id, accion: 'estado',
         estado: 'pendiente', correr_en: new Date(Date.now() + espera).toISOString(),
