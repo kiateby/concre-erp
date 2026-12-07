@@ -22,6 +22,7 @@ const D = require('./fprov-drive');
 const M = require('./_correo');
 const X = require('./_xlsx');
 const R = require('./_recibir');
+const A = require('./_aceptar');
 
 const BUCKET_FEC = 'fact-comprobantes';
 const MAX_COPIAS = 6;         // FEC por empresa y por corrida (el resto queda para la siguiente)
@@ -277,11 +278,19 @@ async function handler(req, res) {
   try {
     if (accion === 'correr') {
       if (!esReloj && ses.erp_rol !== 'superadmin') return res.status(403).json({ ok: false, error: 'Solo el superadmin.' });
-      return res.status(200).json(await correrTodo());
+      const todo = await correrTodo();
+      if (process.env.FPROV_ACEPTAR_AUTO === '1') { try { todo.aceptacion = await A.correr({}); } catch (e) { todo.aceptacion = { errores: [String(e.message || e).slice(0, 200)] }; } }
+      return res.status(200).json(todo);
     }
     if (accion === 'recibir') {   // Etapa D: lee el correo de factura@ y registra las facturas electrónicas recibidas
       if (!esReloj && ses.erp_rol !== 'superadmin') return res.status(403).json({ ok: false, error: 'Solo el superadmin.' });
-      try { const r = await R.revisarCorreo({ presupuesto: PRESUPUESTO_MS() }); return res.status(200).json({ ok: !r.falta || r.revisados > 0, resultado: r, falta: r.falta || null }); }
+      try {
+        const r = await R.revisarCorreo({ presupuesto: PRESUPUESTO_MS() });
+        // Aceptación automática (decisión de Kia 7-dic): solo si FPROV_ACEPTAR_AUTO = 1 en Vercel. Antes de eso, solo con el botón del superadmin.
+        let aceptacion = null;
+        if (process.env.FPROV_ACEPTAR_AUTO === '1') { try { aceptacion = await A.correr({}); } catch (e) { aceptacion = { errores: [String(e.message || e).slice(0, 200)] }; } }
+        return res.status(200).json({ ok: !r.falta || r.revisados > 0, resultado: r, aceptacion, falta: r.falta || null });
+      }
       catch (e) { return res.status(200).json({ ok: false, error: String(e.message || e), falta: e.falta || null }); }
     }
     if (accion === 'probar_lectura') {   // lee los últimos correos con XML y dice qué haría el filtro, SIN guardar nada
@@ -301,6 +310,21 @@ async function handler(req, res) {
       await G.sbPatch('fprov_recibidas', 'id=eq.' + encodeURIComponent(id), { estado: nuevo, aprobada_por: String(quien).slice(0, 80), aprobada_en: new Date().toISOString(), actualizado: new Date().toISOString() });
       try { await G.sbInsert('fprov_eventos', [{ empresa_id: f.empresa_id, tabla: 'fprov_recibidas', registro_id: id, tipo: 'aprobada', detalle: 'Aprobada a mano aunque Hacienda no había aceptado la factura al proveedor.', usuario_id: ses.erp_uid || null, usuario_nombre: quien }]); } catch (e) { /* bitácora */ }
       return res.status(200).json({ ok: true, estado: nuevo });
+    }
+    if (accion === 'aceptar_recibidas') {   // superadmin: acepta ya las «Por aceptar» y confirma con Hacienda las enviadas
+      if (!ses || ses.erp_rol !== 'superadmin') return res.status(403).json({ ok: false, error: 'Solo el superadmin.' });
+      let quien = { id: ses.erp_uid || null, nombre: String(ses.erp_uid || 'superadmin') };
+      try { const u = (await G.sbGet('usuarios', 'id=eq.' + encodeURIComponent(ses.erp_uid) + '&select=nombre&limit=1'))[0]; if (u && u.nombre) quien.nombre = u.nombre; } catch (e) { /* queda el id */ }
+      const empresa = body.empresa ? String(body.empresa) : null;
+      if (empresa && !/^[\w\-]{1,60}$/.test(empresa)) return res.status(400).json({ ok: false, error: 'Empresa no válida.' });
+      const r = await A.correr({ empresa, max: Number(body.max) || A.MAX_POR_CORRIDA, quien });
+      return res.status(200).json({ ok: !r.errores.length, resultado: r, automatico: process.env.FPROV_ACEPTAR_AUTO === '1' });
+    }
+    if (accion === 'reintentar_aceptacion') {
+      if (!ses || ses.erp_rol !== 'superadmin') return res.status(403).json({ ok: false, error: 'Solo el superadmin.' });
+      const id = String(body.id || ''); if (!/^[\w\-]{1,60}$/.test(id)) return res.status(400).json({ ok: false, error: 'Factura no válida.' });
+      const r = await A.reintentar(id, { id: ses.erp_uid || null, nombre: String(ses.erp_uid || '') });
+      return res.status(r.ok ? 200 : 409).json(r);
     }
     if (accion === 'probar_correo') {
       if (!ses || ses.erp_rol !== 'superadmin') return res.status(403).json({ ok: false, error: 'Solo el superadmin.' });
