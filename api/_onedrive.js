@@ -32,7 +32,8 @@ const FILA = 'principal';
 const SCOPES = 'offline_access Files.ReadWrite User.Read';
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const CARPETA_G = 'application/vnd.google-apps.folder';
-const MAX_POR_CORRIDA = 15;
+const MAX_POR_CORRIDA = 40;
+const LOTE = 6;                    // archivos que se copian a la vez
 // Vercel Hobby corta a los 10 s: se deja margen para que el último archivo termine (cada uno tarda 1–2 s)
 const PRESUPUESTO_MS = () => Number(process.env.ONEDRIVE_PRESUPUESTO_MS) || 4500;
 const MAX_FALLOS = 5;              // un archivo que falla 5 veces se salta (queda anotado) para no frenar a los demás
@@ -194,41 +195,43 @@ async function sincronizar(D, opc) {
       + '&fields=files(id,name,parents,modifiedTime,mimeType,size)&q=' + encodeURIComponent(q))).json();
     const archivos = (lista.files || []).filter((f) => !(f.modifiedTime === cursor && idsCursor.includes(f.id)));
     const cache = {};
-    let hechos = 0;
-    for (const f of archivos) {
+    let hechos = 0, parar = false;
+    // Copia UN archivo. Devuelve 'copiado' | 'saltado'; lanza el error si falla.
+    const copiarUno = async (f) => {
+      if (/^application\/vnd\.google-apps\./.test(f.mimeType || '')) return 'saltado';   // documentos nativos de Google: no se descargan tal cual
+      const carpeta = await rutaGoogle(D, c, raiz, (f.parents || [])[0], cache);
+      if (carpeta === null) return 'saltado';                                             // fuera de la carpeta del ERP
+      const bytes = Buffer.from(await (await gGet(D, c, '/' + encodeURIComponent(f.id), 'alt=media')).arrayBuffer());
+      await subirMs(t, [carpetaRaiz()].concat(carpeta, [f.name]), bytes, f.mimeType);
+      return 'copiado';
+    };
+    // Varios archivos a la vez (LOTE) para copiar más por corrida (Kia, 7-dic). El cursor solo avanza en orden:
+    // si uno falla, se para ahí; los que ya se copiaron después de él se vuelven a copiar encima (no se duplican).
+    for (let i = 0; i < archivos.length && !parar; i += LOTE) {
       if (hechos >= MAX_POR_CORRIDA || Date.now() - t0 > PRESUPUESTO_MS()) { res.pendientes = true; break; }
-      let saltar = false;
-      try {
-        if (/^application\/vnd\.google-apps\./.test(f.mimeType || '')) saltar = true;   // documentos nativos de Google: no se descargan tal cual
-        else {
-          const carpeta = await rutaGoogle(D, c, raiz, (f.parents || [])[0], cache);
-          if (carpeta === null) saltar = true;                                          // fuera de la carpeta del ERP
-          else {
-            const bytes = Buffer.from(await (await gGet(D, c, '/' + encodeURIComponent(f.id), 'alt=media')).arrayBuffer());
-            await subirMs(t, [carpetaRaiz()].concat(carpeta, [f.name]), bytes, f.mimeType);
-            res.copiados++;
-          }
+      const lote = archivos.slice(i, i + LOTE);
+      const resultados = await Promise.all(lote.map((f) => copiarUno(f).then((r) => ({ r }), (e) => ({ e }))));
+      for (let k = 0; k < lote.length; k++) {
+        const f = lote[k], x = resultados[k];
+        if (x.e) {
+          const e = x.e, msg = String((e && e.message) || e).slice(0, 200);
+          // Caída o permiso vencido (sin respuesta, 401, 429, 5xx): se espera sin límite, como pidió Kia; nunca se salta el archivo por eso.
+          const temporal = !e.status || e.status === 401 || e.status === 429 || e.status >= 500;
+          if (temporal) { res.errores.push(f.name + ': ' + msg); res.pendientes = true; if (e.reautorizar) res.reautorizar = true; parar = true; break; }
+          const n = (fallos[f.id] || 0) + 1;
+          const permanente = e.status === 400 || e.status === 413;   // el archivo en sí no se puede subir: reintentar no sirve
+          if (n < MAX_FALLOS && !permanente) { fallos[f.id] = n; res.errores.push(f.name + ': ' + msg); res.pendientes = true; parar = true; break; }
+          delete fallos[f.id]; saltados.push({ id: f.id, nombre: f.name, error: msg, en: new Date().toISOString() });
+          res.errores.push(f.name + ' (se saltó tras ' + n + ' intentos): ' + msg);
+        } else {
+          if (x.r === 'copiado') res.copiados++; else res.saltados++;
+          delete fallos[f.id];
         }
-        if (saltar) res.saltados++;
-        delete fallos[f.id];
-      } catch (e) {
-        const msg = String((e && e.message) || e).slice(0, 200);
-        // Caída o permiso vencido (sin respuesta, 401, 429, 5xx): se espera sin límite, como pidió Kia; nunca se salta el archivo por eso.
-        const temporal = !e.status || e.status === 401 || e.status === 429 || e.status >= 500;
-        if (temporal) { res.errores.push(f.name + ': ' + msg); res.pendientes = true; if (e.reautorizar) res.reautorizar = true; break; }
-        const n = (fallos[f.id] || 0) + 1;
-        const permanente = e.status === 400 || e.status === 413;   // el archivo en sí no se puede subir: reintentar no sirve
-        if (n < MAX_FALLOS && !permanente) {
-          fallos[f.id] = n; res.errores.push(f.name + ': ' + msg); res.pendientes = true;
-          break;   // se reintenta en la siguiente corrida, sin adelantar el cursor
-        }
-        delete fallos[f.id]; saltados.push({ id: f.id, nombre: f.name, error: msg, en: new Date().toISOString() });
-        res.errores.push(f.name + ' (se saltó tras ' + n + ' intentos): ' + msg);
+        // adelantar el cursor solo después de copiar (o saltar) el archivo, y en orden
+        if (f.modifiedTime === cursor) idsCursor.push(f.id); else { cursor = f.modifiedTime; idsCursor = [f.id]; }
+        hechos++;
       }
-      // adelantar el cursor solo después de copiar (o saltar) el archivo
-      if (f.modifiedTime === cursor) idsCursor.push(f.id); else { cursor = f.modifiedTime; idsCursor = [f.id]; }
-      hechos++;
-      // se guarda el avance después de cada archivo: si Vercel corta la corrida, lo ya copiado no se repite
+      // se guarda el avance después de cada lote: si Vercel corta la corrida, lo ya copiado no se repite
       try { await guardarEstado({ cursor, cursor_ids: idsCursor.slice(-200), total_copiados: (Number(est.total_copiados) || 0) + res.copiados }); } catch (e) { /* se guarda al final */ }
     }
     if (archivos.length > hechos && !res.pendientes) res.pendientes = true;
@@ -253,6 +256,8 @@ async function estadoPublico() {
     ultima_corrida: (est && est.ultima_corrida) || null, resumen: (est && est.resumen) || null,
     total_copiados: (est && est.total_copiados) || 0, error: (est && est.error) || null,
     saltados: ((est && est.saltados) || []).slice(-10), carpeta: carpetaRaiz(),
+    // fecha en que vence la clave de Azure (creada el 7-dic-2026 a 24 meses); se cambia con ONEDRIVE_SECRETO_VENCE al renovarla
+    secreto_vence: process.env.ONEDRIVE_SECRETO_VENCE || '2028-12-07',
   };
 }
 

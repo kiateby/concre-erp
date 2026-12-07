@@ -252,7 +252,13 @@ async function copiarADrive(c, cfg, fila) {
   const arch = fila.archivos || {}, prev = arch.drive && typeof arch.drive === 'object' ? arch.drive : {};
   const fecha = String(fila.fecha_emision || '').slice(0, 10);
   if (!fechaValida(fecha)) throw new Error('la factura no tiene fecha');
-  const t = await D.asegurar(c, cfg.drive_carpeta_id, 'Electronicas'), m = await D.asegurar(c, t.id, fecha.slice(0, 7)), d = await D.asegurar(c, m.id, fecha.slice(8, 10));
+  // Carpeta de esta factura: la que ya tenía (las viejas siguen en la del día), o una subcarpeta por factura dentro del día (Kia, 7-dic-2026)
+  let d;
+  if (prev.carpeta_id) d = { id: prev.carpeta_id };
+  else {
+    const t = await D.asegurar(c, cfg.drive_carpeta_id, 'Electronicas'), m = await D.asegurar(c, t.id, fecha.slice(0, 7)), dia = await D.asegurar(c, m.id, fecha.slice(8, 10));
+    d = await D.carpetaFactura(c, dia.id, fila.emisor_nombre || fila.emisor_cedula, fila.consecutivo);
+  }
   const base = fecha + '_' + (D.limpioNombre(fila.emisor_cedula) || 'sin-cedula') + '_' + (D.limpioNombre(fila.consecutivo) || 'sin-numero');
   const piezas = [['xml', '.xml', 'application/xml'], ['respuesta', '-respuesta.xml', 'application/xml'], ['pdf', '.pdf', 'application/pdf'],
     ['aceptacion', '-aceptacion.xml', 'application/xml'], ['aceptacion_resp', '-aceptacion-respuesta.xml', 'application/xml']];   // constancia de NUESTRA aceptación (la baja _aceptar.js)

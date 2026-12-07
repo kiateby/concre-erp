@@ -135,11 +135,18 @@ async function copiar(c, ses, id) {
   const fecha = String(r.fecha_factura || '').slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return { status: 200, ok: false, error: 'La factura no tiene fecha.' };
 
-  const t = await asegurar(c, cfg.drive_carpeta_id, 'Simplificado');
-  const m = await asegurar(c, t.id, fecha.slice(0, 7));
-  const d = await asegurar(c, m.id, fecha.slice(8, 10));
-
   const previo = (r.drive && typeof r.drive === 'object') ? r.drive : {};
+  const fecPrev = (r.fec_drive && typeof r.fec_drive === 'object') ? r.fec_drive : {};
+  // La carpeta de esta factura: la que ya tenía (las viejas siguen en la del día, sin mezclar), la de su FEC, o una subcarpeta nueva
+  let d;
+  if (previo.carpeta_id || fecPrev.carpeta_id) d = { id: previo.carpeta_id || fecPrev.carpeta_id };
+  else {
+    const t = await asegurar(c, cfg.drive_carpeta_id, 'Simplificado');
+    const m = await asegurar(c, t.id, fecha.slice(0, 7));
+    const dia = await asegurar(c, m.id, fecha.slice(8, 10));
+    d = await carpetaFactura(c, dia.id, r.proveedor_nombre || r.proveedor_nombre_comercial || r.proveedor_cedula, r.consecutivo);
+  }
+
   const hechos = Array.isArray(previo.archivos) ? previo.archivos.slice() : [];
   const base = fecha + '_' + (limpioNombre(r.proveedor_cedula) || 'sin-cedula') + '_' + (limpioNombre(r.consecutivo) || 'sin-numero');
   const falta = imgs.filter((x) => !hechos.some((h) => h.path === x.path));
@@ -157,6 +164,15 @@ async function copiar(c, ses, id) {
   const drive = Object.assign({}, previo, { carpeta_id: d.id, archivos: hechos, copiado_en: errores.length ? previo.copiado_en || null : new Date().toISOString(), error: errores.length ? errores[0] : null });
   await G.sbPatch('fprov_simplificado', 'id=eq.' + encodeURIComponent(id), { drive }).catch(() => {});
   return { status: 200, ok: !errores.length, copiados: hechos.length, de: imgs.length, carpetaId: d.id, error: errores.length ? 'No se pudieron copiar ' + errores.length + ' archivo(s): ' + errores[0] : undefined };
+}
+
+// Subcarpeta de UNA factura dentro de la carpeta del día (Kia, 7-dic-2026): «<proveedor>_N-<número>».
+// Así las facturas de un mismo día no quedan mezcladas. asegurar() la encuentra si ya existe.
+function nombreCarpetaFactura(proveedor, numero) {
+  return (limpioNombre(proveedor) || 'sin-proveedor') + '_N-' + (String(numero == null ? '' : numero).replace(/[^\w\-]+/g, '').slice(-20) || 'sin-numero');
+}
+async function carpetaFactura(c, diaId, proveedor, numero) {
+  return asegurar(c, diaId, nombreCarpetaFactura(proveedor, numero));
 }
 
 const q = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
@@ -297,4 +313,6 @@ module.exports.subir = subir;
 module.exports.bajar = bajar;
 module.exports.reemplazar = reemplazar;
 module.exports.limpioNombre = limpioNombre;
+module.exports.carpetaFactura = carpetaFactura;
+module.exports.nombreCarpetaFactura = nombreCarpetaFactura;
 module.exports.tokenGoogle = token;

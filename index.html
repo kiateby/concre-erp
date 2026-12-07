@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261207120000';
+var APP_BUILD='20261207124500';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -8494,6 +8494,12 @@ function _fpvOneDriveHtml() {
       (o.ultima_corrida ? 'Última copia: <b>' + _fpvEsc(new Date(o.ultima_corrida).toLocaleString('es-CR')) + '</b>' + (o.resumen ? ' · ' + (o.resumen.copiados || 0) + ' archivo(s)' + (o.resumen.pendientes ? ', faltan más (siguen en la próxima)' : '') : '') + ' · total copiados: ' + (o.total_copiados || 0) : 'Todavía no ha copiado nada.') +
       '</div>' +
       (o.error ? '<div class="aviso" style="margin-top:6px">⚠ ' + _fpvEsc(o.error) + '</div>' : '') +
+      (function () {   // aviso 30 días antes de que venza la clave de Azure
+        if (!o.secreto_vence) return '';
+        var dias = Math.ceil((new Date(o.secreto_vence + 'T12:00:00-06:00') - new Date()) / 86400000);
+        if (dias > 30) return '<div class="sub" style="margin-top:4px">La clave de Azure vence el ' + _fpvEsc(new Date(o.secreto_vence + 'T12:00:00-06:00').toLocaleDateString('es-CR')) + '.</div>';
+        return '<div class="aviso" style="margin-top:6px">⏰ ' + (dias > 0 ? 'La clave de Azure de OneDrive vence en ' + dias + ' día(s)' : 'La clave de Azure de OneDrive ya venció') + ' (' + _fpvEsc(o.secreto_vence) + '). Cree una nueva en Azure (Registros de aplicaciones → ERP CONCRE OneDrive → Certificados y secretos), cámbiela en Vercel (ONEDRIVE_CLIENT_SECRET) y ponga la nueva fecha en ONEDRIVE_SECRETO_VENCE.</div>';
+      })() +
       ((o.saltados || []).length ? '<details style="margin-top:6px"><summary>Archivos que no se pudieron copiar (' + o.saltados.length + ')</summary><div class="sub">' + o.saltados.map(function (x) { return '• ' + _fpvEsc(x.nombre) + ': ' + _fpvEsc(x.error); }).join('<br>') + '</div></details>' : '');
   }
   h += '<div style="margin-top:8px"><button class="btn2" onclick="fpvOneDriveConectar()"' + (_fpv.ocupado === 'od' ? ' disabled' : '') + '>🔗 ' + (o && o.conectada ? 'Volver a conectar OneDrive' : 'Conectar OneDrive') + '</button> ' +
@@ -8514,12 +8520,17 @@ async function fpvOneDriveConectar() {
   if (!r.ok || !r.url) { try { if (w) w.close(); } catch (e2) { } alert('No se pudo iniciar la conexión: ' + (r.error || 'sin respuesta')); return; }
   if (w) w.location.href = r.url; else window.location.href = r.url;
 }
+// «Copiar ahora» sigue solo, vuelta tras vuelta, mientras falten archivos (máx. 30 vueltas, unos 5 min)
 async function fpvOneDriveCopiar() {
   _fpv.ocupado = 'od'; fpvRender();
-  var r;
-  try { r = await _fpvApi({ accion: 'onedrive_copiar' }); } catch (e) { r = { ok: false, error: e.message || String(e) }; }
+  var r, total = 0, vueltas = 0;
+  do {
+    try { r = await _fpvApi({ accion: 'onedrive_copiar' }); } catch (e) { r = { ok: false, error: e.message || String(e) }; }
+    total += (r && r.copiados) || 0; vueltas++;
+    if (r && r.ok && r.pendientes) toast('⏳ OneDrive: ' + total + ' archivo(s) copiado(s), siguiendo…');
+  } while (r && r.ok && r.pendientes && vueltas < 30);
   _fpv.ocupado = '';
-  toast(r.ok ? '✅ OneDrive: ' + (r.copiados || 0) + ' archivo(s) copiado(s)' + (r.pendientes ? ' · faltan más, siga pulsando o espere la copia automática' : '') : '⚠ OneDrive: ' + (r.error || (r.errores || [])[0] || 'no se pudo copiar'));
+  toast(r.ok ? '✅ OneDrive: ' + total + ' archivo(s) copiado(s)' + (r.pendientes ? ' · faltan más; la copia automática sigue sola' : ' · al día') : '⚠ OneDrive: ' + (r.error || (r.errores || [])[0] || 'no se pudo copiar'));
   await fpvOneDriveEstado();
 }
 async function fpvProbarDrive() {

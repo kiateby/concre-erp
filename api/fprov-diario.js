@@ -130,10 +130,17 @@ async function copiarFEC(c, cfg, emp, r) {
   if (!doc || (!doc.xml_path && !doc.xml_resp_path && !doc.pdf_path)) return { espera: true };   // GTI todavía no baja los archivos
   const fecha = String(r.fecha_factura || '').slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) throw new Error('la factura no tiene fecha');
-  const t = await D.asegurar(c, cfg.drive_carpeta_id, 'Simplificado');
-  const m = await D.asegurar(c, t.id, fecha.slice(0, 7));
-  const d = await D.asegurar(c, m.id, fecha.slice(8, 10));
   const previo = (r.fec_drive && typeof r.fec_drive === 'object') ? r.fec_drive : {};
+  const fotos = (r.drive && typeof r.drive === 'object') ? r.drive : {};
+  // Misma carpeta que las fotos de la factura; si no hay, una subcarpeta por factura dentro del día (Kia, 7-dic-2026)
+  let d;
+  if (previo.carpeta_id || fotos.carpeta_id) d = { id: previo.carpeta_id || fotos.carpeta_id };
+  else {
+    const t = await D.asegurar(c, cfg.drive_carpeta_id, 'Simplificado');
+    const m = await D.asegurar(c, t.id, fecha.slice(0, 7));
+    const dia = await D.asegurar(c, m.id, fecha.slice(8, 10));
+    d = await D.carpetaFactura(c, dia.id, r.proveedor_nombre || r.proveedor_nombre_comercial || r.proveedor_cedula, r.consecutivo);
+  }
   const hechos = Array.isArray(previo.archivos) ? previo.archivos.slice() : [];
   const base = fecha + '_' + (D.limpioNombre(r.proveedor_cedula) || 'sin-cedula') + '_' + (D.limpioNombre(r.consecutivo) || 'sin-numero') + '_FEC-' + (D.limpioNombre(r.gti_consecutivo) || 'sin-numero');
   const piezas = [['xml', doc.xml_path, '.xml', 'application/xml'], ['respuesta', doc.xml_resp_path, '-respuesta.xml', 'application/xml'], ['pdf', doc.pdf_path, '.pdf', 'application/pdf']];
