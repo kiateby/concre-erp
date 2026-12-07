@@ -10,8 +10,8 @@
 // producción, se crea GTI_URL_RECEPCION_PRODUCCION (o _PRUEBAS) y manda esa.
 //
 // Métodos:
-//   pendientes(cred, desde, hasta)            Consulta/PendientesAceptacion       (GET, datos en encabezados)
-//   procesados(cred, desde, hasta, accion)    Consulta/DocumentosProcesados       (GET, accion 1/2/3)
+//   pendientes(cred, desde, hasta)            Consulta/PendientesAceptacion       (POST, datos en encabezados)
+//   procesados(cred, desde, hasta, accion)    Consulta/DocumentosProcesados       (POST, accion 1/2/3)
 //   procesarDirecto(cred, {...})              Aceptacion/ProcesaDocumentoDirecto  (POST: sube XML+PDF y aplica la acción en UNA llamada)
 //   procesarPendiente(cred, {...})            Aceptacion/ProcesaPendienteEspecifico (POST: acción sobre uno ya pendiente)
 //   consultaXml(cred, consAcep, tipo)         Consulta/ConsultaXML                (1 factura pendiente, 2 XML enviado a Hacienda, 3 respuesta de Hacienda, 4 factura aceptada)
@@ -60,20 +60,21 @@ async function _llamar(cred, ruta, { metodo, encabezados, cuerpo }) {
   } finally { clearTimeout(reloj); }
 }
 
+// GTI contesta 405 a GET (probado el 7-dic): las consultas van por POST, con los datos en los encabezados como dice el manual.
 const _cabCons = (cred) => ({ Usuario: String(cred.usuario), Clave: String(cred.clave), NumCuenta: String(cred.cuenta) });
 
 function pendientes(cred, desde, hasta) {
-  return _llamar(cred, 'Consulta/PendientesAceptacion', { encabezados: Object.assign(_cabCons(cred), { FechaDesde: desde, FechaHasta: hasta }) });
+  return _llamar(cred, 'Consulta/PendientesAceptacion', { metodo: 'POST', encabezados: Object.assign(_cabCons(cred), { FechaDesde: desde, FechaHasta: hasta }) });
 }
 
 function procesados(cred, desde, hasta, accion, cedulaProveedor) {
   const h = Object.assign(_cabCons(cred), { FechaDesde: desde, FechaHasta: hasta, Accion: String(accion || 1) });
   if (cedulaProveedor) h.Cedula = String(cedulaProveedor).replace(/\D/g, '');
-  return _llamar(cred, 'Consulta/DocumentosProcesados', { encabezados: h });
+  return _llamar(cred, 'Consulta/DocumentosProcesados', { metodo: 'POST', encabezados: h });
 }
 
 function consultaXml(cred, consecutivoAceptacion, tipo) {
-  return _llamar(cred, 'Consulta/ConsultaXML', { encabezados: Object.assign(_cabCons(cred), { ConsecutivoAcep: String(consecutivoAceptacion), TipoDocumento: String(tipo || 3) }) });
+  return _llamar(cred, 'Consulta/ConsultaXML', { metodo: 'POST', encabezados: Object.assign(_cabCons(cred), { ConsecutivoAcep: String(consecutivoAceptacion), TipoDocumento: String(tipo || 3) }) });
 }
 
 // Sube la factura del proveedor (XML obligatorio, PDF opcional) y le aplica la acción en una sola llamada.
