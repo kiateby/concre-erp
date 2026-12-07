@@ -54,7 +54,7 @@ async function _llamar(cred, ruta, { metodo, encabezados, cuerpo }) {
     const txt = await r.text();
     let datos;
     try { datos = txt ? JSON.parse(txt) : null; } catch (e) { datos = { crudo: txt.slice(0, 2000) }; }
-    return { ok: r.ok, status: r.status, datos: G.sinSecretos(datos), texto: txt, metodo: ruta };
+    return { ok: r.ok, status: r.status, datos: G.sinSecretos(datos), texto: G.sinSecretos(txt), metodo: ruta };
   } catch (e) {
     return { ok: false, status: 0, datos: null, metodo: ruta, error: e.name === 'AbortError' ? 'GTI no contestó en 25 segundos' : G.sinSecretos(String(e.message || e)) };
   } finally { clearTimeout(reloj); }

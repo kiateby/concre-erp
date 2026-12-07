@@ -216,6 +216,7 @@ module.exports = async function handler(req, res) {
         const out = {};
         if (modo === 'pendientes') out.pendientes = await RC.pendientes(cred, desde, hasta);
         else for (const a of [1, 2, 3]) out[{ 1: 'aceptados', 2: 'parciales', 3: 'rechazados' }[a]] = await RC.procesados(cred, desde, hasta, a);
+        Object.keys(out).forEach((k) => { if (out[k]) delete out[k].texto; });
         return res.status(200).json({ ok: Object.keys(out).every((k) => out[k].ok), ambiente: cred.ambiente || AMBIENTE, paso: modo, direccion_api_recepcion: base, desde, hasta, resultados: out });
       }
       if (modo === 'xml') {
