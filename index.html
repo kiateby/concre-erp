@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261207091615';
+var APP_BUILD='20261207092605';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -8037,7 +8037,7 @@ function _fpvChipRec(est, f) {
   var nom = est === 'Pendiente' ? 'Por aceptar' : est === 'Enviada' ? 'Aceptada en GTI' : est, a = (f && f.aceptacion) || {};
   var extra = est === 'Enviada' ? '<div class="sub" style="margin:2px 0 0;font-size:.85em' + (a.atrasada ? ';color:#7a4b00;font-weight:700' : '') + '">' + (a.atrasada ? 'Hacienda no ha respondido en más de 2 días; el sistema sigue consultando' : 'Esperando que Hacienda la confirme') + (a.consecutivo ? ' · aceptación N° ' + _fpvEsc(a.consecutivo) : '') + '</div>'
     : est === 'Pendiente' && a.error ? '<div class="sub" style="margin:2px 0 0;font-size:.85em;color:#7a4b00">GTI no respondió (' + _fpvEsc(String(a.error).slice(0, 120)) + '); se vuelve a intentar solo</div>'
-    : est === 'Aceptada' && a.consecutivo ? '<div class="sub" style="margin:2px 0 0;font-size:.85em">Aceptación N° ' + _fpvEsc(a.consecutivo) + (a.confirmada_en ? ' · ' + _fpvEsc(new Date(a.confirmada_en).toLocaleDateString('es-CR')) : '') + '</div>'
+    : est === 'Aceptada' && a.consecutivo ? '<div class="sub" style="margin:2px 0 0;font-size:.85em">Aceptación N° ' + _fpvEsc(a.consecutivo) + ((a.por_portal ? a.enviada_en : a.confirmada_en) ? ' · ' + _fpvEsc(new Date(a.por_portal ? a.enviada_en : a.confirmada_en).toLocaleDateString('es-CR')) + (a.por_portal ? ' (en el portal)' : '') : '') + '</div>'
     : est === 'Para revisar' ? '<div class="sub" style="margin:2px 0 0;font-size:.85em;color:#8a1010;font-weight:700">' + _fpvEsc(String(a.error || 'Revise la factura.').slice(0, 260)) + '</div>' : '';
   return '<span class="chip ' + (FPV_ESTADOS[est] || 'gris') + '">' + _fpvEsc(nom) + '</span>' +
     (est === 'Sin aceptación de Hacienda' ? '<div class="sub" style="margin:2px 0 0;font-size:.85em">Hacienda aún no le aceptó la factura al proveedor. Se acepta sola cuando llegue esa respuesta.</div>' : '') +

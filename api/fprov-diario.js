@@ -81,7 +81,7 @@ function filasExcelRec(filas) {
     const usd = String(f.moneda || 'CRC').toUpperCase() === 'USD', monto = f.total == null ? null : Number(f.total), a = f.aceptacion || {};
     return [String(f.fecha_emision || '').slice(0, 10), f.emisor_nombre || '', f.emisor_cedula || '', { FE: 'Factura', NC: 'Nota de crédito', ND: 'Nota de débito' }[f.tipo_doc] || 'Factura',
       f.consecutivo || '', usd ? 'USD' : 'CRC', usd ? null : monto, usd ? monto : null, f.impuesto == null ? null : Number(f.impuesto), ESTADO_REC_TXT[f.estado] || f.estado || '',
-      a.consecutivo || '', a.confirmada_en ? String(a.confirmada_en).slice(0, 10) : '', f.estado === 'Para revisar' ? String(a.error || '').slice(0, 300) : ''];
+      a.consecutivo || '', (a.por_portal ? a.enviada_en : a.confirmada_en) ? String(a.por_portal ? a.enviada_en : a.confirmada_en).slice(0, 10) : '', f.estado === 'Para revisar' ? String(a.error || '').slice(0, 300) : ''];
   });
 }
 function crearExcelRec(mes, filas) {
@@ -249,7 +249,7 @@ async function correrEmpresa(c, emp, cfg, destinos, ahora, t0) {
   if (cfg.imprimir_auto && cfg.imprimir_desde && String(cfg.correo_impresora || '').trim() && !pasado(0.7)) {
     const desdeR = new Date(cfg.imprimir_desde).getTime();
     const recs = (await G.sbGet('fprov_recibidas', 'empresa_id=eq.' + encodeURIComponent(emp.id) + '&estado=eq.Aceptada&impresa=not.is.true&order=actualizado.asc&limit=50'))
-      .filter((f) => { const a = f.aceptacion || {}; return a.confirmada_en && new Date(a.confirmada_en).getTime() >= desdeR && (Number(a.impresion_intentos) || 0) < MAX_INTENTOS_IMPRESION; });
+      .filter((f) => { const a = f.aceptacion || {}; return a.confirmada_en && !a.por_portal && new Date(a.confirmada_en).getTime() >= desdeR && (Number(a.impresion_intentos) || 0) < MAX_INTENTOS_IMPRESION; });
     let p2 = 0;
     for (const f of recs) {
       if (p2 >= MAX_IMPRESIONES || pasado(0.75)) { res.impresion_pendiente++; continue; }
