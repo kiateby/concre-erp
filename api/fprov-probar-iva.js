@@ -27,6 +27,7 @@ const G = require('./_gti');
 const P = require('./_gti_payload');
 const C = require('./_confirmacion');
 const PT = require('./_portal');
+const RC = require('./_recepcion');
 
 const AMBIENTE = 'pruebas';
 // Número de la factura del proveedor en la «Referencia» de la FEC. El ERP manda hoy un consecutivo inventado de 20 dígitos;
@@ -142,6 +143,65 @@ module.exports = async function handler(req, res) {
     //   /api/fprov-probar-iva?llave=…&portal=leer
     // Usa el mismo usuario y clave del API (GTI_USUARIO_<EMPRESA> / GTI_CLAVE_<EMPRESA>). Si el portal pide la cédula en vez del correo,
     // se agrega la variable GTI_PORTAL_ID_<EMPRESA> (nunca por la dirección). Nunca devuelve usuario, clave ni cookies.
+    // ── API DE RECEPCIÓN (aceptar facturas de proveedores), SOLO en PRUEBAS ──────────────────────────────
+    //   1) &recepcion=emitir                     emite en pruebas una factura de ₡1.000 + IVA dirigida a la PROPIA empresa
+    //   2) esperar ~1 minuto: &recepcion=aceptar&doc=<consecutivo de 20 dígitos del paso 1>
+    //        baja el XML de esa factura y la ACEPTA con ProcesaDocumentoDirecto (crédito de IVA)
+    //   3) &recepcion=procesados   (y &recepcion=pendientes)   lista lo aceptado/pendiente desde el día 1 del mes
+    //   &recepcion=xml&acep=<consecutivo de aceptación>&tipo=3   XML de respuesta de Hacienda de la aceptación
+    if (req.query && req.query.recepcion) {
+      const modo = String(req.query.recepcion);
+      const hoy = hoyCR(), desde = String(req.query.desde || hoy.slice(0, 8) + '01'), hasta = String(req.query.hasta || hoy);
+      const base = (() => { try { return RC.baseRecepcion(cred); } catch (e) { return String(e.message || e); } })();
+      if (modo === 'emitir') {
+        const emp = (await G.sbGet('fact_empresas', 'id=eq.' + encodeURIComponent(empresaId) + '&limit=1'))[0];
+        if (!emp) return res.status(404).json({ ok: false, error: 'No existe la empresa ' + empresaId });
+        const ced = String(emp.identificacion || '').replace(/\D/g, '');
+        const d = documentoDimex(emp, 9, ced);
+        d.doc.cliente_nombre = emp.razon_social || emp.nombre_comercial || 'CONCRE'; d.doc.notas = 'PRUEBA de aceptación de facturas recibidas (no es una venta real)';
+        d.cliente = { id: 'prueba', nombre: d.doc.cliente_nombre, tipo_identificacion: ced.length === 9 ? 1 : 2, identificacion: ced, correo: 'prueba@concrecr.com' };
+        d.lineas[0].descripcion = 'Prueba de aceptación de gasto';
+        const cuerpo = P.armar(d.doc, d.lineas, d.cliente, emp, cred, {});
+        const r = await G.llamarGTI(cred, P.METODOS.emitir, { cuerpo });
+        const e = P.leerEmision(r.datos);
+        return res.status(200).json({ ok: r.ok && !!e.consecutivo, ambiente: AMBIENTE, paso: 'emitir', consecutivo: e.consecutivo || null, mensaje: e.mensaje || null,
+          receptor_enviado: G.sinSecretos(cuerpo.Documentos[0].Encabezado && cuerpo.Documentos[0].Encabezado.Receptor || null), respuesta_de_gti: G.sinSecretos(r.datos),
+          siguiente_paso: e.consecutivo ? 'Espere ~1 minuto y abra: /api/fprov-probar-iva?llave=…&recepcion=aceptar&doc=' + e.consecutivo : 'GTI no recibió la factura de prueba: mande este resultado.' });
+      }
+      if (modo === 'aceptar') {
+        const cons = String(req.query.doc || '').replace(/\D/g, '');
+        if (cons.length !== 20) return res.status(400).json({ ok: false, error: 'Falta &doc= con el consecutivo de 20 dígitos que dio el paso «emitir».' });
+        const est = P.leerEstado((await G.llamarGTI(cred, P.METODOS.estado, { consecutivo: cons })).datos);
+        if (est.estado !== 'aceptado') return res.status(200).json({ ok: false, ambiente: AMBIENTE, paso: 'esperar', estado_de_la_factura: est.estado, mensaje: est.mensaje, lectura: 'Hacienda todavía no aceptó la factura de prueba (o la rechazó). Espere un minuto y abra este mismo enlace otra vez.' });
+        const rx = await G.llamarGTI(cred, P.METODOS.xmlEnviado, { consecutivo: cons });
+        const s = String((rx.datos && (rx.datos.xml || rx.datos.Datos || rx.datos.datos)) || '');
+        let xml = /^\s*</.test(s) ? s : (() => { try { const t = Buffer.from(s, 'base64').toString('utf8'); return /^\s*</.test(t) ? t : ''; } catch (e) { return ''; } })();
+        if (!xml) return res.status(200).json({ ok: false, ambiente: AMBIENTE, paso: 'bajar_xml', http: rx.status, error: 'No se pudo bajar el XML de la factura de prueba.', respuesta_de_gti: G.sinSecretos(rx.datos) });
+        const clave = (/<Clave>(\d{50})<\/Clave>/.exec(xml) || [])[1] || null;
+        let r;
+        try { r = await RC.procesarDirecto(cred, { accion: 1, detalle: 'Prueba de aceptación automática', xml, xmlNombre: (clave || cons) + '.xml', condImpuesto: String(req.query.cond || '1') }); }
+        catch (e) { return res.status(200).json({ ok: false, ambiente: AMBIENTE, paso: 'aceptar', error: G.sinSecretos(String(e.message || e)) }); }
+        const L = RC.leerProceso(r.datos);
+        return res.status(200).json({ ok: r.ok && L.ok, ambiente: AMBIENTE, paso: 'aceptar', direccion_api_recepcion: base, http: r.status, error_de_red: r.error || null, clave_factura: clave,
+          consecutivo_aceptacion: L.consecutivoAceptacion, clave_aceptacion: L.claveAceptacion, respuesta_de_gti: r.datos,
+          siguiente_paso: L.ok ? 'Espere ~1 minuto y abra: /api/fprov-probar-iva?llave=…&recepcion=procesados' : 'GTI no aceptó la factura: mande este resultado completo.' });
+      }
+      if (modo === 'procesados' || modo === 'pendientes') {
+        const out = {};
+        if (modo === 'pendientes') out.pendientes = await RC.pendientes(cred, desde, hasta);
+        else for (const a of [1, 2, 3]) out[{ 1: 'aceptados', 2: 'parciales', 3: 'rechazados' }[a]] = await RC.procesados(cred, desde, hasta, a);
+        return res.status(200).json({ ok: Object.keys(out).every((k) => out[k].ok), ambiente: AMBIENTE, paso: modo, direccion_api_recepcion: base, desde, hasta, resultados: out });
+      }
+      if (modo === 'xml') {
+        const acep = String(req.query.acep || '').replace(/\D/g, '');
+        if (!acep) return res.status(400).json({ ok: false, error: 'Falta &acep= con el consecutivo de aceptación.' });
+        const r = await RC.consultaXml(cred, acep, String(req.query.tipo || '3'));
+        const d = r.datos;
+        return res.status(200).json({ ok: r.ok, ambiente: AMBIENTE, paso: 'xml', http: r.status, respuesta_de_gti: typeof d === 'object' ? JSON.parse(JSON.stringify(d, (k, v) => typeof v === 'string' && v.length > 3000 ? v.slice(0, 3000) + '…' : v)) : d });
+      }
+      return res.status(400).json({ ok: false, error: 'recepcion debe ser emitir, aceptar, procesados, pendientes o xml.' });
+    }
+
     if (req.query && req.query.portal) {
       const suf = String(empresaId || 'concre').toUpperCase().replace(/[^A-Z0-9]/g, '');
       const idPortal = process.env['GTI_PORTAL_ID_' + suf] || cred.usuario;
