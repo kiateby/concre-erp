@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261207092605';
+var APP_BUILD='20261207094500';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -8167,28 +8167,33 @@ function _fpvListaHtml(sa) {
       return '<tr><td>' + _fpvFecha(simp ? (f.fecha_factura || f.creado) : (f.fecha_emision || f.creado)) + '</td><td>' + (simp ? _fpvEsc(f.proveedor_nombre || f.proveedor_nombre_comercial || '') + (f.proveedor_nombre_comercial && f.proveedor_nombre && f.proveedor_nombre_comercial !== f.proveedor_nombre ? '<br><small style="color:#667">' + _fpvEsc(f.proveedor_nombre_comercial) + '</small>' : '') : _fpvEsc(f.emisor_nombre)) + '</td>' +
         '<td>' + _fpvEsc(f.consecutivo) + '</td><td class="num">' + _fpvMonto(f) + '</td>' + (simp ? '<td>' + _fpvEsc(_fpvCategoriaNombre(f)) + '</td>' : '') +
         '<td>' + _fpvChip(f.estado) + (simp ? _fpvMensajeEstado(f) : '') + '</td>' + (simp ? '<td>' + _fpvEsc(fpvEmisorTxt(f)) + '</td>' : '') + (sa && simp ? '<td>' + _fpvEsc(f.usuario_nombre) + '</td>' : '') +
-        (simp ? '<td>' + (f.estado === 'Por validar' ? '<button class="btn2" onclick="fpvAbrirBorrador(\'' + _fpvEsc(f.id) + '\')">✏ Completar</button> <button class="btn2" onclick="fpvBorrarBorrador(\'' + _fpvEsc(f.id) + '\')">🗑 Borrar</button>' : (f.estado === 'Rechazada' || f.estado === 'Error') ? '<button class="btn2" onclick="fpvAbrirBorrador(\'' + _fpvEsc(f.id) + '\')">✏ Corregir y emitir</button>' : '') + '</td>' : '') + '</tr>';
+        (simp ? '<td>' + (f.estado === 'Por validar' ? '<button class="btn2" onclick="fpvAbrirBorrador(\'' + _fpvEsc(f.id) + '\')">✏ Completar</button> <button class="btn2" onclick="fpvBorrarBorrador(\'' + _fpvEsc(f.id) + '\')">🗑 Borrar</button>' : (f.estado === 'Rechazada' || f.estado === 'Error') ? '<button class="btn2" onclick="fpvAbrirBorrador(\'' + _fpvEsc(f.id) + '\')">✏ Corregir y emitir</button> <button class="btn2" onclick="fpvBorrarBorrador(\'' + _fpvEsc(f.id) + '\')">🗑 Borrar</button>' : '') + '</td>' : '') + '</tr>';
     }).join('') + '</tbody></table></div>';
   return h;
 }
-// Borrar un borrador que NUNCA se envió a Hacienda. No se elimina: va a la papelera (en_papelera = true), sale de la lista
-// y deja de contar para el aviso de duplicados. Solo «Por validar» (el candado de la base también lo exige).
+// Borrar: un borrador que NUNCA se envió a Hacienda, o una factura que Hacienda RECHAZÓ o que dio ERROR
+// (decisión de Kia 7-dic). No se elimina: va a la papelera (en_papelera = true), sale de la lista, del Excel
+// y del aviso de duplicados. El candado de la base (fprov_simpl_papelera) exige lo mismo.
+var FPV_BORRABLES = ['Por validar', 'Rechazada', 'Error'];
 async function fpvBorrarBorrador(id, desdeEditor) {
   var f = (_fpv.filas || []).find(function (x) { return x.id === id; });
-  if (!f) { alert('No se encontró el borrador. Actualice la lista.'); return; }
-  if (f.estado !== 'Por validar') { alert('Solo se pueden borrar los borradores que todavía no se han enviado a Hacienda.'); return; }
+  if (!f) { alert('No se encontró la factura. Actualice la lista.'); return; }
+  if (FPV_BORRABLES.indexOf(f.estado) < 0) { alert('Solo se pueden borrar los borradores sin enviar y las facturas rechazadas o con error.'); return; }
+  var borrador = f.estado === 'Por validar';
   var quien = f.proveedor_nombre || f.proveedor_nombre_comercial || 'sin proveedor';
-  if (!confirm('¿Borrar este borrador?\n\n' + quien + '\nFactura N° ' + (f.consecutivo || 's/n') + ' · ' + _fpvMonto(f) + '\n\nNo se ha enviado a Hacienda. Va a la papelera: no sale en la lista, pero no se pierde.')) return;
+  var nota = borrador ? 'No se ha enviado a Hacienda.' : (f.estado === 'Rechazada' ? 'Hacienda la RECHAZÓ.' : 'Dio ERROR al enviarla.') + ' Si la borra, no se vuelve a enviar.';
+  if (!confirm('¿Borrar ' + (borrador ? 'este borrador' : 'esta factura') + '?\n\n' + quien + '\nFactura N° ' + (f.consecutivo || 's/n') + ' · ' + _fpvMonto(f) + '\n\n' + nota + ' Va a la papelera: no sale en la lista, pero no se pierde.')) return;
   var ses = _fpvSes();
   try {
     var r = await DB.from('fprov_simplificado').update({ en_papelera: true, papelera_en: new Date().toISOString(), papelera_por: ses.nombre || ses.id || '' })
-      .eq('id', id).eq('estado', 'Por validar').eq('en_papelera', false);
+      .eq('id', id).eq('estado', f.estado).eq('en_papelera', false).select('id');
     if (r.error) throw r.error;
-    try { await DB.from('fprov_eventos').insert({ empresa_id: f.empresa_id, tabla: 'fprov_simplificado', registro_id: id, tipo: 'borrada', detalle: 'Borrador enviado a la papelera', usuario_id: ses.id, usuario_nombre: ses.nombre || '' }); } catch (e2) { /* la bitácora no frena el borrado */ }
+    if (!r.data || !r.data.length) throw new Error('la factura cambió de estado mientras tanto; actualice la lista.');
+    try { await DB.from('fprov_eventos').insert({ empresa_id: f.empresa_id, tabla: 'fprov_simplificado', registro_id: id, tipo: 'borrada', detalle: (borrador ? 'Borrador' : 'Factura ' + f.estado) + ' enviada a la papelera', usuario_id: ses.id, usuario_nombre: ses.nombre || '' }); } catch (e2) { /* la bitácora no frena el borrado */ }
     if (desdeEditor && typeof fpsCerrar === 'function') fpsCerrar();
     await _fpvCargarFilas(); fpvRender();
   } catch (e) {
-    alert('No se pudo borrar el borrador: ' + ((e && e.message) || e));
+    alert('No se pudo borrar: ' + ((e && e.message) || e));
   }
 }
 // Quién la emitió en GTI: «Gey (Ana)» si salió por el usuario por defecto, el nombre si salió por el suyo
