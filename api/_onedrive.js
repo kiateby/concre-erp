@@ -33,7 +33,7 @@ const SCOPES = 'offline_access Files.ReadWrite User.Read';
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const CARPETA_G = 'application/vnd.google-apps.folder';
 const MAX_POR_CORRIDA = 40;
-const LOTE = 6;                    // archivos que se copian a la vez
+const LOTE = 12;                   // archivos que se copian a la vez (Kia pidió 12, 7-dic)
 // Vercel Hobby corta a los 10 s: se deja margen para que el último archivo termine (cada uno tarda 1–2 s)
 const PRESUPUESTO_MS = () => Number(process.env.ONEDRIVE_PRESUPUESTO_MS) || 4500;
 const MAX_FALLOS = 5;              // un archivo que falla 5 veces se salta (queda anotado) para no frenar a los demás
