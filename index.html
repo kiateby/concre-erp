@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261207110500';
+var APP_BUILD='20261207120000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -8340,6 +8340,7 @@ function _fpvConfigHtml() {
     ? '✅ Conectado. El robot (' + _fpvEsc(p.robot) + ') ve la unidad «' + _fpvEsc(p.raiz && p.raiz.nombre) + '» y puede crear carpetas.'
     : '⚠ ' + _fpvEsc(p.error) + (p.robot ? ' <br>Robot: ' + _fpvEsc(p.robot) : '')) + '</div>';
   h += '</div>';
+  h += _fpvOneDriveHtml();
   h += _fpv.empresas.map(function (e) {
     var cfg = _fpv.config[e.id] || {}, ed = _fpvEdicion(e.id), id = e.id;
     return '<div class="tarj"><h3 style="margin-top:0">' + _fpvEsc(e.nombre_comercial) + ' ' +
@@ -8477,6 +8478,50 @@ async function fpvCorrerDiario() {
   _fpv.ocupado = ''; fpvRender();
 }
 
+// ── Copia a OneDrive (7-dic-2026): Google Drive sigue igual; esto copia lo de «Facturas ERP» al OneDrive de la cuenta autorizada ──
+function _fpvOneDriveHtml() {
+  var o = _fpv.od;
+  if (o === undefined) { _fpv.od = null; setTimeout(fpvOneDriveEstado, 0); }
+  var h = '<div class="tarj"><b>Copia a OneDrive</b>' +
+    '<div class="sub" style="margin:4px 0 8px">Copia sola, cada 15 minutos, todo lo que el sistema guarda en Google Drive («Facturas ERP») al OneDrive de la cuenta autorizada, con las mismas carpetas. Google Drive queda como respaldo; si OneDrive falla, lo demás sigue igual.</div>';
+  if (!o) h += '<div class="sub">Consultando…</div>';
+  else if (o.ok === false && o.error && o.configurada === undefined) h += '<div class="aviso">⚠ ' + _fpvEsc(o.error) + '</div>';
+  else {
+    h += '<div class="sub" style="line-height:1.7">' +
+      (o.configurada ? '' : '⚠ Faltan las claves de Azure en Vercel (ONEDRIVE_CLIENT_ID y ONEDRIVE_CLIENT_SECRET).<br>') +
+      (o.conectada ? '✅ Conectado a <b>' + _fpvEsc(o.cuenta || 'la cuenta autorizada') + '</b> · carpeta «' + _fpvEsc(o.carpeta) + '»' : '⚪ Todavía no está conectado.') + '<br>' +
+      (o.encendida ? '🟢 Copia automática <b>encendida</b>' : '⚪ Copia automática apagada (variable ONEDRIVE_COPIA en Vercel)') + '<br>' +
+      (o.ultima_corrida ? 'Última copia: <b>' + _fpvEsc(new Date(o.ultima_corrida).toLocaleString('es-CR')) + '</b>' + (o.resumen ? ' · ' + (o.resumen.copiados || 0) + ' archivo(s)' + (o.resumen.pendientes ? ', faltan más (siguen en la próxima)' : '') : '') + ' · total copiados: ' + (o.total_copiados || 0) : 'Todavía no ha copiado nada.') +
+      '</div>' +
+      (o.error ? '<div class="aviso" style="margin-top:6px">⚠ ' + _fpvEsc(o.error) + '</div>' : '') +
+      ((o.saltados || []).length ? '<details style="margin-top:6px"><summary>Archivos que no se pudieron copiar (' + o.saltados.length + ')</summary><div class="sub">' + o.saltados.map(function (x) { return '• ' + _fpvEsc(x.nombre) + ': ' + _fpvEsc(x.error); }).join('<br>') + '</div></details>' : '');
+  }
+  h += '<div style="margin-top:8px"><button class="btn2" onclick="fpvOneDriveConectar()"' + (_fpv.ocupado === 'od' ? ' disabled' : '') + '>🔗 ' + (o && o.conectada ? 'Volver a conectar OneDrive' : 'Conectar OneDrive') + '</button> ' +
+    '<button class="btn2" onclick="fpvOneDriveCopiar()"' + (_fpv.ocupado === 'od' || !(o && o.conectada) ? ' disabled' : '') + '>' + (_fpv.ocupado === 'od' ? 'Copiando…' : '▶ Copiar ahora') + '</button> ' +
+    '<button class="btn2" onclick="fpvOneDriveEstado()">↻ Actualizar</button></div></div>';
+  return h;
+}
+async function fpvOneDriveEstado() {
+  try { _fpv.od = await _fpvApi({ accion: 'onedrive_estado' }); }
+  catch (e) { _fpv.od = { ok: false, error: 'No se pudo hablar con el servidor: ' + (e.message || e) }; }
+  fpvRender();
+}
+async function fpvOneDriveConectar() {
+  if (!confirm('Se abrirá una pestaña de Microsoft. Entre con la cuenta del OneDrive (servicioalcliente@concrecr.com) y pulse «Aceptar».\n\nAl terminar, cierre esa pestaña y pulse «↻ Actualizar» aquí.')) return;
+  var w = window.open('about:blank', '_blank');   // se abre ya (con el clic) para que el navegador no la bloquee
+  var r;
+  try { r = await _fpvApi({ accion: 'onedrive_url' }); } catch (e) { r = { ok: false, error: e.message || String(e) }; }
+  if (!r.ok || !r.url) { try { if (w) w.close(); } catch (e2) { } alert('No se pudo iniciar la conexión: ' + (r.error || 'sin respuesta')); return; }
+  if (w) w.location.href = r.url; else window.location.href = r.url;
+}
+async function fpvOneDriveCopiar() {
+  _fpv.ocupado = 'od'; fpvRender();
+  var r;
+  try { r = await _fpvApi({ accion: 'onedrive_copiar' }); } catch (e) { r = { ok: false, error: e.message || String(e) }; }
+  _fpv.ocupado = '';
+  toast(r.ok ? '✅ OneDrive: ' + (r.copiados || 0) + ' archivo(s) copiado(s)' + (r.pendientes ? ' · faltan más, siga pulsando o espere la copia automática' : '') : '⚠ OneDrive: ' + (r.error || (r.errores || [])[0] || 'no se pudo copiar'));
+  await fpvOneDriveEstado();
+}
 async function fpvProbarDrive() {
   _fpv.ocupado = 'probar'; _fpv.prueba = null; fpvRender();
   try { _fpv.prueba = await _fpvApi({ accion: 'probar' }); }

@@ -26,6 +26,7 @@
 const crypto = require('crypto');
 const S = require('./_sesion');
 const G = require('./_gti');            // solo para leer la base con la llave de servicio
+const OD = require('./_onedrive');      // copia a OneDrive (7-dic-2026); no cambia nada de lo de Google
 
 const BUCKET_FPROV = 'documentos';   // el mismo almacén privado donde el escáner guarda las fotos
 
@@ -223,8 +224,58 @@ async function operar(body, rol, ses) {
   return { status: 400, ok: false, error: 'Acción desconocida.' };
 }
 
+// Página sencilla para la vuelta de Microsoft (la ve el superadmin en el navegador)
+function pagina(res, ok, texto) {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  const t = String(texto).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+  return res.status(200).send('<!DOCTYPE html><meta charset="utf-8"><title>OneDrive · ERP CONCRE</title>'
+    + '<div style="font-family:system-ui,sans-serif;max-width:520px;margin:60px auto;padding:24px;border:1px solid #ddd;border-radius:12px">'
+    + '<h2 style="margin-top:0">' + (ok ? '✅ OneDrive conectado' : '⚠ No se pudo conectar OneDrive') + '</h2><p>' + t + '</p>'
+    + '<p style="color:#666">Puede cerrar esta pestaña y volver al ERP.</p></div>');
+}
+
+// Todo lo de OneDrive. Devuelve true si atendió la petición.
+async function oneDrive(req, res, body) {
+  const qy = req.query || {};
+  // 1) La vuelta de Microsoft después de que el superadmin autoriza (GET con ?code=…&state=… o ?error=…)
+  if (req.method === 'GET' && (qy.code || qy.error) && qy.state) {
+    const st = S.verificar(String(qy.state), process.env.SUPABASE_JWT_SECRET || '');
+    if (!st || st.p !== 'onedrive') { pagina(res, false, 'El enlace venció o no es válido. Vuelva a pulsar «Conectar OneDrive» en el ERP.'); return true; }
+    if (qy.error) { pagina(res, false, 'Microsoft respondió: ' + String(qy.error_description || qy.error).slice(0, 300)); return true; }
+    try { const r = await OD.canjearCodigo(String(qy.code)); pagina(res, true, 'La copia se guardará en el OneDrive de ' + (r.cuenta || 'la cuenta autorizada') + '.'); }
+    catch (e) { pagina(res, false, String((e && e.message) || e)); }
+    return true;
+  }
+  // 2) El reloj externo (cron-job.org): ?accion=onedrive&llave=…
+  const accion = String((body && body.accion) || qy.accion || '');
+  const llave = process.env.FPROV_LLAVE_CRON || '';
+  if (accion === 'onedrive' && llave && S.igual(String(qy.llave || req.headers['x-llave'] || ''), llave)) {
+    res.status(200).json(await OD.sincronizar(module.exports));
+    return true;
+  }
+  // 3) Botones del superadmin
+  if (!/^onedrive_/.test(accion)) return false;
+  const ses = S.sesionDe(req);
+  if (!ses) { res.status(401).json({ ok: false, error: 'Falta iniciar sesión.' }); return true; }
+  if (ses.erp_rol !== 'superadmin') { res.status(403).json({ ok: false, error: 'Solo el superadmin.' }); return true; }
+  try {
+    if (accion === 'onedrive_estado') { res.status(200).json(Object.assign({ ok: true }, await OD.estadoPublico())); return true; }
+    if (accion === 'onedrive_url') {
+      const cfg = OD.config();
+      if (cfg.error) { res.status(200).json({ ok: false, error: cfg.error }); return true; }
+      const state = S.firmar({ p: 'onedrive', erp_uid: ses.erp_uid, exp: Math.floor(Date.now() / 1000) + 900 }, process.env.SUPABASE_JWT_SECRET || '');
+      res.status(200).json({ ok: true, url: OD.urlAutorizar(state) }); return true;
+    }
+    if (accion === 'onedrive_copiar') { res.status(200).json(await OD.sincronizar(module.exports)); return true; }
+    res.status(400).json({ ok: false, error: 'Acción desconocida.' }); return true;
+  } catch (e) { res.status(200).json({ ok: false, error: String((e && e.message) || e) }); return true; }
+}
+
 async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
+  let _cuerpo = req.body;
+  if (typeof _cuerpo === 'string') { try { _cuerpo = JSON.parse(_cuerpo); } catch (e) { _cuerpo = {}; } }
+  if (await oneDrive(req, res, _cuerpo || {})) return;
   const ses = S.sesionDe(req);
   if (!ses) return res.status(401).json({ ok: false, error: 'Falta iniciar sesión.' });
   if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'Use POST.' });
@@ -246,3 +297,4 @@ module.exports.subir = subir;
 module.exports.bajar = bajar;
 module.exports.reemplazar = reemplazar;
 module.exports.limpioNombre = limpioNombre;
+module.exports.tokenGoogle = token;
