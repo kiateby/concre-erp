@@ -118,7 +118,7 @@ module.exports = async function handler(req, res) {
 
   try {
     const empresaId = String((req.query && req.query.empresa) || 'concre');
-    const cred = G.credenciales(empresaId, AMBIENTE, null);
+    let cred = G.credenciales(empresaId, AMBIENTE, null);
 
     // Paso 2: ¿qué dijo Hacienda? (acepta uno o varios consecutivos separados por coma)
     const lista = String((req.query && req.query.consecutivo) || '').split(',').map((x) => x.replace(/\D/g, '')).filter(Boolean).slice(0, 4);
@@ -151,6 +151,12 @@ module.exports = async function handler(req, res) {
     //   &recepcion=xml&acep=<consecutivo de aceptación>&tipo=3   XML de respuesta de Hacienda de la aceptación
     if (req.query && req.query.recepcion) {
       const modo = String(req.query.recepcion);
+      // &ambiente=produccion SOLO para CONSULTAR (pendientes / procesados): no emite ni acepta nada real.
+      // Sirve para confirmar la dirección de producción del API de recepción sin pedírsela a GTI.
+      if (String(req.query.ambiente || '') === 'produccion') {
+        if (modo !== 'pendientes' && modo !== 'procesados') return res.status(400).json({ ok: false, error: 'En producción esta prueba solo consulta (pendientes o procesados). No emite ni acepta.' });
+        cred = G.credenciales(empresaId, 'produccion', null);
+      }
       const hoy = hoyCR(), desde = String(req.query.desde || hoy.slice(0, 8) + '01'), hasta = String(req.query.hasta || hoy);
       const base = (() => { try { return RC.baseRecepcion(cred); } catch (e) { return String(e.message || e); } })();
       if (modo === 'emitir') {
@@ -190,7 +196,7 @@ module.exports = async function handler(req, res) {
         const out = {};
         if (modo === 'pendientes') out.pendientes = await RC.pendientes(cred, desde, hasta);
         else for (const a of [1, 2, 3]) out[{ 1: 'aceptados', 2: 'parciales', 3: 'rechazados' }[a]] = await RC.procesados(cred, desde, hasta, a);
-        return res.status(200).json({ ok: Object.keys(out).every((k) => out[k].ok), ambiente: AMBIENTE, paso: modo, direccion_api_recepcion: base, desde, hasta, resultados: out });
+        return res.status(200).json({ ok: Object.keys(out).every((k) => out[k].ok), ambiente: cred.ambiente || AMBIENTE, paso: modo, direccion_api_recepcion: base, desde, hasta, resultados: out });
       }
       if (modo === 'xml') {
         const acep = String(req.query.acep || '').replace(/\D/g, '');
