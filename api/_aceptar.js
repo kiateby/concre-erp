@@ -121,6 +121,19 @@ async function confirmarEmpresa(emp, filas, opc) {
   return out;
 }
 
+// Las facturas de la lista que GTI ya tiene procesadas (aceptadas a mano en el portal). Si la consulta falla, se sigue como si nada.
+async function yaProcesadas(emp, filas, opc) {
+  const out = {};
+  if (!filas.length) return out;
+  const L = listo(emp, opc); if (!L.ok) return out;
+  const fechas = filas.map((f) => new Date(f.fecha_emision || f.creado || Date.now()).getTime()).filter((x) => isFinite(x));
+  const desde = fechaCR(Math.min.apply(null, fechas.length ? fechas : [Date.now()]) - 86400000), hasta = fechaCR(Date.now() + 86400000);
+  for (const acc of [RC.ACCION.aceptar, RC.ACCION.parcial, RC.ACCION.rechazar]) {
+    try { const r = await RC.procesados(L.cred, desde, hasta, acc); if (r.ok && Array.isArray(r.datos)) r.datos.forEach((d) => { if (d && d.ClaveNumerica && acc === RC.ACCION.aceptar) out[String(d.ClaveNumerica)] = d; else if (d && d.ClaveNumerica) out[String(d.ClaveNumerica)] = Object.assign({}, d, { IdEstadoHacienda: 'otra', EstadoHacienda: acc === RC.ACCION.parcial ? 'Aceptada parcialmente en el portal' : 'Rechazada en el portal' }); }); } catch (e) { /* sin este dato se intenta aceptar normal */ }
+  }
+  return out;
+}
+
 // La corrida completa: acepta las Pendiente y confirma las Enviada. opc: {empresa, max, permitirPruebas, quien, condImpuesto}
 async function correr(opc) {
   opc = opc || {};
@@ -135,8 +148,19 @@ async function correr(opc) {
       res.aceptadas += c.aceptadas; res.para_revisar += c.para_revisar; res.esperando += c.esperando; c.errores.forEach((e) => res.errores.push(emp.id + ': ' + e));
       if (!cupo) continue;
       const pend = await G.sbGet('fprov_recibidas', 'empresa_id=eq.' + encodeURIComponent(emp.id) + '&estado=eq.Pendiente&order=fecha_limite.asc.nullslast,creado.asc&limit=' + cupo);
+      // Las que alguien ya aceptó a mano en el portal de GTI no se vuelven a mandar: se marcan Aceptadas con lo que diga GTI
+      const ya = await yaProcesadas(emp, pend, opc);
       for (const f of pend) {
         if (!cupo) break;
+        const d = ya[f.clave];
+        if (d) {
+          const idEst = Number(d.IdEstadoHacienda), est = String(d.EstadoHacienda || '');
+          const acep = Object.assign({}, f.aceptacion || {}, { consecutivo: d.ConsecutivoAceptacion || null, enviada_en: d.FechaEmisionAceptacion || ahoraIso(), estado_hacienda: est, por_portal: true });
+          if (idEst === 1 || /^aceptad/i.test(est)) { acep.confirmada_en = ahoraIso(); await mover(f, 'Pendiente', { estado: 'Aceptada', hacienda_codigo: String(idEst), hacienda_mensaje: est, aceptacion: acep }); await evento(f, 'aceptada', 'Ya estaba aceptada en GTI (portal): aceptación ' + (d.ConsecutivoAceptacion || ''), opc.quien); res.aceptadas++; }
+          else if (d.IdEstadoHacienda === 'otra') { acep.error = est + '. Revise si es correcto.'; await mover(f, 'Pendiente', { estado: 'Para revisar', aceptacion: acep }); await evento(f, 'para_revisar', est, opc.quien); res.para_revisar++; }
+          else { await mover(f, 'Pendiente', { estado: 'Enviada', aceptacion: acep }); res.esperando++; }
+          continue;
+        }
         const r = await aceptarUna(f, emp, opc);
         if (r.resultado === 'saltada') { if (res.saltadas.indexOf(emp.id + ': ' + r.motivo) < 0) res.saltadas.push(emp.id + ': ' + r.motivo); break; }
         cupo--;
