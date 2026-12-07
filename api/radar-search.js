@@ -5,11 +5,31 @@
 // navegador nunca las ve. Solo responde si recibe el token correcto.
 // ══════════════════════════════════════════════════════════════
 
+// ── Pase de sesión del ERP (el mismo que entrega /api/login) ──
+// Se verifica aquí mismo con la criptografía integrada de Node, sin importar otros archivos.
+function deB64u(s) { return Buffer.from(String(s).replace(/-/g, '+').replace(/_/g, '/'), 'base64'); }
+async function sesionValida(req) {
+  const secreto = process.env.SUPABASE_JWT_SECRET || '';
+  if (!secreto) return false;
+  const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const p = token.split('.');
+  if (p.length !== 3) return false;
+  try {
+    const cabeza = JSON.parse(deB64u(p[0]).toString('utf8'));
+    if (cabeza.alg !== 'HS256') return false;
+    const llave = await globalThis.crypto.subtle.importKey('raw', new TextEncoder().encode(secreto), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+    const ok = await globalThis.crypto.subtle.verify('HMAC', llave, deB64u(p[2]), new TextEncoder().encode(p[0] + '.' + p[1]));
+    if (!ok) return false;
+    const d = JSON.parse(deB64u(p[1]).toString('utf8'));
+    return !!(d && d.exp && d.exp * 1000 > Date.now() && d.role === 'authenticated' && d.erp_uid);
+  } catch (e) { return false; }
+}
+
 export default async function handler(req, res) {
   // CORS: permite que el ERP (en su dominio) llame a esta función
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-radar-token');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-radar-token, Authorization');
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
@@ -19,10 +39,17 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Método no permitido. Use POST.' });
   }
 
-  // ── Seguridad: verificar el token secreto ──
+  // ── Seguridad (7-dic-2026, fase 1 de 2) ──
+  // Pasa quien trae la sesión del ERP O el token de siempre: así nadie pierde acceso.
+  // Fase 2 (después de confirmar con Kia): poner RADAR_SOLO_SESION = 1 en Vercel y el token deja de servir.
+  // Si algo falla, se borra esa variable y vuelve a funcionar como antes, sin tocar código.
+  const conSesion = await sesionValida(req);
   const tokenRecibido = req.headers['x-radar-token'];
-  if (!tokenRecibido || tokenRecibido !== process.env.RADAR_SECRET_TOKEN) {
-    return res.status(401).json({ error: 'Token inválido o ausente.' });
+  const tokenBueno = !!tokenRecibido && tokenRecibido === process.env.RADAR_SECRET_TOKEN;
+  const soloSesion = process.env.RADAR_SOLO_SESION === '1';
+  res.setHeader('X-Radar-Acceso', conSesion ? 'sesion' : (tokenBueno ? 'token' : 'no'));
+  if (!conSesion && (soloSesion || !tokenBueno)) {
+    return res.status(401).json({ error: soloSesion ? 'No autorizado: inicie sesión en el ERP.' : 'Token inválido o ausente.' });
   }
 
   const { tipo, query, zona, categoria, url } = req.body || {};

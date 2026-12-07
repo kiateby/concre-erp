@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261207101000';
+var APP_BUILD='20261207102000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -2749,7 +2749,9 @@ async function _llamarRadarServer(payload){
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'x-radar-token': RADAR_TOKEN
+      'x-radar-token': RADAR_TOKEN,
+      // la sesión del usuario (7-dic): el servidor la prefiere sobre el token escrito aquí
+      ...(window.__ERP_TOKEN ? { 'Authorization': 'Bearer ' + window.__ERP_TOKEN } : {})
     },
     body: JSON.stringify(payload)
   });
