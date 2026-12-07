@@ -154,7 +154,7 @@ module.exports = async function handler(req, res) {
       // &ambiente=produccion SOLO para CONSULTAR (pendientes / procesados): no emite ni acepta nada real.
       // Sirve para confirmar la dirección de producción del API de recepción sin pedírsela a GTI.
       if (String(req.query.ambiente || '') === 'produccion') {
-        if (modo !== 'pendientes' && modo !== 'procesados') return res.status(400).json({ ok: false, error: 'En producción esta prueba solo consulta (pendientes o procesados). No emite ni acepta.' });
+        if (modo !== 'pendientes' && modo !== 'procesados' && modo !== 'sondear') return res.status(400).json({ ok: false, error: 'En producción esta prueba solo consulta (pendientes o procesados). No emite ni acepta.' });
         cred = G.credenciales(empresaId, 'produccion', null);
       }
       const hoy = hoyCR(), desde = String(req.query.desde || hoy.slice(0, 8) + '01'), hasta = String(req.query.hasta || hoy);
@@ -191,6 +191,26 @@ module.exports = async function handler(req, res) {
         return res.status(200).json({ ok: r.ok && L.ok, ambiente: AMBIENTE, paso: 'aceptar', direccion_api_recepcion: base, http: r.status, error_de_red: r.error || null, clave_factura: clave,
           consecutivo_aceptacion: L.consecutivoAceptacion, clave_aceptacion: L.claveAceptacion, respuesta_de_gti: r.datos,
           siguiente_paso: L.ok ? 'Espere ~1 minuto y abra: /api/fprov-probar-iva?llave=…&recepcion=procesados' : 'GTI no aceptó la factura: mande este resultado completo.' });
+      }
+      // &recepcion=sondear&ambiente=produccion — SOLO LECTURA: prueba varias direcciones posibles del API de recepción
+      // con la consulta de pendientes y dice cuál contesta como API (JSON) y cuál devuelve la página de error de GTI.
+      if (modo === 'sondear') {
+        const hostE = (() => { try { return new URL(cred.url).origin; } catch (e) { return 'https://www.facturaelectronica.cr'; } })();
+        const cands = [hostE + '/ApiRecepcionDocs/api', hostE + '/ApiRecepcionDocumentos/api', hostE + '/AplicacionFE/ApiRecepcionDocs/api', hostE + '/ApiRecepcion/api', hostE + '/ApiRecepcionDocs/ApiRecepcionDocs/api', 'https://facturaelectronica.cr/ApiRecepcionDocs/api', 'https://gticr.com/AplicacionFE/ApiRecepcionDocs/api', 'https://www.gticr.com/AplicacionFE/ApiRecepcionDocs/api'];
+        const txtDe = (t) => { const tit = (/<title>([^<]*)/i.exec(t) || [])[1] || ''; const h = (t.match(/<h[1-6][^>]*>([^<]{1,120})</gi) || []).map((x) => x.replace(/<[^>]+>/g, '').trim()).filter(Boolean); return (tit + ' | ' + h.join(' | ')).slice(0, 300); };
+        const out = [];
+        for (const b0 of cands) {
+          try {
+            const r = await fetch(b0 + '/Consulta/PendientesAceptacion', { method: 'POST', headers: { Accept: 'application/json', Usuario: String(cred.usuario), Clave: String(cred.clave), NumCuenta: String(cred.cuenta), FechaDesde: desde, FechaHasta: hasta }, signal: AbortSignal.timeout(12000) });
+            const t = await r.text();
+            const esJson = /^\s*[[{]/.test(t);
+            out.push({ direccion: b0, http: r.status, contesta_como_api: esJson, respuesta: esJson ? G.sinSecretos((() => { try { return JSON.parse(t); } catch (e) { return t.slice(0, 300); } })()) : txtDe(t) });
+          } catch (e) { out.push({ direccion: b0, http: 0, error: String(e.message || e).slice(0, 160) }); }
+        }
+        // control: un método que NO existe en el API de emisión, para comparar el tipo de error
+        try { const r = await fetch(G.baseDocumentos(cred.url) + '/MetodoQueNoExiste', { method: 'POST', signal: AbortSignal.timeout(12000) }); const t = await r.text(); out.push({ control_api_emision_metodo_inexistente: true, http: r.status, respuesta: /^\s*[[{]/.test(t) ? G.sinSecretos(t.slice(0, 300)) : txtDe(t) }); } catch (e) { /* sin control */ }
+        const buena = out.find((x) => x.contesta_como_api && x.http < 400);
+        return res.status(200).json({ ok: !!buena, ambiente: cred.ambiente, paso: 'sondear', direccion_que_funciona: buena ? buena.direccion : null, resultados: out });
       }
       if (modo === 'procesados' || modo === 'pendientes') {
         const out = {};
