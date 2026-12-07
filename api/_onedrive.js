@@ -33,7 +33,8 @@ const SCOPES = 'offline_access Files.ReadWrite User.Read';
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const CARPETA_G = 'application/vnd.google-apps.folder';
 const MAX_POR_CORRIDA = 15;
-const PRESUPUESTO_MS = () => Number(process.env.ONEDRIVE_PRESUPUESTO_MS) || 7000;
+// Vercel Hobby corta a los 10 s: se deja margen para que el último archivo termine (cada uno tarda 1–2 s)
+const PRESUPUESTO_MS = () => Number(process.env.ONEDRIVE_PRESUPUESTO_MS) || 4500;
 const MAX_FALLOS = 5;              // un archivo que falla 5 veces se salta (queda anotado) para no frenar a los demás
 const SIMPLE_MAX = 4 * 1024 * 1024; // hasta 4 MB se sube de una vez; más grande, por partes
 const PARTE = 10 * 320 * 1024;      // las partes deben ser múltiplos de 320 KB
@@ -227,6 +228,8 @@ async function sincronizar(D, opc) {
       // adelantar el cursor solo después de copiar (o saltar) el archivo
       if (f.modifiedTime === cursor) idsCursor.push(f.id); else { cursor = f.modifiedTime; idsCursor = [f.id]; }
       hechos++;
+      // se guarda el avance después de cada archivo: si Vercel corta la corrida, lo ya copiado no se repite
+      try { await guardarEstado({ cursor, cursor_ids: idsCursor.slice(-200), total_copiados: (Number(est.total_copiados) || 0) + res.copiados }); } catch (e) { /* se guarda al final */ }
     }
     if (archivos.length > hechos && !res.pendientes) res.pendientes = true;
     res.ok = !res.errores.length;
