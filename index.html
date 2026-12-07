@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261207102000';
+var APP_BUILD='20261207103000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -8136,15 +8136,17 @@ function _fpvRecibidasHtml(e) {
     (c ? '<br>Última revisión: <b>' + (c.revisado_en ? _fpvEsc(new Date(c.revisado_en).toLocaleString('es-CR')) : 'todavía ninguna') + '</b>' +
       (c.resumen ? ' · ' + (c.resumen.guardadas || 0) + ' guardadas, ' + (c.resumen.n_ignorados || 0) + ' ignoradas' + (c.resumen.pendientes ? ', ' + c.resumen.pendientes + ' por revisar' : '') : '') +
       '<br>Se leen solo los correos que llegaron desde el <b>' + _fpvEsc(new Date(c.desde).toLocaleDateString('es-CR')) + '</b>.' : '') + '</div>' +
-    '<button class="btn2" onclick="fpvRevisarCorreo()"' + (_fpv.ocupado === 'correo' ? ' disabled' : '') + '>' + (_fpv.ocupado === 'correo' ? 'Revisando…' : '📥 Revisar el correo ahora') + '</button> ' +
-    '<button class="btn2" onclick="fpvProbarLectura()"' + (_fpv.ocupado === 'lectura' ? ' disabled' : '') + ' title="Lee los últimos correos con XML y le dice qué haría con cada uno. No guarda nada.">' + (_fpv.ocupado === 'lectura' ? 'Leyendo…' : '🔎 Probar lectura (no guarda nada)') + '</button>' +
+    '<button class="btn2" onclick="fpvRevisarCorreo()"' + (_fpv.ocupado === 'correo' ? ' disabled' : '') + '>' + (_fpv.ocupado === 'correo' ? 'Revisando…' : '📥 Revisar el correo ahora') + '</button>' +
+    '<div class="sub" style="margin-top:6px">No hace falta pulsarlo: el sistema revisa el correo solo cada 30 minutos. El botón es para no esperar.</div>' +
+    // «🔎 Probar lectura» se quitó de la pantalla (Kia, 7-dic): era una herramienta de prueba. fpvProbarLectura() y la acción del servidor siguen existiendo.
+
     (lm ? '<div class="' + (lm.ok ? 'bien' : 'aviso') + '" style="margin-top:8px">' + lm.html + '</div>' : '') +
     (c && c.resumen && (c.resumen.ignorados || []).length ? '<details style="margin-top:8px"><summary>Ver lo que se ignoró en la última revisión (' + c.resumen.ignorados.length + (c.resumen.n_ignorados > c.resumen.ignorados.length ? ' de ' + c.resumen.n_ignorados : '') + ')</summary><div class="sub" style="margin-top:6px">' +
       c.resumen.ignorados.map(function (x) { return '• ' + _fpvEsc(x.de) + ' — «' + _fpvEsc(x.asunto) + '»: ' + _fpvEsc(x.motivo); }).join('<br>') + '</div></details>' : '') +
     '</div>';
   if (!_fpv.filas.length) {
     return h + '<div class="tarj"><b>Todavía no hay facturas electrónicas recibidas de ' + _fpvEsc(e.nombre_comercial) + '.</b>' +
-      '<div class="sub" style="margin:6px 0 0">Aparecen solas cuando llega al correo de facturas una factura de un proveedor con su XML y la aceptación de Hacienda. Para comprobar que la lectura funciona, use «🔎 Probar lectura».</div></div>';
+      '<div class="sub" style="margin:6px 0 0">Aparecen solas cuando llega al correo de facturas una factura de un proveedor con su XML y la aceptación de Hacienda. El sistema revisa el correo solo cada 30 minutos.</div></div>';
   }
   h += '<div class="fila"><b>📊 Excel del mes:</b><input type="month" value="' + _fpvEsc(_fpv.mesExcel || _fpvMesActual()) + '" onchange="_fpv.mesExcel=this.value" style="padding:6px;border:1.5px solid #bbb;border-radius:8px"> ' +
     '<button class="btn2" onclick="fpvDescargarExcel()"' + (_fpv.ocupado === 'excel' ? ' disabled' : '') + '>' + (_fpv.ocupado === 'excel' ? 'Preparando…' : '📥 Descargar Excel') + '</button>' +
