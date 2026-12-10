@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261210120000';
+var APP_BUILD='20261210115000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -7604,6 +7604,18 @@ function fpsCedulaListo() {
   }
   fpsConsultarHacienda(false);
 }
+// Peajes (Kia, 10-dic-2026): de las actividades del proveedor se escoge la de servicios de administración de
+// carreteras (CIIU 5221: «Servicios de administración de carreteras, puentes y otros servicios auxiliares»), no la
+// primera de la lista. Orden: código 5221 → descripción con peaje / administración de carreteras → otra de carreteras
+// que no sea de construcción. Si no hay ninguna, se deja como siempre (la primera) y la persona puede cambiarla.
+function fpvActividadPeaje(lista) {
+  lista = (lista || []).filter(function (a) { return a && a.codigo; });
+  var d = function (a) { return String(a.descripcion || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); };
+  return lista.filter(function (a) { return /^5221/.test(String(a.codigo).replace(/\D/g, '')); })[0]
+    || lista.filter(function (a) { return /peaje|administracion de carreteras/.test(d(a)); })[0]
+    || lista.filter(function (a) { return /carretera|autopista|puente|vial/.test(d(a)) && !/construccion/.test(d(a)); })[0]
+    || null;
+}
 // Hacienda: nombre y actividad económica del proveedor
 async function fpsConsultarHacienda(silencioso) {
   var ci = fpvCedulaInfo(_fps.f.cedula); if (!ci.ok) { if (!silencioso) toast('⚠ Escriba primero una cédula válida.'); return; }
@@ -7621,7 +7633,9 @@ async function fpsConsultarHacienda(silencioso) {
     // El nombre legal es el que está registrado en Hacienda para esa cédula; solo se respeta lo que la persona escribió a mano
     if (!_fps.f.nombre || _fps.conf.nombre !== 'manual') { _fps.f.nombre = out.nombre; _fps.conf.nombre = 'alta'; var n = document.getElementById('fpo-nombre'); if (n) { n.value = out.nombre; n.className = ''; } }
     var act = out.actividades.filter(function (a) { return a.estado === 'A'; });
-    if (!fpvActividadOk(_fps.f.actividad) && act.length) _fps.f.actividad = act[0].codigo;
+    var actPeaje = (_fps.regimen && _fps.regimen.estado === 'peaje') ? fpvActividadPeaje(act) : null;
+    if (actPeaje && _fps.conf.actividad !== 'manual') _fps.f.actividad = actPeaje.codigo;   // peaje: la de administración de carreteras, no la primera
+    else if (!fpvActividadOk(_fps.f.actividad) && act.length) _fps.f.actividad = act[0].codigo;
   }
   _fpsPintarEstado();
 }
