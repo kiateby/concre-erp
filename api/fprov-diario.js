@@ -39,7 +39,7 @@ const mesAnterior = (m) => { const a = Number(m.slice(0, 4)), n = Number(m.slice
 const hoyCR = (ahora) => new Date((ahora || new Date()).getTime() - 6 * 3600000).toISOString().slice(0, 10);
 
 const emisorTxt = (f) => !f.emitido_por ? '' : (f.emisor_tipo === 'gey' && f.usuario_nombre ? f.emitido_por + ' (' + f.usuario_nombre + ')' : f.emitido_por);
-const REGIMEN = { simplificado: 'Simplificado', no_indica: 'Sin confirmar', normal: 'Normal' };
+const REGIMEN = { simplificado: 'Simplificado', no_indica: 'Sin confirmar', normal: 'Normal', peaje: 'Peaje' };
 
 // ── El Excel ─────────────────────────────────────────────────────────────
 const COLUMNAS = [
@@ -284,9 +284,20 @@ async function correrEmpresa(c, emp, cfg, destinos, ahora, t0) {
   // 4) Excel del mes (y del mes anterior en los primeros 3 días del mes, por si quedó algo por cerrar)
   const hoy = hoyCR(ahora), mes = hoy.slice(0, 7), meses = [mes];
   if (Number(hoy.slice(8, 10)) <= 3) meses.push(mesAnterior(mes));
-  for (const m of meses) {
+  // También el mes de cada factura que cambió en los últimos 3 días (10-dic-2026): una factura de noviembre
+  // aceptada en diciembre debe quedar en el Excel de NOVIEMBRE (el mes de la factura), no esperar al día 1.
+  const mesesSimp = meses.slice(), mesesRec = meses.slice();
+  try {
+    const desde = new Date(new Date(ahora || Date.now()).getTime() - 3 * 86400000).toISOString();
+    const qs = 'empresa_id=eq.' + encodeURIComponent(emp.id) + '&actualizado=gte.' + encodeURIComponent(desde) + '&limit=500';
+    (await G.sbGet('fprov_simplificado', qs + '&select=fecha_factura')).forEach((f) => { const m = String(f.fecha_factura || '').slice(0, 7); if (/^\d{4}-\d{2}$/.test(m) && mesesSimp.indexOf(m) < 0) mesesSimp.push(m); });
+    (await G.sbGet('fprov_recibidas', qs + '&select=fecha_emision')).forEach((f) => { const m = String(f.fecha_emision || '').slice(0, 7); if (/^\d{4}-\d{2}$/.test(m) && mesesRec.indexOf(m) < 0) mesesRec.push(m); });
+  } catch (e) { /* si falla, se hace al menos el mes en curso */ }
+  for (const m of mesesSimp.slice(0, 4)) {
     try { res.excel.push(await excelDelMes(c, cfg, emp, m, cfg.categorias)); }
     catch (e) { res.errores.push('Excel ' + m + ': ' + String(e.message || e).slice(0, 160)); }
+  }
+  for (const m of mesesRec.slice(0, 4)) {
     try { res.excel.push(await excelRecDelMes(c, cfg, emp, m)); }
     catch (e) { res.errores.push('Excel recibidas ' + m + ': ' + String(e.message || e).slice(0, 160)); }
   }

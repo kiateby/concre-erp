@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261207143500';
+var APP_BUILD='20261210120000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -7162,8 +7162,9 @@ function _fpvPrompt(cats) {
     '10. es_factura: false si la imagen no es una factura o tiquete de compra. legible: false si no se puede leer.\n' +
     '11. gasto: QUÉ SE COMPRÓ, para clasificarlo en el catálogo de Hacienda. "descripcion": en pocas palabras (ej. "almuerzo en soda", "compras de abarrotes en pulpería", "paso por peaje", "una noche de hospedaje"); si hay varios productos usa el principal o el de mayor monto. "terminos": de 2 a 4 palabras clave en singular, de lo más específico a lo más general, como las escribe Hacienda (ej. ["arroz","abarrotes"], ["restaurante"], ["peaje"], ["alojamiento"]).\n' +
     '12. regimen: lee SOLO lo que está IMPRESO, no lo deduzcas por el tipo de negocio. "valor": "simplificado" si la factura dice expresamente Régimen Simplificado o Régimen de Tributación Simplificado; "normal" si dice régimen tradicional o normal, si es un comprobante ELECTRÓNICO (dice "Factura Electrónica" o "Tiquete Electrónico", trae una clave numérica de 50 dígitos o un código QR de Hacienda) o si trae la leyenda de comprobantes electrónicos (ej. "Autorizada mediante resolución Nº DGT-R-48-2016 del 7 de octubre de 2016"); "no_indica" si no dice nada de régimen. "resolucion": el texto EXACTO de la resolución, oficio o autorización impresa tal como aparece (ej. "DGT-R-48-2016 del 7 de octubre de 2016"), o null si no hay. "electronica": true si trae clave de 50 dígitos, código QR de Hacienda o dice Electrónica. "cita": el texto impreso en que te basas.\n' +
+    '13. peaje: true si es un tiquete o comprobante de PEAJE (dice peaje, peajes, estación de peaje, telepeaje, carril, categoría del vehículo, o lo emite una concesionaria de carreteras como Globalvia / Autopistas del Sol o el CONAVI); false si no. Aunque sea de peaje, en «regimen» reporta igual lo que esté impreso.\n' +
     'proveedor_nombre: el nombre COMERCIAL o razón social tal como está impreso arriba en la factura (ej. "Mayda Corrales Arias (Pollos Don Miguel)"). No es necesario que sea el nombre legal: ese lo trae Hacienda por la cédula.\n' +
-    'FORMATO: {"es_factura":true,"legible":true,"proveedor_nombre":{"valor":"","confianza":"","cita":""},"proveedor_cedula":{...},"consecutivo":{...},"fecha":{...},"moneda":{...},"monto_total":{...},"categoria":{...},"gasto":{"descripcion":"","terminos":["",""],"confianza":""},"regimen":{"valor":"simplificado|normal|no_indica","resolucion":null,"electronica":false,"confianza":"","cita":""},"observaciones":"texto corto si algo llama la atención"}';
+    'FORMATO: {"es_factura":true,"legible":true,"proveedor_nombre":{"valor":"","confianza":"","cita":""},"proveedor_cedula":{...},"consecutivo":{...},"fecha":{...},"moneda":{...},"monto_total":{...},"categoria":{...},"gasto":{"descripcion":"","terminos":["",""],"confianza":""},"regimen":{"valor":"simplificado|normal|no_indica","resolucion":null,"electronica":false,"confianza":"","cita":""},"peaje":false,"observaciones":"texto corto si algo llama la atención"}';
 }
 function _fpvLeerJSON(texto) {
   var t = String(texto || '').replace(/```json|```/g, '').trim(), a = t.indexOf('{'), b = t.lastIndexOf('}');
@@ -7226,8 +7227,21 @@ function fpvResolucionesNormal(cfg) {
 function _fpvNormRes(t) {
   return String(t || '').toUpperCase().replace(/[\s\u00a0]+/g, '').replace(/[\u2010-\u2015\u2212]/g, '-').replace(/(^|[^0-9])0+([0-9])/g, '$1$2');
 }
+// Peajes (Kia y finanzas, 10-dic-2026): se tratan EXACTAMENTE igual que el régimen simplificado (FEC por GTI,
+// carpetas, impresión y Excel); solo cambia el CABYS (el de la categoría Peaje). El tiquete de peaje NO se bloquea
+// aunque diga «factura electrónica», traiga una resolución o diga régimen normal (p. ej. Ruta 27 de Globalvia).
+var FPV_PEAJE_RE = /\bpeajes?\b|estaci[oó]n\s+de\s+peaje|tele\s*peaje|quick\s*pass|globalv[ií]a|autopistas\s+del\s+sol|\bconavi\b|consejo\s+nacional\s+de\s+vialidad/i;
+function fpvEsPeaje(ia) {
+  if (!ia || typeof ia !== 'object') return false;
+  if (ia.peaje === true) return true;
+  var v = function (o) { return o && typeof o === 'object' ? [o.valor, o.cita, o.descripcion].filter(function (x) { return typeof x === 'string'; }).join(' ') : (typeof o === 'string' ? o : ''); };
+  var txt = [v(ia.proveedor_nombre), v(ia.gasto), v(ia.regimen), v(ia.categoria), typeof ia.observaciones === 'string' ? ia.observaciones : '',
+    ia.gasto && Array.isArray(ia.gasto.terminos) ? ia.gasto.terminos.join(' ') : ''].join(' ');
+  return FPV_PEAJE_RE.test(txt);
+}
 function fpvRegimen(ia, resoluciones) {
   var r = ia && typeof ia === 'object' && ia.regimen && typeof ia.regimen === 'object' ? ia.regimen : {};
+  if (fpvEsPeaje(ia)) return { estado: 'peaje', motivo: 'tiquete de peaje: se trata igual que el régimen simplificado', texto: String(r.resolucion || r.cita || '').trim().slice(0, 200) };
   var valor = r.valor === 'normal' || r.valor === 'simplificado' ? r.valor : 'no_indica';
   var texto = [r.resolucion, r.cita, ia && ia.observaciones].filter(function (x) { return typeof x === 'string' && x; }).join(' | ');
   var tn = _fpvNormRes(texto), hallada = '';
@@ -7483,6 +7497,10 @@ async function fpsLeer() {
   // Régimen: si es normal NO se puede subir (sin excepción); si no queda claro, avisa pero deja seguir
   _fps.regimen = fpvRegimen(_fps.ia, fpvResolucionesNormal((typeof _fpv !== 'undefined' && _fpv.config && _fpv.config[_fps.empId]) || {}));
   if (_fps.regimen.estado === 'normal') { _fps.fase = 'bloqueada'; _fpsPintar(); return; }
+  if (_fps.regimen.estado === 'peaje') {
+    var catP = cats.filter(function (c) { return /peaje/i.test(String(c.nombre || '') + ' ' + String(c.id || '')); })[0];
+    if (catP && catP.id && _fps.f.categoria !== catP.id) { _fps.f.categoria = catP.id; _fps.conf.categoria = 'alta'; }
+  }
   var prov = _fpsBuscarProveedor(_fps.f.cedula);
   if (prov) { if (!_fps.f.nombre) { _fps.f.nombre = prov.nombre; _fps.conf.nombre = 'alta'; } if (!_fps.f.comercial && prov.nombre_comercial) _fps.f.comercial = prov.nombre_comercial; if (prov.actividad_economica) _fps.f.actividad = prov.actividad_economica; if (!_fps.f.categoria && prov.categoria_default) { _fps.f.categoria = prov.categoria_default; _fps.conf.categoria = 'media'; } }
   _fps.fase = 'validar'; _fps.imgs = _fps.paginas; _fpsPintar();
@@ -7518,6 +7536,7 @@ function _fpsHtmlValidar() {
   if (_fps.iaError) h += '<div class="fpo-aviso">⚠ No se pudo leer con la IA (' + _fpvEsc(_fps.iaError) + '). Llene los datos a mano mirando la foto.</div>';
   else if (_fps.ia && L.esFactura === false) h += '<div class="fpo-aviso">⚠ La IA cree que esta imagen no es una factura. Revise las fotos.</div>';
   else if (_fps.ia && L.legible === false) h += '<div class="fpo-aviso">⚠ La IA tuvo dificultad para leerla. Revise cada dato con cuidado.</div>';
+  if (_fps.regimen && _fps.regimen.estado === 'peaje') h += '<div class="fpo-s" style="margin-bottom:8px">🛣 <b>Tiquete de peaje:</b> se procesa igual que las del régimen simplificado, con el CABYS de peajes.</div>';
   if (_fps.regimen && _fps.regimen.estado === 'no_indica') h += '<div class="fpo-aviso">⚠ <b>El sistema no tiene claro si esta factura es de régimen simplificado</b> (no indica el régimen). Revísela con su jefatura. Puede continuar y guardarla; quedará marcada para que se revise.</div>';
   if (L.obs) h += '<div class="fpo-s" style="margin-bottom:6px">🛈 ' + _fpvEsc(L.obs) + '</div>';
   h += '<div class="fpo-leyenda"><span class="fpo-pt vacio"></span> No se pudo leer <span class="fpo-pt dudoso"></span> La IA duda: revise <span class="fpo-pt revisar"></span> Confianza media</div>';
@@ -7676,7 +7695,8 @@ async function fpsCabysAuto() {
   if (!_fps || fpvCabysOk(_fps.f.cabys)) return;
   var tok = _fps.cabysTok = {}, vigente = function () { return _fps && _fps.cabysTok === tok && _fps.origenManualCabys !== true; };
   var prov = _fpsBuscarProveedor(_fps.f.cedula);
-  if (prov && fpvCabysOk(prov.cabys)) { _fpsCabysPoner(String(prov.cabys).trim(), prov.cabys_descripcion || '', 'proveedor', ''); _fpsPintarCabys(); return; }
+  // En un peaje manda el CABYS de la categoría Peaje (finanzas: «lo único que cambia es el CABYS»)
+  if (prov && fpvCabysOk(prov.cabys) && !(_fps.regimen && _fps.regimen.estado === 'peaje' && _fpsCabysCategoria())) { _fpsCabysPoner(String(prov.cabys).trim(), prov.cabys_descripcion || '', 'proveedor', ''); _fpsPintarCabys(); return; }
   var cat = _fpsCabysCategoria();
   if (cat) {
     _fpsCabysPoner(String(cat.cabys).trim(), '', 'categoria', ''); _fpsPintarCabys();
