@@ -41,7 +41,14 @@ const VARIANTES_REF = { ref_numero: '18304', ref_ceros: '0846', ref_letras: 'A-0
 //   variante=dimex    DIMEX de 12 dígitos      variante=dimex11   DIMEX de 11 dígitos
 //   (opcional &ident=NUMERO para probar con un DIMEX real; si no, se usa uno inventado)
 const VARIANTES_DIMEX = { dimex: '155800000001', dimex11: '15580000001' };
-const VARIANTES = ['sin_nodo', 'tarifa10', 'tarifa11', 'nosujeto11', 'nosujeto10'].concat(Object.keys(VARIANTES_REF), Object.keys(VARIANTES_DIMEX));
+// Total del medio de pago (10-dic-2026): la factura 1007 de MONTEDES (₡449 999,98 + 13 %) dio el error 195
+// «El campo TotalMedioPago no se colocó o es inválido». El IVA exacto es 58 499,9974; el ERP lo redondea a 58 500,00.
+// Se emite en PRUEBAS una factura igual con tres formas, para ver cuál acepta GTI:
+//   medio_actual  como lo manda hoy el ERP (IVA y totales a 2 decimales)            → debería repetir el error
+//   medio_5dec    IVA, totales y medio de pago con 5 decimales (58 499,9974 / 508 499,9774)
+//   medio_solo    todo como hoy, solo el medio de pago con 5 decimales
+const VARIANTES_MEDIO = ['medio_actual', 'medio_5dec', 'medio_solo'];
+const VARIANTES = VARIANTES_MEDIO.concat(['sin_nodo', 'tarifa10', 'tarifa11', 'nosujeto11', 'nosujeto10'], Object.keys(VARIANTES_REF), Object.keys(VARIANTES_DIMEX));
 // «sin_nodo» ya se probó el 30-nov: GTI contestó «Los Impuestos son obligatorios».
 // La factura de compra real que Kia emitió desde el portal de GTI (FEC 1488, CONCRE producción) sale con
 // «Total No Sujeto», no con «Total Exento»: por eso se prueban también las variantes «nosujeto»,
@@ -85,9 +92,29 @@ function documentoDimex(emp, n, ident) {
   return { doc, lineas: [linea], cliente };
 }
 
+// Igual que la factura 1007: un servicio de ₡449 999,98 con 13 % de IVA
+function documentoMedio(emp, n, ident) {
+  const d = documentoDimex(emp, n, ident);
+  d.doc.notas = 'PRUEBA del total del medio de pago (no es una venta real)';
+  d.doc.subtotal = 449999.98; d.doc.impuesto_total = 58500; d.doc.total = 508499.98;
+  Object.assign(d.lineas[0], { descripcion: 'Prueba total medio de pago', cabys: '5475000000000', precio_unitario: 449999.98, subtotal: 449999.98, impuesto: 58500, total: 508499.98 });
+  return d;
+}
+const r5 = (x) => Math.round(x * 100000) / 100000;
+
 // Aplica la variante al JSON ya armado
 function aplicarVariante(cuerpo, variante) {
   const d = cuerpo.Documentos[0], L = d.Lineas[0];
+  if (VARIANTES_MEDIO.indexOf(variante) >= 0) {
+    if (variante === 'medio_actual') return cuerpo;
+    const base = L.PrecioUnitario * L.Cantidad, imp = r5(base * 0.13), total = r5(base + imp);
+    if (variante === 'medio_5dec') {
+      L.Impuestos[0].MontoImp = imp;
+      d.Totales.TotalImpuesto = imp; d.Totales.TotalMontoImpuesto = imp; d.Totales.TotalComprobante = total;
+    }
+    d.Encabezado.MedioPagos[0].TotalMedioPago = total;
+    return cuerpo;
+  }
   if (variante === 'sin_nodo') { delete L.Impuestos; return cuerpo; }
   if (VARIANTES_REF[variante] != null) {
     cuerpo = aplicarVariante(cuerpo, 'nosujeto11');
@@ -363,13 +390,16 @@ module.exports = async function handler(req, res) {
 
     // Paso 1: emitir la prueba (una variante, o «todas» = las dos con nodo de impuestos)
     const variante = String((req.query && req.query.variante) || 'todas');
-    if (variante !== 'todas' && VARIANTES.indexOf(variante) < 0) return res.status(400).json({ ok: false, error: 'variante debe ser «todas» o una de: ' + VARIANTES.join(', ') });
+    if (variante !== 'todas' && variante !== 'medio' && VARIANTES.indexOf(variante) < 0) return res.status(400).json({ ok: false, error: 'variante debe ser «todas» o una de: ' + VARIANTES.join(', ') });
     const emp = (await G.sbGet('fact_empresas', 'id=eq.' + encodeURIComponent(empresaId) + '&limit=1'))[0];
     if (!emp) return res.status(404).json({ ok: false, error: 'No existe la empresa ' + empresaId });
 
     const lanzar = async (v, n) => {
       let cuerpo;
-      if (VARIANTES_DIMEX[v]) {
+      if (VARIANTES_MEDIO.indexOf(v) >= 0) {
+        const d = documentoMedio(emp, n, String((req.query && req.query.ident) || '').replace(/\D/g, '') || VARIANTES_DIMEX.dimex);
+        cuerpo = aplicarVariante(P.armar(d.doc, d.lineas, d.cliente, emp, cred, {}), v);
+      } else if (VARIANTES_DIMEX[v]) {
         const ident = String((req.query && req.query.ident) || '').replace(/\D/g, '') || VARIANTES_DIMEX[v];
         const d = documentoDimex(emp, n, ident);
         cuerpo = P.armar(d.doc, d.lineas, d.cliente, emp, cred, {});
@@ -380,9 +410,9 @@ module.exports = async function handler(req, res) {
       const r = await G.llamarGTI(cred, P.METODOS.emitir, { cuerpo });
       const e = P.leerEmision(r.datos);
       return { variante: v, ok: r.ok && !!e.consecutivo, http: r.status, consecutivo: e.consecutivo || null, mensaje: e.mensaje || null,
-        linea_enviada: G.sinSecretos(cuerpo.Documentos[0].Lineas[0]), receptor_enviado: G.sinSecretos(cuerpo.Documentos[0].Encabezado && cuerpo.Documentos[0].Encabezado.Receptor || null), referencia_enviada: G.sinSecretos(cuerpo.Documentos[0].Referencia || null), respuesta_de_gti: G.sinSecretos(r.datos) };
+        linea_enviada: G.sinSecretos(cuerpo.Documentos[0].Lineas[0]), totales_enviados: cuerpo.Documentos[0].Totales, medio_pago_enviado: cuerpo.Documentos[0].Encabezado && cuerpo.Documentos[0].Encabezado.MedioPagos, receptor_enviado: G.sinSecretos(cuerpo.Documentos[0].Encabezado && cuerpo.Documentos[0].Encabezado.Receptor || null), referencia_enviada: G.sinSecretos(cuerpo.Documentos[0].Referencia || null), respuesta_de_gti: G.sinSecretos(r.datos) };
     };
-    const vs = variante === 'todas' ? TODAS : [variante];
+    const vs = variante === 'todas' ? TODAS : (variante === 'medio' ? VARIANTES_MEDIO : [variante]);
     const res1 = [];
     for (let i = 0; i < vs.length; i++) res1.push(await lanzar(vs[i], i + 1));
     const cons = res1.filter((x) => x.consecutivo).map((x) => x.consecutivo);
