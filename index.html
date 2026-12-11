@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261210115000';
+var APP_BUILD='20261210183000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -35063,6 +35063,14 @@ function renderEditor(b){
               return '<option value="'+p+'"'+(_n(d.iva_pct)===p?' selected':'')+'>'+p+'%'+(p===13?' (general)':p===0?' (exento)':'')+'</option>';
             }).join('')
           +'</select>')
+        // Condición de venta (10-dic-2026): contado o crédito con su plazo; pasa a la factura y a Hacienda
+        +campo('Condición de venta','<select class="fx-i" onchange="FACT.setCondVenta(this.value)">'
+          +'<option value="01"'+(String(d.cond_venta||'01')!=='02'?' selected':'')+'>Contado</option>'
+          +'<option value="02"'+(String(d.cond_venta)==='02'?' selected':'')+'>Crédito</option></select>')
+        +(String(d.cond_venta)==='02'
+          ? campo('Plazo del crédito (días)','<input type="number" min="1" step="1" class="fx-i" value="'+(_n(d.plazo_credito)||'')+'"'
+              +' placeholder="Ej.: 30" onchange="FACT.setDoc(\'plazo_credito\',this.value)">')
+          : '')
         +campo('Elaborada por','<input class="fx-i" value="'+_esc(d.usuario_nombre||'')+'" readonly style="opacity:.7">')
       +'</div>'
     +'</div>'
@@ -36098,6 +36106,8 @@ async function guardarProforma(){
     proyecto:d.proyecto||'', tipo_proyecto:d.tipo_proyecto||[],
     moneda:d.moneda, tipo_cambio:_n(d.tipo_cambio), iva_pct:_n(d.iva_pct),
     condiciones:d.condiciones||'', notas:d.notas||'', texto_legal:d.texto_legal||'',
+    cond_venta:(String(d.cond_venta)==='02')?'02':'01',
+    plazo_credito:(String(d.cond_venta)==='02')?(Math.round(_n(d.plazo_credito))||30):null,
     subtotal:d.subtotal, descuento_total:d.descuento_total,
     impuesto_total:d.impuesto_total, total:d.total,
     usuario_id:d.usuario_id||'', usuario_nombre:d.usuario_nombre||'',
@@ -36471,6 +36481,7 @@ function enfocarLinea(lid, campo){
 // ── Campos sueltos del documento ────────────────────────────────────────────
 function setDoc(campo, val){
   if(['tipo_cambio'].indexOf(campo)>=0) S.edit[campo]=_n(val);
+  else if(campo==='plazo_credito') S.edit[campo]=Math.max(0,Math.round(_n(val)))||null;
   else S.edit[campo]=val;
   S.dirty=true;
   // Si se tocó un dato del receptor, el aviso de la ficha puede cambiar.
@@ -36483,6 +36494,12 @@ function setDoc(campo, val){
   }
 }
 function setMoneda(m){ S.edit.moneda=m; S.dirty=true; renderBody(); }
+function setCondVenta(v){
+  S.edit.cond_venta=(v==='02')?'02':'01';
+  if(S.edit.cond_venta==='02'){ if(!(_n(S.edit.plazo_credito)>0)) S.edit.plazo_credito=30; }
+  else S.edit.plazo_credito=null;
+  S.dirty=true; renderBody();
+}
 function setIvaDoc(p){
   S.edit.iva_pct=_n(p);
   // Aplica el nuevo IVA solo a las líneas que tenían el anterior por defecto
@@ -36745,6 +36762,7 @@ function docHTML(d, lineas, e){
         +'<tr><th>Válida hasta</th><td>'+_fechaLarga(d.fecha_vence)+'</td></tr>'
         +'<tr><th>Moneda</th><td>'+(m==='USD'?'Dólares (USD)':'Colones (CRC)')+'</td></tr>'
         +(m==='USD'&&_n(d.tipo_cambio)>0?'<tr><th>Tipo de cambio</th><td>'+_num(d.tipo_cambio)+'</td></tr>':'')
+        +'<tr><th>Condición de venta</th><td>'+(String(d.cond_venta)==='02'?'Crédito'+(_n(d.plazo_credito)>0?' · '+Math.round(_n(d.plazo_credito))+' días':''):'Contado')+'</td></tr>'
         +(d.usuario_nombre?'<tr><th>Elaborada por</th><td>'+_esc(d.usuario_nombre)+'</td></tr>':'')
       +'</table>'
     +'</div>'
@@ -38516,6 +38534,7 @@ async function emitirDesdeProforma(id){
   fac.usuario_id=(SESSION&&SESSION.id)||null;
   fac.usuario_nombre=(SESSION&&SESSION.nombre)||null;
   fac.cond_venta=prof.cond_venta||'01';
+  fac.plazo_credito=(String(fac.cond_venta)==='02')?(Math.round(_n(prof.plazo_credito))||30):null;
   fac.medio_pago=prof.medio_pago||'01';
   fac.creado_en=ahora; fac.actualizado_en=ahora;
 
@@ -40993,7 +41012,7 @@ window.FACT={
   nueva:nuevaProforma, abrir:abrirProforma, cerrarEditor:cerrarEditor,
   guardar:guardarProforma, duplicar:duplicarProforma, aPapelera:aPapelera,
   imprimir:imprimirProforma, descargarPDF:descargarPDF,
-  setDoc:setDoc, setMoneda:setMoneda, setIvaDoc:setIvaDoc,
+  setDoc:setDoc, setMoneda:setMoneda, setCondVenta:setCondVenta, setIvaDoc:setIvaDoc,
   togOpcDoc:togOpcDoc, setProvDoc:setProvDoc,
   agregarCopiaDoc:agregarCopiaDoc, setCopiaDoc:setCopiaDoc, fijarCopiaDoc:fijarCopiaDoc,
   agregarCopiaFac:agregarCopiaFac, setCopiaFac:setCopiaFac, fijarCopiaFac:fijarCopiaFac, quitarCopiaFac:quitarCopiaFac,
