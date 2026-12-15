@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261210183000';
+var APP_BUILD='20261214210000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -30240,6 +30240,336 @@ function puBordeRaw(Mr,Mn,a,ell){
 }
 function puDual(Mr,Mn,A,ell){return(2*Math.PI+1.8*A/ell)*(Mr+Mn)/1000;}
 
+// ══════════════════════════════════════════════════════════════════════════════
+// BLOQUES OPCIONALES (dic-2026) — pavimentos y transferencia de carga
+//   g5  Vehículo de carretera (llanta doble, eje, grupo de ejes)   TR-34 4ª ed. §7.8
+//   g6  Dovelas en juntas                                          Friberg / ACI 325 · TR-34 §6.5 y §7.9
+//   g7  Tránsito en ejes equivalentes y espesor por AASHTO 93
+//   g8  Coeficiente de Winkler desde la capacidad admisible        Bowles · PCA (base granular)
+// Todos nacen APAGADOS. Un proyecto guardado antes de este cambio no los trae, de modo que
+// su resultado no cambia en nada. Entradas en kg, cm, t y kg/cm² (práctica local); por dentro
+// se trabaja en N, mm y MPa como el resto del módulo.
+// ══════════════════════════════════════════════════════════════════════════════
+const PV_G=9.81;                      // N por kgf (la misma equivalencia que usa el resto de la aplicación)
+const PV_KGCM3_NMM3=PV_G/1000;        // kg/cm³ → N/mm³
+const PV_PCI_KGCM3=0.02768;           // lb/in³ → kg/cm³
+const PV_PSI_MPA=0.00689476;          // psi → MPa
+const PV_KGCM2_PSI=14.2233;           // kg/cm² → psi
+
+// Catálogo de vehículos (pesos y ejes de referencia; todo se puede editar en pantalla).
+// eje = grupo de ejes más cargado; nll = llantas de ese grupo; dual = llanta doble.
+const PV_VEHICULOS={
+  'T3-S3':{nombre:'T3-S3 · tractocamión con semirremolque de eje trídem (10.5 t por eje, envolvente conservadora)',peso_t:45.5,eje:'Trídem dual',eje_t:31.5,nll:12,dual:true,nejes:3},
+  'T3-S2':{nombre:'T3-S2 · tractocamión con semirremolque de eje tándem',peso_t:37.5,eje:'Tándem dual',eje_t:16.5,nll:8,dual:true,nejes:2},
+  'C4':{nombre:'C4 · camión rígido con eje trídem trasero',peso_t:35,eje:'Trídem dual',eje_t:23,nll:12,dual:true,nejes:3},
+  'C3':{nombre:'C3 · camión rígido con eje tándem trasero',peso_t:22.5,eje:'Tándem dual',eje_t:16.5,nll:8,dual:true,nejes:2},
+  'C2':{nombre:'C2 · camión rígido de dos ejes, eje trasero dual',peso_t:16,eje:'Simple dual',eje_t:10,nll:4,dual:true,nejes:1},
+  'BUS':{nombre:'Autobús de dos ejes, eje trasero dual',peso_t:16,eje:'Simple dual',eje_t:10,nll:4,dual:true,nejes:1},
+  'PICKUP':{nombre:'Liviano o pick-up',peso_t:2.5,eje:'Simple',eje_t:1.5,nll:2,dual:false,nejes:1},
+  'OTRO':{nombre:'Otro (definido por el usuario)',peso_t:0,eje:'—',eje_t:0,nll:4,dual:true,nejes:1},
+};
+// Tránsito: tipos de vehículo y factor camión por omisión (editables).
+const PV_TRANSITO_DEF=[
+  {nombre:'Livianos y pick up',fc:0.014,nc:0,no:0},
+  {nombre:'Bus',fc:0.426,nc:0,no:0},
+  {nombre:'C2 — eje dual trasero',fc:3.408,nc:0,no:0},
+  {nombre:'C2 — eje simple trasero',fc:0.216,nc:0,no:0},
+  {nombre:'C3 — eje tándem trasero',fc:0.926,nc:0,no:0},
+  {nombre:'C4 — eje trídem trasero',fc:2.369,nc:0,no:0},
+  {nombre:'T3-S2 — eje tándem trasero',fc:3.500,nc:0,no:0},
+  {nombre:'T3-S3 — eje trídem trasero',fc:3.666,nc:0,no:0},
+];
+const PV_DOVELAS_DEF=[
+  {on:true, tipo:'redonda',d_mm:25.4,sep_cm:30,L_cm:50,fy:250,t_mm:9.5,lado_mm:114},
+  {on:false,tipo:'placa',  d_mm:25.4,sep_cm:45,L_cm:50,fy:250,t_mm:9.5,lado_mm:114},
+  {on:false,tipo:'placa',  d_mm:25.4,sep_cm:35,L_cm:50,fy:250,t_mm:9.5,lado_mm:114},
+];
+function pvDefaults(){
+  return {
+    informe_tipo:'detallado',asunto:'',atencion:'',cc:'',ubicacion:'',descripcion:'',profesional:'',MR_esp:0,
+    // g5 — vehículo
+    g5_activa:false,g5_veh:'T3-S3',g5_peso_t:45.5,g5_eje:'Trídem dual',g5_eje_t:31.5,g5_nll:12,g5_dual:true,g5_nejes:3,
+    g5_q:7,g5_sep_cm:35,g5_tw_cm:180,g5_dejes_cm:125,g5_gdin:1.6,g5_gfren:1.4,g5_agg_pct:15,
+    g5_interior:true,g5_borde:true,g5_junta:true,g5_envol:true,g5_eje_chk:true,g5_grupo:true,g5_esquina:true,g5_punz:true,
+    // g6 — dovelas
+    g6_activa:false,g6_alts:JSON.parse(JSON.stringify(PV_DOVELAS_DEF)),g6_z_mm:5,g6_K:407,g6_lt_pct:50,g6_fimp:1.2,g6_ancho_cm:400,
+    // g7 — tránsito y AASHTO 93
+    g7_activa:false,g7_periodo:20,g7_anio:new Date().getFullYear(),g7_anios_const:0,g7_tasa:0,g7_fd:0.5,g7_fcarril:1.0,
+    g7_veh:JSON.parse(JSON.stringify(PV_TRANSITO_DEF)),g7_W18_manual:0,
+    g7_R:75,g7_S0:0.35,g7_pi:4.5,g7_pt:2.0,g7_J:3.8,g7_Cd:0.9,g7_k_kgcm3:0,
+    // g8 — Winkler
+    g8_activa:false,g8_qadm:25,g8_FS:3,g8_base_cm:20,g8_k_adopt:0,
+  };
+}
+
+// ── g8 · COEFICIENTE DE WINKLER ───────────────────────────────────────────────
+// Efecto de una base granular sin tratar sobre k (PCA, «Thickness Design for Concrete Highway
+// and Street Pavements», tabla 1). k en pci; espesor en pulgadas.
+const PV_PCA={k:[50,100,200,300],t:[0,4,6,9,12],v:[[50,65,75,85,110],[100,130,140,160,190],[200,220,230,270,320],[300,320,330,370,430]]};
+function pvInterp(xs,ys,x){
+  if(x<=xs[0])return ys[0];
+  for(let i=1;i<xs.length;i++){ if(x<=xs[i]){ const t=(x-xs[i-1])/(xs[i]-xs[i-1]); return ys[i-1]+t*(ys[i]-ys[i-1]); } }
+  return ys[ys.length-1];
+}
+function pvKCombinadoPCA(k_pci,t_in){
+  if(!(k_pci>0))return 0;
+  const t=Math.max(0,Math.min(12,t_in||0));
+  const porFila=PV_PCA.v.map(f=>pvInterp(PV_PCA.t,f,t));
+  const kc=Math.max(PV_PCA.k[0],Math.min(PV_PCA.k[3],k_pci));
+  const base=pvInterp(PV_PCA.k,porFila,kc);
+  // fuera del rango tabulado (50–300 pci) se conserva la misma proporción de mejora del extremo
+  return base*(k_pci/kc);
+}
+function pvWinkler(inp){
+  const qa=Math.max(0,+inp.g8_qadm||0), FS=Math.max(1,+inp.g8_FS||3), tb=Math.max(0,+inp.g8_base_cm||0);
+  const w={qa_t:qa,FS:FS,base_cm:tb};
+  w.qa_kPa=qa*PV_G;                         // 1 t/m² = 9,81 kPa
+  w.ks_kNm3=40*FS*w.qa_kPa;                 // Bowles: ks = 40·FS·qa (kN/m³, qa en kPa)
+  w.ks=w.ks_kNm3/PV_G/1000;                 // kg/cm³
+  w.ks_pci=w.ks/PV_PCI_KGCM3;
+  w.kc_pci=pvKCombinadoPCA(w.ks_pci,tb/2.54);
+  w.kc=w.kc_pci*PV_PCI_KGCM3;               // kg/cm³, conjunto base + subrasante
+  w.k_adopt=(+inp.g8_k_adopt>0)?+inp.g8_k_adopt:Math.floor(w.kc*2)/2;   // por omisión, redondeado hacia abajo a 0,5
+  w.k_uso=inp.k/PV_KGCM3_NMM3;              // el que entra al cálculo (campo «Balasto k»)
+  w.k_uso_pci=w.k_uso/PV_PCI_KGCM3;
+  w.conservador=w.k_uso<=w.kc+1e-9;
+  return w;
+}
+
+// ── g5 · VEHÍCULO DE CARRETERA ────────────────────────────────────────────────
+// TR-34 4ª ed. Ec. 27–30: cargas dobles y cuádruples (Meyerhof). x, y = separaciones entre centros.
+function pvPuMulti(M,a,s,ell){            // M = Mp+Mn (N·mm/mm); s = x  (doble)  o  x+y (cuádruple)
+  const al=a/ell, P0=(2*Math.PI+1.8*s/ell)*M/1000, P02=(4*Math.PI/(1-a/(3*ell))+1.8*s/(ell-a/2))*M/1000;
+  return al>=0.2?P02:P0+(al/0.2)*(P02-P0);
+}
+function pvVehiculo(inp,r,h){
+  const v={};
+  const nll=Math.max(1,Math.round(+inp.g5_nll||1));
+  v.Pll=(+inp.g5_eje_t||0)*1000/nll;                       // kg por llanta
+  v.q=Math.max(0.1,+inp.g5_q||7);                          // kg/cm²
+  v.Ac=v.Pll/v.q;                                          // cm² por llanta
+  v.a1=Math.sqrt(v.Ac*100/Math.PI);                        // mm
+  v.gdin=Math.max(1,+inp.g5_gdin||1); v.gfren=Math.max(1,+inp.g5_gfren||1); v.gama=v.gdin*v.gfren;
+  v.dual=!!inp.g5_dual; v.sep=Math.max(0,(+inp.g5_sep_cm||0)*10); v.dosH=2*h;
+  v.combinada=v.dual&&v.sep>0&&v.sep<=v.dosH;              // TR-34 §7.8.2: centros a no más de 2h → una sola carga
+  v.nset=v.dual?2:1;
+  v.Pset=v.nset*v.Pll;                                     // kg del conjunto (par de llantas o llanta sencilla)
+  if(v.dual&&v.combinada){ v.Acomb=Math.PI*v.a1*v.a1+2*v.a1*v.sep; v.a=Math.sqrt(v.Acomb/Math.PI); }
+  else { v.Acomb=Math.PI*v.a1*v.a1; v.a=v.a1; }
+  v.al=v.a/r.ell; v.al1=v.a1/r.ell;
+  v.Pd=v.Pset*v.gama*PV_G/1000;                            // kN, con factor dinámico × frenado
+  v.Pd_n=v.Pset*v.gdin*PV_G/1000;                          // kN, solo factor de norma (TR-34: 1,6 dinámicas)
+  v.Pserv=v.Pset*PV_G/1000;                                // kN de servicio
+  const M=r.Mp+r.Mn, Mr=r.Mp, Mn=r.Mn;
+  // llanta doble separada más de 2h: se trata como carga doble (Ec. 27–28)
+  const cap=(fn)=> (v.dual&&!v.combinada)?null:fn;
+  v.Pu_int=(v.dual&&!v.combinada)?pvPuMulti(M,v.a1,v.sep,r.ell):puInterior(Mr,Mn,v.a,r.ell);
+  v.Pu_borde=puBordeRaw(Mr,Mn,v.a,r.ell);
+  v.Pu_esq=puEsquinaRaw(Mn,v.a,r.ell);
+  v.Pu_env=puBordeRaw(Mr,Mn,v.a1,r.ell);                   // envolvente: carga del conjunto sobre la huella de UNA llanta
+  // Juntas — TR-34 §7.9: capacidad efectiva = X/(1−t) + Y, sin transferir más del 50 % ni superar la interior
+  v.agg=Math.max(0,Math.min(50,+inp.g5_agg_pct||0))/100;
+  v.Pu_jctrl=Math.min(v.Pu_borde/(1-v.agg),2*v.Pu_borde,v.Pu_int);
+  // eje completo: los dos conjuntos de un mismo eje, a tw entre centros (Ec. 27–28)
+  v.tw=Math.max(0,(+inp.g5_tw_cm||0)*10); v.dejes=Math.max(0,(+inp.g5_dejes_cm||0)*10); v.nejes=Math.max(1,Math.round(+inp.g5_nejes||1));
+  v.Pu_eje=v.tw>0?Math.min(pvPuMulti(M,v.a,v.tw,r.ell),2*v.Pu_int):null;
+  // grupo: dos ejes consecutivos (cuatro conjuntos), Ec. 29–30. Solo con factor de norma: el
+  // frenado redistribuye carga entre ejes, no la aumenta en todas las llantas a la vez.
+  v.Pu_grupo=(v.nejes>=2&&v.tw>0&&v.dejes>0)?Math.min(pvPuMulti(M,v.a,v.tw+v.dejes,r.ell),4*v.Pu_int,v.Pu_eje!=null?2*v.Pu_eje:Infinity):null;
+  // punzonamiento sobre la huella del conjunto (rectángulo equivalente)
+  const hx=(v.dual&&v.combinada)?(2*v.a1+v.sep):2*v.a1*Math.sqrt(Math.PI)/2, hy=(v.dual&&v.combinada)?2*v.a1:2*v.a1*Math.sqrt(Math.PI)/2;
+  v.hx=hx; v.hy=hy; v.pz=punzonamiento(v.Pd,hx,hy,h,inp.fck,inp.yc);
+  const filas=[];
+  const f=(id,label,norma,Pu,nset,soloNorma,extra)=>{
+    if(Pu==null)return;
+    const Pd=v.Pd*nset/1, Pdn=v.Pd_n*nset/1;
+    filas.push(Object.assign({id:id,label:label,norma:norma,Pu:Pu,Pd:soloNorma?Pdn:Pd,Pd_n:Pdn,rat:Pu/(soloNorma?Pdn:Pd),rat_n:Pu/Pdn,soloNorma:!!soloNorma},extra||{}));
+  };
+  if(inp.g5_interior)f('int','Centro de losa','TR-34 Ec. 21–22',v.Pu_int,1);
+  if(inp.g5_borde)   f('borde','Borde libre','TR-34 Ec. 23–24',v.Pu_borde,1);
+  if(inp.g5_junta)   f('jctrl','Junta aserrada (trabazón '+Math.round(v.agg*100)+' %)','TR-34 §7.9',v.Pu_jctrl,1);
+  if(inp.g5_envol&&v.dual&&v.combinada) f('env','Borde libre, huella de una sola llanta','Envolvente conservadora',v.Pu_env,1);
+  if(inp.g5_eje_chk) f('eje','Eje completo (dos conjuntos a '+(v.tw/10).toFixed(0)+' cm)','TR-34 Ec. 27–28',v.Pu_eje,2);
+  if(inp.g5_grupo)   f('grupo','Dos ejes consecutivos (cuatro conjuntos)','TR-34 Ec. 29–30',v.Pu_grupo,4,true);
+  if(inp.g5_esquina) f('esq','Esquina libre (sin transferencia)','TR-34 Ec. 25–26',v.Pu_esq,1,false,{detalle:true});
+  v.filas=filas;
+  // espesor que haría cumplir la esquina libre con la demanda completa (para la recomendación de borde engrosado)
+  v.h_esq=null;
+  if(inp.g5_esquina&&v.Pu_esq<v.Pd){
+    for(let hh=h+5;hh<=600;hh+=5){
+      const fl=calcFctdFl(r.fctm,inp.yc,hh), mn=calcMn(fl,hh), el=calcEll(r.Ecm,hh,inp.v,inp.k);
+      if(puEsquinaRaw(mn,v.a,el)>=v.Pd){ v.h_esq=hh; break; }
+    }
+  }
+  return v;
+}
+
+// ── g6 · DOVELAS ──────────────────────────────────────────────────────────────
+// Reparto de Friberg: la fuerza en cada dovela baja en línea recta hasta cero a `alcance`
+// (1,8·ℓ) de la carga. Dovelas en x = 0, s, 2s…; carga A en x = 0 y, si tw > 0, carga B en x = tw.
+// P = carga que transfieren las dovelas por cada carga (N). Devuelve la fuerza por dovela.
+function pvFribergReparto(n,s,alcance,tw,P){
+  const fA=[],fB=[];
+  for(let j=0;j<n;j++){ const x=j*s; fA.push(Math.max(0,1-x/alcance)); fB.push(tw>0?Math.max(0,1-Math.abs(x-tw)/alcance):0); }
+  const sA=fA.reduce((p,c)=>p+c,0), sB=fB.reduce((p,c)=>p+c,0);
+  const PtA=sA>0?P/sA:0, PtB=sB>0?P/sB:0, F=fA.map((x,j)=>PtA*x+PtB*fB[j]);
+  return {fA:fA,fB:fB,sumA:sA,sumB:sB,PtA:PtA,PtB:PtB,F:F,Fmax:Math.max.apply(null,F.concat([0]))};
+}
+// Esfuerzo de aplastamiento del concreto bajo una dovela redonda (Friberg, 1940).
+// K en N/mm³ (o pci), d y z en mm (o in), E en MPa (o psi), F en N (o lb).
+function pvFribergSigma(K,d,E,F,z){
+  const I=Math.PI*Math.pow(d,4)/64, beta=Math.pow(K*d/(4*E*I),0.25);
+  return {I:I,beta:beta,sigma:K*F*(2+beta*z)/(4*Math.pow(beta,3)*E*I)};
+}
+function pvDovelas(inp,r,h){
+  const D={alts:[]};
+  const z=Math.max(0,+inp.g6_z_mm||0), K=Math.max(1,+inp.g6_K||407), Es=200000;
+  const lt=Math.max(0,Math.min(50,+inp.g6_lt_pct||50))/100, fimp=Math.max(1,+inp.g6_fimp||1);
+  const ancho=Math.max(100,+inp.g6_ancho_cm||400)*10;
+  const veh=r.veh||null;
+  D.z=z; D.K=K; D.lt=lt; D.fimp=fimp; D.ell=r.ell; D.alcance=1.8*r.ell; D.Es=Es;
+  D.Pw_kg=veh?veh.Pset*fimp:0;                          // carga de servicio del conjunto de llantas, con factor de carga
+  D.Pw=D.Pw_kg*PV_G;                                     // N
+  D.tw=veh?veh.tw:0;
+  const fcd=inp.fck/inp.yc;
+  (inp.g6_alts||[]).forEach((a,idx)=>{
+    if(!a||!a.on)return;
+    const s=Math.max(50,(+a.sep_cm||30)*10), fy=Math.max(100,+a.fy||250), fyd=fy/1.15;
+    const o={idx:idx,tipo:a.tipo==='placa'?'placa':'redonda',sep:s,fy:fy,fyd:fyd};
+    const n=Math.max(1,Math.floor((ancho-s)/s)+1);       // primera dovela a s/2 del borde
+    o.n=n;
+    // Reparto entre dovelas (Friberg): la fuerza baja en línea recta hasta cero a 1,8·ℓ de la carga.
+    // Carga A sobre la primera dovela (junto al borde); carga B a tw (el otro conjunto del eje).
+    const rp=pvFribergReparto(n,s,D.alcance,D.tw,lt*D.Pw);
+    o.sumA=rp.sumA; o.sumB=rp.sumB; o.PtA=rp.PtA; o.PtB=rp.PtB; o.F=rp.F; o.fA=rp.fA; o.fB=rp.fB; o.Fmax=rp.Fmax;
+    if(o.tipo==='redonda'){
+      const d=Math.max(6,+a.d_mm||25.4), L=Math.max(100,(+a.L_cm||50)*10);
+      o.d=d; o.L=L; o.A=Math.PI*d*d/4;
+      // Aplastamiento del concreto (Friberg 1940; esfuerzo admisible de ACI 325)
+      const fs_=pvFribergSigma(K,d,Es,o.Fmax,z);
+      o.I=fs_.I; o.beta=fs_.beta; o.sb=fs_.sigma;                    // MPa
+      o.fb=(101.6-d)/76.2*inp.fck;                                   // fb = (4 − d[in])/3 · f'c
+      o.rat_fb=o.sb>0?o.fb/o.sb:null;
+      // Capacidad última por dovela — TR-34 4ª ed. §6.5
+      o.Psh=0.6*fyd*0.9*o.A/1000;                                    // Ec. 16
+      const e=z/2, alfa=3*e*Math.sqrt(fcd/fyd)/d;
+      o.Pbb=d*d*Math.sqrt(fcd*fyd)*(Math.sqrt(1+alfa*alfa)-alfa)/1000; // Ec. 17
+      o.d1=0.75*(h-d)/2; o.Lb=Math.min(8*d,L/2);
+      o.u1=2*o.Lb+d+2*Math.PI*o.d1; o.anchoPer=d+4*o.d1;
+      o.desc='Redonda lisa Ø '+d.toFixed(1)+' mm × '+(L/10).toFixed(0)+' cm a cada '+(s/10).toFixed(0)+' cm';
+    }else{
+      const t=Math.max(3,+a.t_mm||9.5), lado=Math.max(50,+a.lado_mm||114);
+      o.t=t; o.lado=lado; o.diag=lado*Math.SQRT2; o.Pb=Math.max(10,o.diag-z); o.A=o.Pb*t;
+      o.Psh=o.A*0.9*0.6*fyd/1000;                                    // Ec. 18
+      const e=z/2, k3=3, b1=2*e*k3*fcd*o.Pb, c1=2*k3*fcd*o.Pb*o.Pb*t*t*fyd;
+      o.Pbb=0.5*(Math.sqrt(b1*b1+c1)-b1)/1000;                        // Ec. 19
+      o.d1=0.75*(h-t)/2; o.Lb=o.diag/2-z/2;
+      o.u1=2*lado+2*Math.PI*o.d1; o.anchoPer=o.Pb+4*o.d1;
+      o.desc='Placa de diamante '+t.toFixed(1)+' × '+lado.toFixed(0)+' × '+lado.toFixed(0)+' mm a cada '+(s/10).toFixed(0)+' cm';
+      o.sb=null; o.fb=null; o.rat_fb=null;
+    }
+    // Estallido del concreto sobre la dovela (TR-34 §6.5.3; método de EC2 con d1 = 0,75 × recubrimiento)
+    o.ks=Math.min(2,1+Math.sqrt(200/o.d1)); o.vRdc=0.035*Math.pow(o.ks,1.5)*Math.sqrt(inp.fck);
+    o.nef=2*0.9*r.ell/s;                                             // dovelas a plena capacidad (0,9·ℓ a cada lado)
+    o.solapa=o.anchoPer>s;
+    // si los perímetros se traslapan se revisa el perímetro que envuelve a todas las dovelas cargadas
+    o.u1_ef=o.solapa?(o.u1+Math.max(0,o.nef-1)*s)/Math.max(1,o.nef):o.u1;
+    o.Pest=o.vRdc*o.u1_ef*o.d1/1000;
+    o.Pdow=Math.min(o.Psh,o.Pbb,o.Pest);
+    o.gobierna=o.Pdow===o.Pest?'estallido del concreto':o.Pdow===o.Pbb?'aplastamiento y flexión':'cortante del acero';
+    o.Y=o.nef*o.Pdow;                                                // kN transferibles por las dovelas
+    // servicio vs último: la fuerza máxima de servicio (Friberg) no debe pasar de la capacidad de diseño
+    o.rat_F=o.Fmax>0?o.Pdow*1000/o.Fmax:null;
+    if(veh){
+      o.Ylim=Math.min(o.Y,veh.Pu_borde);                             // no se transfiere más del 50 %
+      o.Pu_jconst=Math.min(veh.Pu_borde+o.Ylim,veh.Pu_int);
+      o.rat_j=o.Pu_jconst/veh.Pd; o.rat_j_n=o.Pu_jconst/veh.Pd_n;
+      o.transf=Math.min(0.5,o.Y/veh.Pd);
+    }
+    D.alts.push(o);
+  });
+  return D;
+}
+
+// ── g7 · TRÁNSITO Y AASHTO 93 ─────────────────────────────────────────────────
+// Inversa de la normal estándar (algoritmo de Acklam), para ZR a partir de la confiabilidad.
+function pvInvNorm(p){
+  const a=[-3.969683028665376e+01,2.209460984245205e+02,-2.759285104469687e+02,1.383577518672690e+02,-3.066479806614716e+01,2.506628277459239e+00],
+        b=[-5.447609879822406e+01,1.615858368580409e+02,-1.556989798598866e+02,6.680131188771972e+01,-1.328068155288572e+01],
+        c=[-7.784894002430293e-03,-3.223964580411365e-01,-2.400758277161838e+00,-2.549732539343734e+00,4.374664141464968e+00,2.938163982698783e+00],
+        d=[7.784695709041462e-03,3.224671290700398e-01,2.445134137142996e+00,3.754408661907416e+00];
+  const pl=0.02425; let q,x;
+  if(p<pl){ q=Math.sqrt(-2*Math.log(p)); x=(((((c[0]*q+c[1])*q+c[2])*q+c[3])*q+c[4])*q+c[5])/((((d[0]*q+d[1])*q+d[2])*q+d[3])*q+1); }
+  else if(p<=1-pl){ q=p-0.5; const t=q*q; x=(((((a[0]*t+a[1])*t+a[2])*t+a[3])*t+a[4])*t+a[5])*q/(((((b[0]*t+b[1])*t+b[2])*t+b[3])*t+b[4])*t+1); }
+  else { q=Math.sqrt(-2*Math.log(1-p)); x=-(((((c[0]*q+c[1])*q+c[2])*q+c[3])*q+c[4])*q+c[5])/((((d[0]*q+d[1])*q+d[2])*q+d[3])*q+1); }
+  return x;
+}
+// Ecuación de AASHTO 93 para pavimento rígido. D en pulgadas, Sc y Ec en psi, k en pci.
+function pvLogW18(D,p){
+  return p.ZR*p.S0+7.35*Math.log10(D+1)-0.06
+    +Math.log10(p.dPSI/(4.5-1.5))/(1+1.624e7/Math.pow(D+1,8.46))
+    +(4.22-0.32*p.pt)*Math.log10(p.Sc*p.Cd*(Math.pow(D,0.75)-1.132)/(215.63*p.J*(Math.pow(D,0.75)-18.42/Math.pow(p.Ec/p.k,0.25))));
+}
+function pvTransito(inp,r,h){
+  const T={filas:[]};
+  const n=Math.max(1,+inp.g7_periodo||20), nc=Math.max(0,+inp.g7_anios_const||0), i=(+inp.g7_tasa||0)/100;
+  let sc=0,so=0,vc=0,vo=0;
+  (inp.g7_veh||[]).forEach(v=>{ vc+=(+v.nc||0); vo+=(+v.no||0); });
+  (inp.g7_veh||[]).forEach(v=>{
+    const fc=+v.fc||0, a=+v.nc||0, b=+v.no||0, ec=a*fc, eo=b*fc; sc+=ec; so+=eo;
+    T.filas.push({nombre:v.nombre,fc:fc,nc:a,no:b,pc:vc>0?a/vc*100:0,po:vo>0?b/vo*100:0,ec:ec,eo:eo});
+  });
+  T.veh_c=vc; T.veh_o=vo; T.eeq_c_dia=sc; T.eeq_o_dia=so;
+  T.n=n; T.nc=nc; T.i=i; T.anio=+inp.g7_anio||new Date().getFullYear(); T.anio_dis=T.anio+n;
+  T.eeq_const=sc*365*nc;
+  T.eeq_o_anio=so*365;
+  T.GF=Math.abs(i)<1e-9?n:(Math.pow(1+i,n)-1)/i;
+  T.eeq_oper=T.eeq_o_anio*T.GF;
+  T.eeq_total=T.eeq_const+T.eeq_oper;
+  T.fd=+inp.g7_fd||1; T.fcarril=+inp.g7_fcarril||1;
+  T.W18_calc=T.eeq_total*T.fd*T.fcarril;
+  T.manual=+inp.g7_W18_manual>0;
+  T.W18=T.manual?+inp.g7_W18_manual:T.W18_calc;
+  // AASHTO 93
+  const A={};
+  A.R=Math.max(50,Math.min(99.9,+inp.g7_R||75)); A.ZR=-pvInvNorm(A.R/100);
+  A.S0=+inp.g7_S0||0.35; A.pi=+inp.g7_pi||4.5; A.pt=+inp.g7_pt||2.0; A.dPSI=A.pi-A.pt;
+  A.J=+inp.g7_J||3.8; A.Cd=+inp.g7_Cd||1.0;
+  A.MR=+inp.MR_esp>0?+inp.MR_esp:r.fctm*(1.6-h/1000)/0.0980665;      // kg/cm²; si no se especifica, flexotracción de EC2/TR-34
+  A.MR_esp=+inp.MR_esp>0;
+  A.Sc=A.MR*PV_KGCM2_PSI;
+  A.fc_psi=inp.fck/PV_PSI_MPA; A.Ec=57000*Math.sqrt(A.fc_psi);
+  A.k_kgcm3=+inp.g7_k_kgcm3>0?+inp.g7_k_kgcm3:inp.k/PV_KGCM3_NMM3; A.k=A.k_kgcm3/PV_PCI_KGCM3;
+  A.D=h/25.4;
+  const ok=D=>isFinite(pvLogW18(D,A));
+  A.W18_adm=ok(A.D)?Math.pow(10,pvLogW18(A.D,A)):0;
+  // espesor requerido por bisección
+  let lo=3,hi=40; const obj=Math.log10(Math.max(1,T.W18));
+  if(T.W18>0){ for(let it=0;it<80;it++){ const m=(lo+hi)/2; if(!ok(m)||pvLogW18(m,A)<obj)lo=m; else hi=m; } A.D_req=(lo+hi)/2; }
+  else A.D_req=0;
+  A.h_req=A.D_req*2.54;                 // cm
+  A.rat_h=A.h_req>0?(h/10)/A.h_req:null;
+  A.rat_W=T.W18>0?A.W18_adm/T.W18:null;
+  A.rat_W_calc=T.W18_calc>0?A.W18_adm/T.W18_calc:null;
+  T.aashto=A;
+  return T;
+}
+
+// Juntas de pavimento — ACI 330.2R-17, tabla de separación máxima según el espesor
+function pvJuntasACI330(h_cm){
+  return h_cm<10?240:h_cm<12.5?300:h_cm<15?380:450;   // cm (umbrales métricos de la tabla: 100, 125 y 150 mm)
+}
+
+// Punto único de entrada: lo llama calcularCp antes de devolver.
+function pvExtras(inp,r,h){
+  r.pav=!!(inp.g5_activa||inp.g7_activa);
+  if(inp.g8_activa){ try{ r.wk=pvWinkler(inp); }catch(e){ r.wk=null; } }
+  if(inp.g5_activa&&(+inp.g5_eje_t>0)){ try{ r.veh=pvVehiculo(inp,r,h); }catch(e){ r.veh=null; } }
+  if(inp.g6_activa){ try{ r.dov=pvDovelas(inp,r,h); }catch(e){ r.dov=null; } }
+  if(inp.g7_activa){ try{ r.tr=pvTransito(inp,r,h); }catch(e){ r.tr=null; } }
+  if(r.pav){ r.Lmax_330=pvJuntasACI330(inp.h_cm); r.Rat_jun330=r.Lmax/r.Lmax_330; }
+}
+
 // ── CALCULAR CP ───────────────────────────────────────────────────────────────
 function calcularCp(inp){
   const r={},h=inp.h_cm*10,fr=interpolarFrc(inp.dosis);
@@ -30282,6 +30612,7 @@ function calcularCp(inp){
   r.Rat_asp=r.Lmin>0?r.Lmax/r.Lmin:1;
   r.Rat_asp_norm=r.Rat_asp/1.5; // normalized for bar (100%=at limit)
   r.Rat_jun=r.Lmax/r.Lmax_ACI;
+  pvExtras(inp,r,h);   // bloques opcionales de pavimento (apagados por omisión)
   return r;
 }
 
@@ -30358,7 +30689,7 @@ const P={
 const TIPS={
   dosis_cp:'Mín. recomendado: 2.4 kg/m³ (industrial). Los valores fR1–fR4 se actualizan automáticamente con la dosificación.',
   h_cp:'Mín. 10 cm (ACI 360). Típico bodega industrial: 15–25 cm. Afecta: ℓ (radio rigidez), Mn, Mp y Lmáx de junta.',
-  k:'100 pci = 0.098 N/mm³. Subrasante CBR 30% Proctor Mod 95%: 0.054–0.108 N/mm³. Verificar con estudio de suelos.',
+  k:'1 kg/cm³ = 0.0098 N/mm³ (36 pci). Subrasante firme: 0.054–0.108 N/mm³. Para partir de la capacidad del terreno use el bloque «Winkler». Verificar con estudio de suelos.',
   v:'Para concreto: 0.15–0.20. Valor estándar TR-34 y EC2: 0.20.',
   borde:'Sin dovelas (borde libre): 0%. Con dovelas Diamond: 15–25%. Con varilla lisa #6: 20–35%.',
   esquina:'Generalmente igual o menor al borde. Con mecanismo de transferencia: 15%. Sin transferencia: 0%.',
@@ -30448,6 +30779,7 @@ const _findProj=id=>_listProjs().filter(function(p){return p.id===id;})[0]||null
 // (conserva id, fecha de creación y autor). Si no, crea uno nuevo al inicio de la lista.
 // Devuelve el id por el callback, para que la pantalla sepa cuál quedó abierto.
 const _saveProj=(name,mod,p,onDone,pid)=>{
+  p=JSON.parse(JSON.stringify(p));   // copia propia: los bloques nuevos traen listas dentro
   var a=window._fp54ProjCache||[];
   if(!window._fp54ProjCache) window._fp54ProjCache=a;
   var id=null;
@@ -30666,10 +30998,12 @@ function makeState(){
         fck:25,yc:1.5,gF_rack:1.2,gF_din:1.6,gF_udl:1.0,gF_ll:1.0,
         g1_activa:true,g1_P:45,g1_x:100,g1_y:100,g1_interior:true,g1_borde:true,g1_esquina:true,
         g2_activa:true,g2_Q:15,g2_d:500,g3_activa:true,g3_q:0.010,
-        g4_activa:true,g4_W:20,g4_Ac:3140,g4_A:965,g4_interior:true,g4_dual:true,g4_borde:true},
+        g4_activa:true,g4_W:20,g4_Ac:3140,g4_A:965,g4_interior:true,g4_dual:true,g4_borde:true,
+        ...pvDefaults()},
     ep:{nombre:'Proyecto Entrepiso',referencia:'',cliente:'Cliente S.A.',elaborado_por:'CONCRE',fecha:'2026',
         dosis:2.5,h_cm:12.5,L:1.8,fck:25,yc:1.5,ys:1.15,CP:305,CT:500,gFp:1.35,gFv:1.5,
-        combina_malla:false,Fy:480,As:212.18,d_malla:95},
+        combina_malla:false,Fy:480,As:212.18,d_malla:95,
+        informe_tipo:'detallado',asunto:'',atencion:'',cc:'',ubicacion:'',descripcion:'',profesional:''},
   };
 }
 
@@ -30752,11 +31086,12 @@ function plotGauges(gaugeList,title,divId){
   const cols=Math.min(gaugeList.length,4),rows=Math.ceil(gaugeList.length/cols);
   const traces=gaugeList.map((g,i)=>{
     const ok=g.is_cap?g.ratio>=1:g.ratio<=1,warn=g.is_cap?(g.ratio>=0.85&&g.ratio<1):(g.ratio>1&&g.ratio<=1.15);
-    const col=ok?P.verde:warn?P.naranjo:P.rojo;
+    const det=!!g.detalle&&!ok;
+    const col=ok?P.verde:(warn||det)?P.naranjo:P.rojo;
     const pct=g.is_cap?(g.ratio>0?Math.min((1/g.ratio)*100,200):200):Math.min(g.ratio*100,200);
     return{type:'indicator',mode:'gauge+number',value:pct,
       number:{suffix:'%',font:{size:18,color:col},valueformat:'.0f'},
-      title:{text:`${g.label.replace(/\n/g,'<br>')}<br><span style="font-size:calc(10px*var(--fs,1));color:${col};font-weight:bold">${ok?'✔ CUMPLE':warn?'⚠ REVISAR':'✘ NO CUMPLE'}</span>`,font:{size:9,color:P.gris}},
+      title:{text:`${g.label.replace(/\n/g,'<br>')}<br><span style="font-size:calc(10px*var(--fs,1));color:${col};font-weight:bold">${ok?'✔ CUMPLE':det?'! REQUIERE DETALLE':warn?'⚠ REVISAR':'✘ NO CUMPLE'}</span>`,font:{size:9,color:P.gris}},
       gauge:{axis:{range:[0,200],tickvals:[0,50,100,150,200],ticktext:['0%','50%','100%','150%','200%'],tickfont:{size:8}},
         bar:{color:col,thickness:0.28},bgcolor:P.blanco,borderwidth:1.5,bordercolor:'#DDD',
         steps:[{range:[0,100],color:'rgba(39,174,96,0.12)'},{range:[100,200],color:'rgba(200,16,46,0.08)'}],
@@ -30774,9 +31109,9 @@ function plotGauges(gaugeList,title,divId){
 function plotBarRatios(rowData,title,divId){
   if(typeof Plotly==='undefined'){ _plotlyLuego(plotBarRatios, arguments); return; }
   const labels=[],pcts=[],colors=[],texts=[],customs=[];
-  rowData.forEach(({label,ratio,is_cap})=>{
+  rowData.forEach(({label,ratio,is_cap,detalle})=>{
     const pct=is_cap?(ratio>0?Math.min((1/ratio)*100,200):200):Math.min(ratio*100,200);
-    const ok=is_cap?ratio>=1:ratio<=1,warn=is_cap?(ratio>=0.85&&ratio<1):(ratio>1&&ratio<=1.15);
+    const ok=is_cap?ratio>=1:ratio<=1,warn=(is_cap?(ratio>=0.85&&ratio<1):(ratio>1&&ratio<=1.15))||(!!detalle&&!ok);
     const col=ok?P.verde:warn?P.naranjo:P.rojo;
     labels.push(label);pcts.push(pct);colors.push(col);
     texts.push(`<b>${pct.toFixed(0)}%</b> ${ok?'✔':warn?'⚠':'✘'}`);
@@ -30790,7 +31125,7 @@ function plotBarRatios(rowData,title,divId){
   ],{
     paper_bgcolor:P.blanco,plot_bgcolor:P.blanco,barmode:'overlay',
     font:{family:'Arial',size:10,color:P.gris},
-    margin:{l:165,r:90,t:65,b:60},height:Math.max(220,rowData.length*44+90),
+    margin:{l:rowData.some(x=>String(x.label).length>24)?235:165,r:90,t:65,b:60},height:Math.max(220,rowData.length*44+90),
     title:{text:title,font:{size:12,color:P.gris},x:0.5},
     xaxis:{range:[0,220],title:{text:'% de Aprovechamiento  (< 100% = CUMPLE  |  > 100% = NO CUMPLE)',font:{size:9,color:P.grisl}},
       tickvals:[0,25,50,75,100,125,150,175,200],ticktext:['0%','25%','50%','75%','100%','125%','150%','175%','200%'],
@@ -30822,7 +31157,12 @@ function plotPuAl(r,inp,divId){
       marker:{size:14,color:P.rojo,symbol:'star',line:{color:'#fff',width:2}},
       text:[`  <b>${r.Pu_int.toFixed(1)} kN</b>`],textposition:'middle right',textfont:{size:11,color:P.rojo}});
   }
-  const Pd=inp.g1_P*inp.gF_rack;
+  // Sin carga de rack y con camión encendido, el punto y la demanda son los del camión.
+  const _vh=(!inp.g1_activa&&inp.g5_activa&&r.veh)?r.veh:null;
+  if(_vh) traces.push({x:[_vh.al],y:[_vh.Pu_int],mode:'markers+text',name:`Camión (a/ℓ=${_vh.al.toFixed(3)})`,
+      marker:{size:14,color:P.rojo,symbol:'star',line:{color:'#fff',width:2}},
+      text:[`  <b>${_vh.Pu_int.toFixed(1)} kN</b>`],textposition:'middle right',textfont:{size:11,color:P.rojo}});
+  const Pd=_vh?_vh.Pd:inp.g1_P*inp.gF_rack;
   Plotly.newPlot(divId,traces,{
     ..._layout(400),
     title:{text:'<b>Capacidad de la Losa vs Parámetro a/ℓ</b><br><span style="font-size:calc(9px*var(--fs,1));color:#939598">TR-34 §7.3 — Meyerhof / Losberg</span>',font:{size:12,color:P.gris},x:0.5},
@@ -31003,6 +31343,7 @@ function cpRows(r,inp){
   // Rat_asp normalized against limit 1.5
   rows.push({label:'Ratio Aspecto (÷1.5)',ratio:r.Rat_asp_norm,is_cap:false});
   rows.push({label:'Juntas vs ACI 360',ratio:r.Rat_jun,is_cap:false});
+  pvFilasResumen(r,inp).forEach(x=>rows.push(x));   // bloques opcionales: nada si están apagados
   return rows;
 }
 
@@ -31023,11 +31364,15 @@ function cpTable(r,inp){
   const rows=cpRows(r,inp);
   const tbl=_el('table',{class:'vt'});
   tbl.appendChild(_el('tr',{},[_el('th',{},'Verificación'),_el('th',{},'Norma'),_el('th',{},'Criterio'),_el('th',{},'Ratio'),_el('th',{},'Estado')]));
-  rows.forEach(({label,ratio,is_cap})=>{
-    const[norma,crit]=NORMAS_CP[label]||['',''];
+  rows.forEach((fila)=>{
+    const {label,ratio,is_cap}=fila;
+    const[n0,c0]=NORMAS_CP[label]||['',''];
+    const norma=fila.norma||n0, crit=fila.crit||c0;
     const tr=_el('tr');
+    // una fila «de detalle» (esquina libre) que no alcanza se marca en ámbar: pide un detalle constructivo
+    const estado=ratio===null?_el('span',{},'—'):(fila.detalle&&ratio<1?_el('span',{class:'b-warn'},['! REQUIERE DETALLE']):_badge(ratio,is_cap));
     tr.append(_el('td',{},[label]),_el('td',{style:'color:#939598;font-size:.76rem'},[norma]),_el('td',{style:'color:#939598;font-size:.76rem'},[crit]),
-      _el('td',{class:'val'},[ratio!==null?ratio.toFixed(3):'—']),_el('td',{},[ratio!==null?_badge(ratio,is_cap):_el('span',{},'—')]));
+      _el('td',{class:'val'},[ratio!==null?ratio.toFixed(3):'—']),_el('td',{},[estado]));
     tbl.appendChild(tr);
   });
   return tbl;
@@ -31075,14 +31420,626 @@ function epDataTable(r,inp){
 
 
 
+// ══════════════════════════════════════════════════════════════════════════════
+// INFORME — bloques opcionales (pavimento, dovelas, tránsito, Winkler) y memoria detallada
+// Todo el HTML se arma aquí con estilos en línea, para que sirva igual en la pantalla y
+// en la ventana de impresión.
+// ══════════════════════════════════════════════════════════════════════════════
+const PV_DOV_ACI=[
+  {hasta:15,  rango:'12,5–15 cm',  red:'Ø 19 mm (¾") × 36 cm a cada 30 cm', dia:'6 × 115 × 115 mm a cada 45 cm'},
+  {hasta:20,  rango:'17,5–20 cm',  red:'Ø 25 mm (1") × 41 cm a cada 30 cm', dia:'10 × 115 × 115 mm a cada 45 cm'},
+  {hasta:27.5,rango:'22,5–27,5 cm',red:'Ø 32 mm (1¼") × 46 cm a cada 30 cm',dia:'19 × 115 × 115 mm a cada 50 cm'},
+];
+const PV_CORTO={int:'Centro de losa',borde:'Borde libre',jctrl:'Junta aserrada',env:'Borde, huella de 1 llanta',eje:'Eje completo',grupo:'Dos ejes consecutivos',esq:'Esquina libre'};
+function pvNum(x,d){
+  if(x==null||!isFinite(x))return '—';
+  const s=(+x).toFixed(d==null?2:d), p=s.split('.');
+  p[0]=p[0].replace(/\B(?=(\d{3})+(?!\d))/g,' ');
+  return p.join('.');
+}
+function pvEsc(x){ return String(x==null?'':x).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
+
+// Filas que se suman a la tabla resumen cuando hay bloques encendidos.
+function pvFilasResumen(r,inp){
+  const rows=[];
+  if(inp.g5_activa&&r.veh){
+    r.veh.filas.forEach(x=>rows.push({label:'Camión · '+PV_CORTO[x.id],ratio:x.rat,is_cap:true,detalle:!!x.detalle,
+      norma:x.norma,crit:x.detalle?'Pu/Pd ≥ 1.0 solo si la esquina queda libre':'Pu/Pd ≥ 1.0'+(x.soloNorma?' (γ de norma)':'')}));
+    if(inp.g5_punz&&r.veh.pz) rows.push({label:'Camión · Punzonamiento',ratio:Math.max(r.veh.pz.uso_cara,r.veh.pz.uso_perim),is_cap:false,norma:'TR-34 §6.4 / EC2 §6.4',crit:'v/vRd ≤ 1.0'});
+  }
+  if(inp.g6_activa&&r.dov){
+    r.dov.alts.forEach((o,i)=>{
+      const et=(o.tipo==='placa'?'Placa ':'Ø')+(o.tipo==='placa'?o.t.toFixed(1)+' mm':o.d.toFixed(0)+' mm')+' @'+(o.sep/10).toFixed(0);
+      if(o.rat_j!=null) rows.push({label:'Junta con dovelas · '+et,ratio:o.rat_j,is_cap:true,norma:'TR-34 §7.9',crit:'Pu,junta/Pd ≥ 1.0'});
+      if(o.rat_fb!=null) rows.push({label:'Dovela · aplastamiento '+et,ratio:o.rat_fb,is_cap:true,norma:'Friberg / ACI 325',crit:'fb/σb ≥ 1.0'});
+      if(o.rat_F!=null) rows.push({label:'Dovela · capacidad '+et,ratio:o.rat_F,is_cap:true,norma:'TR-34 §6.5',crit:'Pdovela/F ≥ 1.0'});
+    });
+  }
+  if(inp.g7_activa&&r.tr&&r.tr.aashto.rat_h!=null) rows.push({label:'AASHTO 93 · espesor',ratio:r.tr.aashto.rat_h,is_cap:true,norma:'AASHTO 1993',crit:'h / h requerido ≥ 1.0'});
+  if(r.pav) rows.push({label:'Juntas vs ACI 330.2R',ratio:r.Rat_jun330,is_cap:false,norma:'ACI 330.2R-17',crit:'Lmáx ≤ '+r.Lmax_330+' cm'});
+  return rows;
+}
+
+// ── Piezas HTML ───────────────────────────────────────────────────────────────
+function pvHtml(inp,r){
+  const fs=n=>'calc('+n+'px*var(--fs,1))';
+  const td=(t,s)=>'<td style="padding:5px 8px;font-size:'+fs(9)+';border-bottom:1px solid #EEEEEE;'+(s||'')+'">'+t+'</td>';
+  const tdv=(t,s)=>td(t,'font-weight:700;text-align:right;font-family:\'Courier New\',monospace;'+(s||''));
+  const tdg=(t,s)=>td(t,'color:#6B6F73;font-size:'+fs(8.5)+';'+(s||''));
+  const row=function(){ return '<tr>'+Array.prototype.join.call(arguments,'')+'</tr>'; };
+  const th=t=>'<th style="background:#3D3D3D;color:#fff;padding:6px 8px;font-size:'+fs(8.5)+';text-align:left;font-weight:700;letter-spacing:.03em">'+t+'</th>';
+  const tbl=(cols,rows)=>'<table style="width:100%;border-collapse:collapse;margin-bottom:10px;page-break-inside:'+(rows.length>9?'auto':'avoid')+'"><tr>'+cols.map(th).join('')+'</tr>'+rows.join('')+'</table>';
+  const sub=t=>'<p style="font-size:'+fs(9.5)+';font-weight:700;color:#3D3D3D;margin:11px 0 4px;border-left:3px solid #C8102E;padding-left:8px">'+t+'</p>';
+  const par=t=>'<p style="font-size:'+fs(9)+';color:#3D3D3D;line-height:1.6;margin:4px 0 7px;text-align:justify">'+t+'</p>';
+  const nota=(ref,t,c)=>{ c=c||'#1B4E8A'; return '<div style="border-left:3px solid '+c+';background:'+c+'11;padding:6px 10px;border-radius:0 4px 4px 0;margin:8px 0;page-break-inside:avoid"><span style="font-size:'+fs(7.5)+';font-weight:800;color:'+c+';text-transform:uppercase;letter-spacing:.06em">'+ref+'</span><p style="font-size:'+fs(8.3)+';color:#3D3D3D;margin:2px 0 0;line-height:1.5">'+t+'</p></div>'; };
+  const sello=(ok,txt,det)=>{ const c=ok===true?'#1E6B3C':ok===false?'#C8102E':'#B9770E', b=ok===true?'#E8F5E9':ok===false?'#FFEBEE':'#FEF5E7';
+    return '<div style="display:flex;gap:10px;align-items:center;background:'+b+';border:1px solid '+c+'55;border-radius:6px;padding:7px 12px;margin:8px 0;page-break-inside:avoid"><div style="font-size:'+fs(15)+';font-weight:900;color:'+c+';line-height:1">'+(ok===true?'✔':ok===false?'✘':'!')+'</div><div><div style="font-size:'+fs(9.5)+';font-weight:800;color:'+c+'">'+txt+'</div>'+(det?'<div style="font-size:'+fs(8.3)+';color:#3D3D3D;margin-top:1px">'+det+'</div>':'')+'</div></div>'; };
+  const badge=(ok,det)=> ok?'<span style="background:#E8F5E9;color:#1E6B3C;padding:1px 8px;border-radius:8px;font-weight:700;font-size:'+fs(8)+';border:1px solid #A5D6A7;white-space:nowrap">✔ CUMPLE</span>'
+    : det?'<span style="background:#FEF5E7;color:#B9770E;padding:1px 8px;border-radius:8px;font-weight:700;font-size:'+fs(8)+';border:1px solid #F5CBA7;white-space:nowrap">! REQUIERE DETALLE</span>'
+    :'<span style="background:#FFEBEE;color:#C8102E;padding:1px 8px;border-radius:8px;font-weight:700;font-size:'+fs(8)+';border:1px solid #EF9A9A;white-space:nowrap">✘ NO CUMPLE</span>';
+  const fig=(svg,cap)=>'<div style="margin:6px 0 10px;page-break-inside:avoid">'+svg+'<p style="font-size:'+fs(7.5)+';color:#6B6F73;text-align:center;margin:3px 0 0;font-style:italic">'+cap+'</p></div>';
+  const figC=(svg,cap,ancho)=>'<div style="width:'+(ancho||'66%')+';margin:4px auto 10px">'+fig(svg,cap)+'</div>';
+  const dos=(a,b,prop)=>'<div style="display:grid;grid-template-columns:'+(prop||'1fr 1fr')+';gap:12px;align-items:start;margin-bottom:6px">'+'<div>'+a+'</div><div>'+b+'</div></div>';
+  const N=pvNum, h=inp.h_cm*10, kkg=inp.k/PV_KGCM3_NMM3;
+  const col=ok=>ok?'color:#1E8449':'color:#C8102E';
+  const out={};
+  const ST='font-family:Arial';
+
+  // ───────────── Figuras ─────────────
+  function svgPavimento(){
+    const base=(r.wk?r.wk.base_cm:0), hs=46, hb=base>0?Math.max(22,Math.min(46,base*2)):0, y0=34, w=330;
+    const dov=(inp.g6_activa&&r.dov&&r.dov.alts.length)?r.dov.alts[0]:null;
+    let s='<svg viewBox="0 0 '+w+' '+(y0+hs+hb+62)+'" xmlns="http://www.w3.org/2000/svg" style="width:100%;border:1px solid #E4E4E4;border-radius:4px;background:#FCFCFC">';
+    s+='<defs><pattern id="pvfib" width="9" height="9" patternUnits="userSpaceOnUse"><path d="M1 2l3 1M5 6l3-1M2 7l2-2" stroke="#C8102E" stroke-width=".7" opacity=".55"/></pattern>'
+      +'<pattern id="pvbase" width="12" height="12" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="2" fill="none" stroke="#8D8D8D" stroke-width=".7"/><circle cx="9" cy="8" r="2.4" fill="none" stroke="#8D8D8D" stroke-width=".7"/></pattern>'
+      +'<pattern id="pvsub" width="10" height="10" patternUnits="userSpaceOnUse"><path d="M0 10L10 0" stroke="#A98B6A" stroke-width=".8"/></pattern></defs>';
+    s+='<rect x="38" y="'+y0+'" width="262" height="'+hs+'" fill="#EDEDED" stroke="#58595B" stroke-width="1.3"/><rect x="38" y="'+y0+'" width="262" height="'+hs+'" fill="url(#pvfib)"/>';
+    // junta aserrada con dovela
+    s+='<line x1="169" y1="'+y0+'" x2="169" y2="'+(y0+hs/3)+'" stroke="#1A1A1A" stroke-width="2"/><path d="M169 '+(y0+hs/3)+'l-2 6 3 5-3 6 2 '+(hs*2/3-17)+'" fill="none" stroke="#1A1A1A" stroke-width=".7" stroke-dasharray="2,1.5"/>';
+    if(dov) s+='<rect x="133" y="'+(y0+hs/2-2)+'" width="72" height="4" fill="#1B4E8A"/><text x="212" y="'+(y0+hs/2+3)+'" font-size="6.5" fill="#1B4E8A" '+ST+'>dovela</text>';
+    if(hb) s+='<rect x="38" y="'+(y0+hs)+'" width="262" height="'+hb+'" fill="#F4F1EC" stroke="#8D8D8D" stroke-width="1"/><rect x="38" y="'+(y0+hs)+'" width="262" height="'+hb+'" fill="url(#pvbase)"/>';
+    s+='<rect x="38" y="'+(y0+hs+hb)+'" width="262" height="24" fill="url(#pvsub)" opacity=".8"/>';
+    // cotas
+    const cota=(y1,y2,t)=>'<line x1="26" y1="'+y1+'" x2="26" y2="'+y2+'" stroke="#C8102E" stroke-width="1"/><line x1="22" y1="'+y1+'" x2="30" y2="'+y1+'" stroke="#C8102E"/><line x1="22" y1="'+y2+'" x2="30" y2="'+y2+'" stroke="#C8102E"/><text x="18" y="'+((y1+y2)/2)+'" font-size="7.5" fill="#C8102E" font-weight="bold" text-anchor="middle" transform="rotate(-90,18,'+((y1+y2)/2)+')" '+ST+'>'+t+'</text>';
+    s+=cota(y0,y0+hs,inp.h_cm+' cm'); if(hb) s+=cota(y0+hs,y0+hs+hb,base+' cm');
+    s+='<text x="169" y="14" text-anchor="middle" font-size="8" font-weight="bold" fill="#3D3D3D" '+ST+'>Losa de concreto con Fibra Plus 54 mm · '+inp.dosis.toFixed(1)+' kg/m³</text>';
+    s+='<text x="169" y="25" text-anchor="middle" font-size="7" fill="#6B6F73" '+ST+'>'+(inp.MR_esp>0?'MR '+inp.MR_esp+' kg/cm² · ':'')+'fck '+(+inp.fck).toFixed(1)+' MPa · juntas a '+inp.Lx_cm+' × '+inp.Ly_cm+' cm</text>';
+    if(hb) s+='<text x="169" y="'+(y0+hs+hb/2+3)+'" text-anchor="middle" font-size="7.5" fill="#3D3D3D" font-weight="bold" '+ST+' style="paint-order:stroke" stroke="#F4F1EC" stroke-width="3">Base granular compactada</text>';
+    s+='<text x="169" y="'+(y0+hs+hb+38)+'" text-anchor="middle" font-size="7.5" fill="#6B5237" font-weight="bold" '+ST+'>Subrasante'+(r.wk?' · capacidad admisible '+r.wk.qa_t+' t/m²':'')+'</text>';
+    s+='<text x="169" y="'+(y0+hs+hb+50)+'" text-anchor="middle" font-size="7" fill="#6B6F73" '+ST+'>Coeficiente de Winkler de diseño k = '+kkg.toFixed(2)+' kg/cm³ ('+inp.k.toFixed(4)+' N/mm³)</text>';
+    return s+'</svg>';
+  }
+  function svgEje(v){
+    const w=330, x1=95, x2=235, d=v.dual?16:0;
+    let s='<svg viewBox="0 0 '+w+' 150" xmlns="http://www.w3.org/2000/svg" style="width:100%;border:1px solid #E4E4E4;border-radius:4px;background:#FCFCFC">';
+    s+='<defs><marker id="pvfl" markerWidth="7" markerHeight="7" refX="3.5" refY="6" orient="auto"><path d="M0 0L3.5 7L7 0z" fill="#C8102E"/></marker></defs>';
+    s+='<rect x="20" y="74" width="290" height="16" fill="#EDEDED" stroke="#58595B"/><line x1="'+(x1-d-4)+'" y1="52" x2="'+(x2+d+4)+'" y2="52" stroke="#58595B" stroke-width="3"/>';
+    const ll=(x)=>'<rect x="'+(x-6)+'" y="42" width="12" height="32" rx="3" fill="#3D3D3D"/><line x1="'+x+'" y1="14" x2="'+x+'" y2="38" stroke="#C8102E" stroke-width="1.4" marker-end="url(#pvfl)"/>';
+    (v.dual?[x1-d,x1+d,x2-d,x2+d]:[x1,x2]).forEach(x=>{ s+=ll(x); });
+    s+='<text x="'+x1+'" y="10" text-anchor="middle" font-size="7.5" font-weight="bold" fill="#C8102E" '+ST+'>'+N(v.Pset,0)+' kg'+(v.dual?' (2 × '+N(v.Pll,0)+')':'')+'</text>';
+    s+='<text x="'+x2+'" y="10" text-anchor="middle" font-size="7.5" font-weight="bold" fill="#C8102E" '+ST+'>'+N(v.Pset,0)+' kg</text>';
+    const cota=(xa,xb,y,t)=>'<line x1="'+xa+'" y1="'+y+'" x2="'+xb+'" y2="'+y+'" stroke="#1B4E8A"/><line x1="'+xa+'" y1="'+(y-3)+'" x2="'+xa+'" y2="'+(y+3)+'" stroke="#1B4E8A"/><line x1="'+xb+'" y1="'+(y-3)+'" x2="'+xb+'" y2="'+(y+3)+'" stroke="#1B4E8A"/><text x="'+((xa+xb)/2)+'" y="'+(y+10)+'" text-anchor="middle" font-size="7" fill="#1B4E8A" '+ST+'>'+t+'</text>';
+    if(v.dual) s+=cota(x1-d,x1+d,104,(v.sep/10).toFixed(0)+' cm');
+    s+=cota(x1,x2,124,(v.tw/10).toFixed(0)+' cm entre conjuntos');
+    s+='<text x="165" y="146" text-anchor="middle" font-size="7" fill="#6B6F73" '+ST+'>'+pvEsc(inp.g5_eje||'Eje')+' · '+N(inp.g5_eje_t,1)+' t en '+inp.g5_nll+' llantas · presión de inflado '+N(v.q,1)+' kg/cm²</text>';
+    return s+'</svg>';
+  }
+  function svgHuella(v){
+    const esc=Math.min(1.9*0.1, 120/(2*v.a1+v.sep+40)), R=v.a1*esc, S=v.sep*esc, cx=165, cy=62, Re=v.a*esc;
+    let s='<svg viewBox="0 0 330 150" xmlns="http://www.w3.org/2000/svg" style="width:100%;border:1px solid #E4E4E4;border-radius:4px;background:#FCFCFC">';
+    if(v.dual&&v.combinada){
+      s+='<rect x="'+(cx-S/2)+'" y="'+(cy-R)+'" width="'+S+'" height="'+(2*R)+'" fill="#C8102E" opacity=".16"/>';
+      s+='<circle cx="'+(cx-S/2)+'" cy="'+cy+'" r="'+R+'" fill="#C8102E" opacity=".30" stroke="#C8102E"/><circle cx="'+(cx+S/2)+'" cy="'+cy+'" r="'+R+'" fill="#C8102E" opacity=".30" stroke="#C8102E"/>';
+      s+='<circle cx="'+cx+'" cy="'+cy+'" r="'+Re+'" fill="none" stroke="#1B4E8A" stroke-width="1.2" stroke-dasharray="4,3"/>';
+      s+='<text x="'+cx+'" y="'+(cy+3)+'" text-anchor="middle" font-size="7" fill="#7A0B1D" font-weight="bold" '+ST+'>área entre llantas</text>';
+      s+='<text x="165" y="126" text-anchor="middle" font-size="7.5" fill="#1B4E8A" font-weight="bold" '+ST+'>Círculo equivalente: a = '+N(v.a,1)+' mm (área combinada '+N(v.Acomb/100,0)+' cm²)</text>';
+      s+='<text x="165" y="138" text-anchor="middle" font-size="7" fill="#6B6F73" '+ST+'>Cada llanta: '+N(v.Ac,0)+' cm², radio '+N(v.a1,1)+' mm · separación '+N(v.sep/10,0)+' cm ≤ 2h = '+N(v.dosH/10,0)+' cm</text>';
+    }else{
+      s+='<circle cx="'+cx+'" cy="'+cy+'" r="'+Math.max(14,R)+'" fill="#C8102E" opacity=".30" stroke="#C8102E"/>';
+      s+='<text x="165" y="126" text-anchor="middle" font-size="7.5" fill="#1B4E8A" font-weight="bold" '+ST+'>Huella de la llanta: a = '+N(v.a1,1)+' mm ('+N(v.Ac,0)+' cm²)</text>';
+      if(v.dual) s+='<text x="165" y="138" text-anchor="middle" font-size="7" fill="#6B6F73" '+ST+'>Separación '+N(v.sep/10,0)+' cm &gt; 2h = '+N(v.dosH/10,0)+' cm: se revisa como carga doble</text>';
+    }
+    return s+'</svg>';
+  }
+  function svgPosiciones(v){
+    const fila=id=>v.filas.filter(x=>x.id===id)[0];
+    let s='<svg viewBox="0 0 330 178" xmlns="http://www.w3.org/2000/svg" style="width:100%;border:1px solid #E4E4E4;border-radius:4px;background:#FCFCFC">';
+    s+='<rect x="30" y="20" width="270" height="136" fill="#F3F3F3" stroke="#58595B" stroke-width="1.6"/>';
+    s+='<line x1="165" y1="20" x2="165" y2="156" stroke="#1B4E8A" stroke-width="1.2" stroke-dasharray="6,3"/><line x1="30" y1="88" x2="300" y2="88" stroke="#1B4E8A" stroke-width="1.2" stroke-dasharray="6,3"/>';
+    s+='<text x="168" y="30" font-size="6.5" fill="#1B4E8A" '+ST+'>junta</text><text x="34" y="85" font-size="6.5" fill="#1B4E8A" '+ST+'>junta</text><text x="34" y="16" font-size="6.5" fill="#58595B" '+ST+'>borde libre del pavimento</text>';
+    const p=(x,y,n,t,f)=>{ if(!f)return ''; const ok=f.rat>=1; const c=ok?'#1E8449':(f.detalle?'#B9770E':'#C8102E');
+      return '<circle cx="'+x+'" cy="'+y+'" r="8" fill="'+c+'" opacity=".9"/><text x="'+x+'" y="'+(y+3)+'" text-anchor="middle" font-size="8" fill="#fff" font-weight="bold" '+ST+'>'+n+'</text><text x="'+(x+12)+'" y="'+(y-1)+'" font-size="7" fill="#3D3D3D" font-weight="bold" '+ST+'>'+t+'</text><text x="'+(x+12)+'" y="'+(y+8)+'" font-size="7" fill="'+c+'" font-weight="bold" '+ST+'>razón '+f.rat.toFixed(2)+'</text>'; };
+    s+=p(98,54,'1','Centro',fila('int'));
+    s+=p(232,24,'2','Borde libre',fila('borde'));
+    s+=p(165,122,'3','Junta',fila('jctrl'));
+    s+=p(36,150,'4','Esquina libre',fila('esq'));
+    s+='<text x="165" y="172" text-anchor="middle" font-size="7" fill="#6B6F73" '+ST+'>Ubicaciones de la carga revisadas. Donde dos juntas se cruzan rige la condición de junta (TR-34 §7.7).</text>';
+    return s+'</svg>';
+  }
+  function svgDovelas(o,D){
+    const w=330, n=Math.min(o.n,Math.ceil((D.tw+D.alcance)/o.sep)+1), x0=34, dx=(w-x0-14)/Math.max(1,n-1||1), fm=o.Fmax||1, yb=112;
+    let s='<svg viewBox="0 0 '+w+' 150" xmlns="http://www.w3.org/2000/svg" style="width:100%;border:1px solid #E4E4E4;border-radius:4px;background:#FCFCFC">';
+    s+='<line x1="'+x0+'" y1="'+yb+'" x2="'+(w-10)+'" y2="'+yb+'" stroke="#58595B"/>';
+    for(let j=0;j<n;j++){ const x=x0+j*dx, hh=o.F[j]/fm*70, esMax=Math.abs(o.F[j]-fm)<1e-6;
+      s+='<rect x="'+(x-Math.min(7,dx*0.32))+'" y="'+(yb-hh)+'" width="'+Math.min(14,dx*0.64)+'" height="'+hh+'" fill="'+(esMax?'#C8102E':'#8FA6BF')+'"/>';
+      if(o.F[j]>0) s+='<text x="'+x+'" y="'+(yb-hh-3)+'" text-anchor="middle" font-size="6" fill="'+(esMax?'#C8102E':'#3D3D3D')+'" '+(esMax?'font-weight="bold"':'')+' '+ST+'>'+N(o.F[j]/PV_G,0)+'</text>';
+      s+='<text x="'+x+'" y="'+(yb+9)+'" text-anchor="middle" font-size="6" fill="#6B6F73" '+ST+'>'+(j+1)+'</text>'; }
+    const flecha=(xmm,t)=>{ const x=x0+xmm/o.sep*dx; if(x>w-12)return ''; return '<line x1="'+x+'" y1="8" x2="'+x+'" y2="26" stroke="#C8102E" stroke-width="1.5"/><path d="M'+(x-3.5)+' 22L'+x+' 29L'+(x+3.5)+' 22z" fill="#C8102E"/><text x="'+(x+5)+'" y="14" font-size="7" fill="#C8102E" font-weight="bold" '+ST+'>'+t+'</text>'; };
+    s+=flecha(0,'A'); if(D.tw>0) s+=flecha(D.tw,'B');
+    s+='<text x="'+(w/2)+'" y="132" text-anchor="middle" font-size="7" fill="#3D3D3D" '+ST+'>Fuerza en cada dovela (kg) · dovelas numeradas desde el borde · separación '+(o.sep/10).toFixed(0)+' cm</text>';
+    s+='<text x="'+(w/2)+'" y="143" text-anchor="middle" font-size="7" fill="#6B6F73" '+ST+'>Cada carga se reparte hasta 1.8·ℓ = '+N(D.alcance/10,0)+' cm · dovela más cargada: '+N(o.Fmax/PV_G,0)+' kg</text>';
+    return s+'</svg>';
+  }
+  function svgAashto(T,A){
+    const w=330,hh=170,x0=44,x1=316,y0=20,y1=132, hmin=Math.max(10,Math.floor(Math.min(inp.h_cm,A.h_req)-5)), hmax=Math.ceil(Math.max(inp.h_cm,A.h_req)+6);
+    const pts=[]; for(let c=hmin;c<=hmax;c+=0.25){ const lw=pvLogW18(c/2.54,A); if(isFinite(lw)) pts.push([c,lw]); }
+    if(!pts.length) return '';
+    const lmin=Math.min.apply(null,pts.map(p=>p[1])), lmax=Math.max.apply(null,pts.map(p=>p[1]));
+    const X=c=>x0+(c-hmin)/(hmax-hmin)*(x1-x0), Y=l=>y1-(l-lmin)/(lmax-lmin||1)*(y1-y0);
+    let s='<svg viewBox="0 0 '+w+' '+hh+'" xmlns="http://www.w3.org/2000/svg" style="width:100%;border:1px solid #E4E4E4;border-radius:4px;background:#FCFCFC">';
+    s+='<line x1="'+x0+'" y1="'+y1+'" x2="'+x1+'" y2="'+y1+'" stroke="#58595B"/><line x1="'+x0+'" y1="'+y0+'" x2="'+x0+'" y2="'+y1+'" stroke="#58595B"/>';
+    for(let c=Math.ceil(hmin/2)*2;c<=hmax;c+=2) s+='<line x1="'+X(c)+'" y1="'+y1+'" x2="'+X(c)+'" y2="'+(y1+3)+'" stroke="#58595B"/><text x="'+X(c)+'" y="'+(y1+11)+'" text-anchor="middle" font-size="6.5" fill="#6B6F73" '+ST+'>'+c+'</text>';
+    for(let e=Math.ceil(lmin);e<=lmax;e++){ s+='<line x1="'+x0+'" y1="'+Y(e)+'" x2="'+x1+'" y2="'+Y(e)+'" stroke="#E6E6E6"/><text x="'+(x0-4)+'" y="'+(Y(e)+2)+'" text-anchor="end" font-size="6.5" fill="#6B6F73" '+ST+'>10'+String(e).split('').map(d=>'⁰¹²³⁴⁵⁶⁷⁸⁹'[+d]).join('')+'</text>'; }
+    s+='<polyline fill="none" stroke="#3D3D3D" stroke-width="1.6" points="'+pts.map(p=>X(p[0]).toFixed(1)+','+Y(p[1]).toFixed(1)).join(' ')+'"/>';
+    const lw=Math.log10(Math.max(1,T.W18));
+    if(lw>=lmin&&lw<=lmax){ s+='<line x1="'+x0+'" y1="'+Y(lw)+'" x2="'+X(A.h_req)+'" y2="'+Y(lw)+'" stroke="#C8102E" stroke-dasharray="4,3"/><line x1="'+X(A.h_req)+'" y1="'+Y(lw)+'" x2="'+X(A.h_req)+'" y2="'+y1+'" stroke="#C8102E" stroke-dasharray="4,3"/>';
+      s+='<circle cx="'+X(A.h_req)+'" cy="'+Y(lw)+'" r="3.2" fill="#C8102E"/><text x="'+(X(A.h_req)-5)+'" y="'+(Y(lw)-5)+'" text-anchor="end" font-size="7" fill="#C8102E" font-weight="bold" '+ST+'>requerido '+A.h_req.toFixed(1)+' cm</text>'; }
+    const la=Math.log10(Math.max(1,A.W18_adm));
+    s+='<circle cx="'+X(inp.h_cm)+'" cy="'+Y(la)+'" r="3.6" fill="#1E8449"/><text x="'+(X(inp.h_cm)+6)+'" y="'+(Y(la)+3)+'" font-size="7" fill="#1E8449" font-weight="bold" '+ST+'>losa de '+inp.h_cm+' cm: '+N(A.W18_adm,0)+' ejes</text>';
+    s+='<text x="'+((x0+x1)/2)+'" y="'+(hh-14)+'" text-anchor="middle" font-size="7" fill="#3D3D3D" '+ST+'>Espesor de losa (cm)</text><text x="10" y="'+((y0+y1)/2)+'" text-anchor="middle" font-size="7" fill="#3D3D3D" transform="rotate(-90,10,'+((y0+y1)/2)+')" '+ST+'>Ejes equivalentes admisibles W18</text>';
+    s+='<text x="'+((x0+x1)/2)+'" y="'+(hh-4)+'" text-anchor="middle" font-size="6.8" fill="#6B6F73" '+ST+'>Curva de AASHTO 93 para los parámetros del proyecto · demanda de diseño '+N(T.W18,0)+' ejes</text>';
+    return s+'</svg>';
+  }
+  function svgWinkler(w){
+    const vals=[['Subrasante sola',w.ks,'#A98B6A'],['Conjunto base + subrasante',w.kc,'#8D8D8D'],['Adoptado para el diseño',w.k_uso,'#C8102E']], mx=Math.max(w.ks,w.kc,w.k_uso)*1.18||1;
+    let s='<svg viewBox="0 0 330 104" xmlns="http://www.w3.org/2000/svg" style="width:100%;border:1px solid #E4E4E4;border-radius:4px;background:#FCFCFC">';
+    vals.forEach((v,i)=>{ const y=14+i*27, L=v[1]/mx*180;
+      s+='<text x="126" y="'+(y+11)+'" text-anchor="end" font-size="7.5" fill="#3D3D3D" '+ST+'>'+v[0]+'</text><rect x="132" y="'+y+'" width="'+L+'" height="16" fill="'+v[2]+'" opacity="'+(i===2?1:.75)+'" rx="2"/><text x="'+(137+L)+'" y="'+(y+11)+'" font-size="8" font-weight="bold" fill="'+v[2]+'" '+ST+'>'+v[1].toFixed(2)+'</text>'; });
+    s+='<text x="165" y="98" text-anchor="middle" font-size="7" fill="#6B6F73" '+ST+'>Coeficiente de Winkler k en kg/cm³</text>';
+    return s+'</svg>';
+  }
+  out.svgPavimento=svgPavimento;
+
+  // ───────────── g8 · Winkler ─────────────
+  if(inp.g8_activa&&r.wk){
+    const w=r.wk; let t='';
+    t+=par('El terreno se representa con el modelo de Winkler: un conjunto de resortes cuya rigidez es el coeficiente de balasto <b>k</b>. Se parte de la capacidad de soporte admisible de la subrasante, se obtiene el k de la subrasante con la correlación de Bowles y luego se considera la mejora que aporta la base granular.');
+    t+=(
+      tbl(['Paso','Cálculo','Valor','Unidad'],[
+        row(td('Capacidad admisible de la subrasante, q<sub>a</sub>'),tdg('Dato del estudio o de pruebas en sitio'),tdv(N(w.qa_t,1)),td('t/m²')),
+        row(td('q<sub>a</sub> en kPa'),tdg(N(w.qa_t,1)+' × 9.81'),tdv(N(w.qa_kPa,1)),td('kPa')),
+        row(td('Factor de seguridad del suelo, FS'),tdg('Con el que se obtuvo q<sub>a</sub>'),tdv(N(w.FS,1)),td('')),
+        row(td('k<sub>s</sub> = 40 · FS · q<sub>a</sub>'),tdg('40 × '+N(w.FS,1)+' × '+N(w.qa_kPa,1)),tdv(N(w.ks_kNm3,0)),td('kN/m³')),
+        row(td('k de la subrasante'),tdg(N(w.ks_kNm3,0)+' kN/m³'),tdv(N(w.ks,2)),td('kg/cm³ ('+N(w.ks_pci,0)+' pci)')),
+        row(td('Base granular'),tdg('Espesor compactado'),tdv(N(w.base_cm,0)),td('cm')),
+        row(td('k del conjunto base + subrasante'),tdg('Tabla PCA, interpolada'),tdv(N(w.kc,2)),td('kg/cm³ ('+N(w.kc_pci,0)+' pci)')),
+        row(td('<b>k adoptado para el diseño</b>'),tdg(w.conservador?'Menor o igual al calculado':'Mayor al estimado'),tdv('<b>'+N(w.k_uso,2)+'</b>',col(w.conservador)),td('kg/cm³ ('+N(w.k_uso_pci,0)+' pci)')),
+      ])
+      +figC(svgWinkler(w),'Fig. 0 — Coeficiente de Winkler: subrasante, conjunto con la base y valor de diseño','58%'));
+    t+=sello(w.conservador?true:null,w.conservador?'El valor de diseño ('+N(w.k_uso,2)+' kg/cm³) no supera el estimado ('+N(w.kc,2)+' kg/cm³): criterio conservador.':'El valor de diseño ('+N(w.k_uso,2)+' kg/cm³) supera el estimado ('+N(w.kc,2)+' kg/cm³).',
+      w.conservador?'Un k menor da un radio de rigidez mayor y capacidades de borde y esquina más bajas.':'Debe respaldarse con un ensayo de placa (ASTM D1196) antes de construir.');
+    t+=nota('Bowles — Foundation Analysis and Design','k<sub>s</sub> = 40 · FS · q<sub>a</sub> (kN/m³, con q<sub>a</sub> en kPa). Supone que la capacidad última se alcanza con un asentamiento de 25 mm; es una correlación de uso general y da un valor prudente.')
+      +nota('PCA — efecto de una base granular sin tratar','El k del conjunto se toma de la tabla de la Portland Cement Association según el k de la subrasante y el espesor de la base. Se recomienda confirmar el valor en obra con ensayo de placa (ASTM D1196) o CBR.');
+    out.winkler=t;
+  }
+
+  // ───────────── g5 · Vehículo ─────────────
+  if(inp.g5_activa&&r.veh){
+    const v=r.veh; let t='';
+    const cat=PV_VEHICULOS[inp.g5_veh]||null;
+    t+=par('La losa se verifica para el eje más cargado del vehículo de diseño. Cada conjunto de llantas se convierte en una carga sobre un área de contacto circular, igual a la carga de la llanta dividida entre la presión de inflado.');
+    t+=(
+      tbl(['Dato','Valor','Unidad'],[
+        row(td('Vehículo de diseño'),tdv(pvEsc(inp.g5_veh||'—')),tdg(cat?pvEsc(cat.nombre):'')),
+        row(td('Peso total cargado'),tdv(N(inp.g5_peso_t,1)),td('t')),
+        row(td('Eje de diseño'),td('<b>'+pvEsc(inp.g5_eje||'—')+'</b>','text-align:right'),td('')),
+        row(td('Carga del eje o grupo de ejes'),tdv(N(inp.g5_eje_t,1)),td('t')),
+        row(td('Llantas en el grupo'),tdv(String(inp.g5_nll)),td(v.dual?'llanta doble':'llanta sencilla')),
+        row(td('Carga real por llanta'),tdv(N(v.Pll,0)),td('kg')),
+        row(td('Presión de inflado'),tdv(N(v.q,2)),td('kg/cm²')),
+        row(td('Área de contacto por llanta = P / q'),tdv(N(v.Ac,0)),td('cm²')),
+        row(td('Radio de contacto por llanta'),tdv(N(v.a1,1)),td('mm')),
+      ].concat(v.dual?[
+        row(td('Separación entre llantas del par'),tdv(N(v.sep/10,0)),td('cm')),
+        row(td('2h (dos veces el espesor)'),tdv(N(v.dosH/10,0)),td('cm')),
+        row(td(v.combinada?'<b>El par actúa como una sola carga</b>':'<b>El par se revisa como carga doble</b>'),tdv(v.combinada?'sí':'no'),tdg('TR-34 §7.8.2')),
+      ]:[]).concat([
+        row(td('Carga de servicio del conjunto'),tdv(N(v.Pset,0)),td('kg ('+N(v.Pserv,1)+' kN)')),
+        row(td('Radio de contacto de cálculo, a'),tdv(N(v.a,1)),td('mm · a/ℓ = '+v.al.toFixed(3))),
+      ]))
+      +dos(fig(svgEje(v),'Fig. 0 — Esquema de carga del eje de diseño'),fig(svgHuella(v),'Fig. 0 — Área de contacto de cálculo')));
+    t+=sub('Factores de carga');
+    t+=tbl(['Factor','Valor','Carga de diseño del conjunto','Origen'],[
+      row(td('Dinámico, γ<sub>din</sub>'),tdv(N(v.gdin,2)),tdv(N(v.Pd_n,2)+' kN'),tdg('TR-34 4ª ed.: 1.6 para cargas dinámicas')),
+      row(td('Frenado, aceleración y giro, γ<sub>fr</sub>'),tdv(N(v.gfren,2)),td(''),tdg('Factor adicional conservador (TR-34 lo indica para puntos de frenado o giro)')),
+      row(td('<b>Total, γ = γ<sub>din</sub> · γ<sub>fr</sub></b>'),tdv('<b>'+N(v.gama,2)+'</b>'),tdv('<b>'+N(v.Pd,2)+' kN</b>'),tdg(N(v.Pset,0)+' kg × '+N(v.gama,2)+' = '+N(v.Pset*v.gama,0)+' kg')),
+    ]);
+    out.vehiculo=t;
+
+    // ── flexión
+    let f='';
+    f+=par('Se usa el método de líneas de rotura de TR-34 (Meyerhof). <b>M<sub>n</sub></b> es el momento que resiste el concreto antes de fisurarse y <b>M<sub>p</sub></b> el que aporta la fibra después de la fisura. Cada ubicación tiene dos expresiones, para a/ℓ = 0 y para a/ℓ ≥ 0.2, y se interpola entre ellas. La demanda se muestra con el factor total (γ = '+N(v.gama,2)+') y, como referencia, con el factor de norma (γ = '+N(v.gdin,2)+').');
+    const M=(r.Mp+r.Mn)/1000, Mn=r.Mn/1000;
+    const lim=(id)=>{ const a=id==='env'?v.a1:v.a, e=r.ell;
+      if(id==='int')  return [2*Math.PI*M, 4*Math.PI*M/(1-a/(3*e)),'2π(M<sub>p</sub>+M<sub>n</sub>)','4π(M<sub>p</sub>+M<sub>n</sub>) / (1 − a/3ℓ)'];
+      if(id==='borde'||id==='env') return [Math.PI*M/2+2*Mn,(Math.PI*M+4*Mn)/(1-2*a/(3*e)),'π(M<sub>p</sub>+M<sub>n</sub>)/2 + 2M<sub>n</sub>','[π(M<sub>p</sub>+M<sub>n</sub>) + 4M<sub>n</sub>] / (1 − 2a/3ℓ)'];
+      if(id==='esq')  return [2*Mn,4*Mn/(1-a/e),'2M<sub>n</sub>','4M<sub>n</sub> / (1 − a/ℓ)'];
+      return null; };
+    const desar=[];
+    v.filas.forEach(x=>{ const L=lim(x.id); if(!L)return; const a=x.id==='env'?v.a1:v.a;
+      desar.push(row(td('<b>'+x.label+'</b>'),tdg(L[2]),tdv(N(L[0],2)),tdg(L[3]),tdv(N(L[1],2)),tdv((a/r.ell).toFixed(3)),tdv('<b>'+N(x.Pu,2)+'</b>'))); });
+    if(desar.length) f+=sub('Capacidad última por ubicación (kN)')+tbl(['Ubicación','Expresión a/ℓ = 0','P<sub>u</sub>','Expresión a/ℓ ≥ 0.2','P<sub>u</sub>','a/ℓ','P<sub>u</sub> de cálculo'],desar);
+    const otros=v.filas.filter(x=>x.id==='jctrl'||x.id==='eje'||x.id==='grupo');
+    if(otros.length){
+      f+=tbl(['Caso','Expresión','P<sub>u</sub> (kN)'],otros.map(x=>row(td('<b>'+x.label+'</b>'),
+        tdg(x.id==='jctrl'?'mín [ P<sub>u,borde</sub> / (1 − '+v.agg.toFixed(2)+') ; 2·P<sub>u,borde</sub> ; P<sub>u,centro</sub> ]'
+          :x.id==='eje'?'[4π/(1 − a/3ℓ) + 1.8·x/(ℓ − a/2)]·(M<sub>p</sub>+M<sub>n</sub>), con x = '+N(v.tw,0)+' mm'
+          :'[4π/(1 − a/3ℓ) + 1.8·(x+y)/(ℓ − a/2)]·(M<sub>p</sub>+M<sub>n</sub>), con x+y = '+N(v.tw+v.dejes,0)+' mm'),tdv('<b>'+N(x.Pu,2)+'</b>'))));
+    }
+    f+=sub('Comparación capacidad / demanda');
+    f+=(
+      tbl(['Ubicación de la carga','Norma','P<sub>u</sub> (kN)','P<sub>d</sub> (kN)','Razón','Razón con γ = '+N(v.gdin,2),'Estado'],
+        v.filas.map(x=>row(td(x.label),tdg(x.norma),tdv(N(x.Pu,1)),tdv(N(x.Pd,1)),tdv('<b>'+x.rat.toFixed(2)+'</b>',x.rat>=1?'color:#1E8449':(x.detalle?'color:#B9770E':'color:#C8102E')),tdv(x.rat_n.toFixed(2),col(x.rat_n>=1)),td(badge(x.rat>=1,x.detalle)))))
+      +figC(svgPosiciones(v),'Fig. 0 — Ubicaciones de carga y razón de cumplimiento','62%'));
+    const env=v.filas.filter(x=>x.id==='env')[0], bor=v.filas.filter(x=>x.id==='borde')[0], esq=v.filas.filter(x=>x.id==='esq')[0], gru=v.filas.filter(x=>x.id==='grupo')[0];
+    if(env&&bor) f+=nota('Sobre el borde libre','TR-34 §7.8.2 permite tratar dos cargas cuyos centros están a no más de 2h como una sola, sobre el área combinada: así la razón es <b>'+bor.rat.toFixed(2)+'</b>. Como envolvente conservadora se revisa además la carga completa del par sobre la huella de una sola llanta, lo que da <b>'+env.rat.toFixed(2)+'</b>. '+(env.rat>=1?'La losa cumple incluso con ese criterio.':'Con ese criterio extremo no se alcanza la unidad; rige el criterio de la norma.'),'#2E7D32');
+    if(gru) f+=nota('Sobre los ejes consecutivos','La revisión de cuatro conjuntos (dos ejes seguidos) usa solo el factor dinámico de norma: el frenado traslada carga de unos ejes a otros, no la aumenta en todas las llantas a la vez.','#1B4E8A');
+    if(inp.g5_punz&&v.pz){
+      f+=sub('Punzonamiento bajo el conjunto de llantas');
+      f+=tbl(['Revisión','Solicitante','Resistente','Uso','Estado'],[
+        row(td('En la cara de la huella ('+N(v.hx,0)+' × '+N(v.hy,0)+' mm)'),tdv(v.pz.v_cara.toFixed(3)+' MPa'),tdv(v.pz.vMax.toFixed(3)+' MPa'),tdv((v.pz.uso_cara*100).toFixed(1)+' %'),td(badge(v.pz.uso_cara<=1))),
+        row(td('En el perímetro a 2d (d = 0.75h = '+N(v.pz.d,0)+' mm)'),tdv(v.pz.v_perim.toFixed(3)+' MPa'),tdv(v.pz.vRdc.toFixed(3)+' MPa'),tdv((v.pz.uso_perim*100).toFixed(1)+' %'),td(badge(v.pz.uso_perim<=1))),
+      ]);
+      f+=par('Resistencia sin aporte de la fibra, criterio de TR-34 para macrofibra sintética. No se descuenta la reacción del terreno bajo la carga, lo que deja el resultado del lado seguro.');
+    }
+    if(esq){
+      const okE=esq.rat>=1;
+      f+=sub('Esquina libre');
+      f+=par('La capacidad en esquina depende solo de M<sub>n</sub>: la fibra no aporta en ese mecanismo, de modo que subir la dosis no la cambia. TR-34 §7.7 indica que, donde dos juntas se cruzan y ambas transfieren carga, la capacidad es tan alta como la de una junta y no hace falta una revisión aparte. La fila «esquina libre» aplica entonces únicamente a esquinas sin ninguna transferencia: inicio y fin del pavimento, o encuentros con otra estructura mediante junta de aislamiento.');
+      if(okE) f+=sello(true,'La esquina libre cumple: razón '+esq.rat.toFixed(2)+'.','No se requiere detalle especial.');
+      else f+=sello(null,'Esquina libre: razón '+esq.rat.toFixed(2)+' con γ = '+N(v.gama,2)+(esq.rat_n>=1?' · cumple con el factor de norma γ = '+N(v.gdin,2)+' (razón '+esq.rat_n.toFixed(2)+').':' · razón '+esq.rat_n.toFixed(2)+' con el factor de norma.'),
+        'Recomendación para las esquinas que queden realmente libres y con tránsito de camiones: (a) dar transferencia de carga con dovelas en las dos juntas que forman la esquina, con lo que rige la condición de junta; o (b) engrosar el borde'+(v.h_esq?' a '+N(v.h_esq/10,1)+' cm':'')+' en una franja de al menos 1 m, con transición gradual. Las esquinas interiores del pavimento no requieren nada adicional.');
+    }
+    out.flexion=f;
+  }
+
+  // ───────────── g6 · Dovelas ─────────────
+  if(inp.g6_activa&&r.dov&&r.dov.alts.length){
+    const D=r.dov, v=r.veh; let t='';
+    t+=par('En la junta de construcción la carga pasa de una losa a la otra por medio de dovelas. Se revisan dos cosas: que el concreto alrededor de la dovela más cargada no se aplaste bajo cargas de servicio (método de Friberg, con el esfuerzo admisible de ACI 325), y cuánta carga pueden transferir las dovelas en estado último (TR-34 §6.5 y §7.9), para comprobar el borde de la losa en la junta.');
+    t+=tbl(['Dato','Valor','Unidad','Nota'],[
+      row(td('Carga de servicio del conjunto de llantas'),tdv(v?N(v.Pset,0):'—'),td('kg'),tdg('Sin factores')),
+      row(td('Factor de carga para la revisión de servicio'),tdv(N(D.fimp,2)),td(''),tdg('Factor de seguridad de carga')),
+      row(td('Carga de cálculo, P<sub>w</sub>'),tdv(N(D.Pw_kg,0)),td('kg'),tdg(N(D.Pw/1000,1)+' kN')),
+      row(td('Fracción que transfieren las dovelas'),tdv((D.lt*100).toFixed(0)),td('%'),tdg('Máximo teórico: 50 %')),
+      row(td('Abertura de la junta, z'),tdv(N(D.z,1)),td('mm'),tdg('')),
+      row(td('Módulo de soporte de la dovela, K'),tdv(N(D.K,0)),td('N/mm³'),tdg('≈ '+N(Math.round(D.K/0.00027145/1e5)*1e5,0)+' pci')),
+      row(td('Radio de rigidez relativa, ℓ'),tdv(N(D.ell,0)),td('mm'),tdg('El mismo del cálculo de la losa')),
+      row(td('Alcance del reparto, 1.8·ℓ'),tdv(N(D.alcance,0)),td('mm'),tdg('Distancia al momento negativo máximo')),
+      row(td('Dovelas efectivas en estado último, 0.9·ℓ a cada lado'),tdv(N(1.8*D.ell,0)),td('mm de junta'),tdg('TR-34 §7.9')),
+    ]);
+    D.alts.forEach((o,i)=>{
+      t+=sub('Alternativa '+(i+1)+' — '+o.desc);
+      const filas=[
+        row(td('Dovelas en el ancho de losa'),tdg('Primera a media separación del borde'),tdv(String(o.n)),td('')),
+        row(td('Dovelas efectivas para la carga A'),tdg('Σ (1 − x/1.8ℓ)'),tdv(N(o.sumA,2)),td('')),
+        row(td('Fuerza en la dovela más cargada, F'),tdg((D.lt*100).toFixed(0)+' % · P<sub>w</sub> / dovelas efectivas, más el aporte de B'),tdv('<b>'+N(o.Fmax/PV_G,0)+'</b>'),td('kg ('+N(o.Fmax/1000,2)+' kN)')),
+      ];
+      if(o.tipo==='redonda'){
+        filas.push(row(td('Inercia de la dovela, I = πd⁴/64'),tdg('d = '+N(o.d,1)+' mm'),tdv(N(o.I,0)),td('mm⁴')));
+        filas.push(row(td('Rigidez relativa, β = (K·d / 4·E·I)<sup>¼</sup>'),tdg('E = 200 000 MPa'),tdv(o.beta.toFixed(5)),td('1/mm')));
+        filas.push(row(td('Esfuerzo de aplastamiento, σ<sub>b</sub> = K·F·(2 + β·z) / (4·β³·E·I)'),tdg('Friberg'),tdv('<b>'+N(o.sb,2)+'</b>'),td('MPa ('+N(o.sb/PV_PSI_MPA,0)+' psi)')));
+        filas.push(row(td('Esfuerzo admisible, f<sub>b</sub> = (4 − d)/3 · f′c'),tdg('ACI 325; d en pulgadas'),tdv(N(o.fb,2)),td('MPa ('+N(o.fb/PV_PSI_MPA,0)+' psi)')));
+        filas.push(row(td('<b>Razón f<sub>b</sub> / σ<sub>b</sub></b>'),tdg('≥ 1.0'),tdv('<b>'+o.rat_fb.toFixed(2)+'</b>',col(o.rat_fb>=1)),td(badge(o.rat_fb>=1))));
+      }
+      const izq=tbl(['Reparto y servicio','Cálculo','Valor','Unidad'],filas);
+      t+=izq+figC(svgDovelas(o,D),'Fig. 0 — Reparto de la carga entre dovelas, alternativa '+(i+1),'70%');
+      const f2=[
+        row(td('Cortante del acero, P<sub>sh</sub>'),tdg(o.tipo==='redonda'?'0.6·f<sub>yd</sub>·0.9·A (Ec. 16)':'A·0.9·0.6·p<sub>y</sub> (Ec. 18)'),tdv(N(o.Psh,1)),td('kN')),
+        row(td('Aplastamiento y flexión, P<sub>máx</sub>'),tdg(o.tipo==='redonda'?'d²·√(f<sub>cd</sub>·f<sub>yd</sub>)·[√(1+α²) − α] (Ec. 17)':'0.5·[√(b₁² + c₁) − b₁] (Ec. 19)'),tdv(N(o.Pbb,1)),td('kN')),
+        row(td('Estallido del concreto, P<sub>est</sub>'),tdg('v<sub>Rd,c</sub>·u₁·d₁, con d₁ = '+N(o.d1,0)+' mm y u₁ = '+N(o.u1_ef,0)+' mm'+(o.solapa?' (perímetros traslapados)':'')),tdv(N(o.Pest,1)),td('kN')),
+        row(td('<b>Capacidad de diseño por dovela</b>'),tdg('La menor; gobierna '+o.gobierna),tdv('<b>'+N(o.Pdow,1)+'</b>'),td('kN')),
+        row(td('Dovela más cargada en servicio frente a su capacidad'),tdg('P<sub>dovela</sub> / F ≥ 1.0'),tdv('<b>'+(o.rat_F!=null?o.rat_F.toFixed(2):'—')+'</b>',col(o.rat_F>=1)),td(badge(o.rat_F>=1))),
+        row(td('Dovelas a plena capacidad'),tdg('2 × 0.9·ℓ / separación'),tdv(N(o.nef,2)),td('')),
+        row(td('Carga transferible por las dovelas, Y'),tdg(N(o.nef,2)+' × '+N(o.Pdow,1)),tdv(N(o.Y,1)),td('kN')),
+      ];
+      if(v&&o.Pu_jconst!=null){
+        f2.push(row(td('Capacidad del borde en la junta'),tdg('mín [ P<sub>u,borde</sub> + Y ; 2·P<sub>u,borde</sub> ; P<sub>u,centro</sub> ]'),tdv('<b>'+N(o.Pu_jconst,1)+'</b>'),td('kN')));
+        f2.push(row(td('<b>Razón en la junta de construcción</b>'),tdg('P<sub>u,junta</sub> / P<sub>d</sub>, con P<sub>d</sub> = '+N(v.Pd,1)+' kN'),tdv('<b>'+o.rat_j.toFixed(2)+'</b>',col(o.rat_j>=1)),td(badge(o.rat_j>=1))));
+      }
+      t+=tbl(['Estado último — TR-34 §6.5 y §7.9','Expresión','Valor','Unidad'],f2);
+    });
+    if(D.alts.length>1){
+      t+=sub('Comparación de alternativas');
+      t+=tbl(['Alternativa','Fuerza de servicio (kg)','Capacidad por dovela (kN)','Carga transferible Y (kN)','Aplastamiento f<sub>b</sub>/σ<sub>b</sub>','Razón en la junta','Estado'],
+        D.alts.map((o,i)=>{ const ok=(o.rat_j==null||o.rat_j>=1)&&(o.rat_fb==null||o.rat_fb>=1)&&(o.rat_F==null||o.rat_F>=1);
+          return row(td('<b>'+(i+1)+'.</b> '+o.desc),tdv(N(o.Fmax/PV_G,0)),tdv(N(o.Pdow,1)),tdv(N(o.Y,1)),tdv(o.rat_fb!=null?o.rat_fb.toFixed(2):'n. a.'),tdv(o.rat_j!=null?'<b>'+o.rat_j.toFixed(2)+'</b>':'—',col(o.rat_j==null||o.rat_j>=1)),td(badge(ok))); }));
+      const okA=o=>(o.rat_j==null||o.rat_j>=1)&&(o.rat_fb==null||o.rat_fb>=1)&&(o.rat_F==null||o.rat_F>=1);
+      const todas=D.alts.every(okA), sol=D.alts.map((o,i)=>o.solapa?(i+1):0).filter(Boolean);
+      let concl=todas?'Las '+D.alts.length+' alternativas cumplen.':'No todas las alternativas cumplen: ver la tabla.';
+      const conJ=D.alts.map((o,i)=>({i:i+1,o:o})).filter(x=>x.o.rat_j!=null&&okA(x.o)).sort((a,b)=>b.o.rat_j-a.o.rat_j);
+      if(conJ.length>1) concl+=' La de mayor razón en la junta es la '+conJ[0].i+' ('+conJ[0].o.rat_j.toFixed(2)+').';
+      let det='';
+      if(sol.length) det='En la alternativa '+sol.join(' y ')+' las dovelas quedan tan juntas que los perímetros de estallido del concreto se traslapan; por eso cada dovela rinde menos y una separación mayor resulta más favorable.';
+      t+=sello(todas?true:false,concl,det);
+    }
+    const aci=PV_DOV_ACI.filter(x=>inp.h_cm<=x.hasta)[0];
+    if(aci) t+=nota('ACI 360R-10 / ACI 302.1R — tabla de dovelas para juntas de construcción','Para losas de '+aci.rango+': dovela redonda lisa '+aci.red+', o placa de diamante de '+aci.dia+'. Las dovelas se colocan a media altura de la losa, alineadas y con un extremo libre para deslizar.','#2E7D32');
+    t+=nota('Referencias del método','Reparto entre dovelas y esfuerzo de aplastamiento: Friberg (1940) y Huang, <i>Pavement Analysis and Design</i>. Esfuerzo admisible: ACI 325. Capacidad última y transferencia en el borde: TR-34 4ª ed. §6.5 (Ec. 16 a 19), §6.5.3 y §7.9. El esfuerzo admisible ya trae su propio margen de seguridad, por lo que la revisión de aplastamiento se hace con cargas de servicio.');
+    out.dovelas=t;
+  }
+
+  // ───────────── g7 · Tránsito y AASHTO 93 ─────────────
+  if(inp.g7_activa&&r.tr){
+    const T=r.tr, A=T.aashto; let t='';
+    t+=par('El tránsito se expresa en ejes equivalentes de 8.2 t (EEQ o ESAL): cada tipo de vehículo se multiplica por su factor camión. El tránsito de construcción no lleva tasa de crecimiento; el de operación se proyecta al período de diseño.');
+    const hay=T.filas.filter(x=>x.nc>0||x.no>0);
+    const fil=(hay.length?hay:T.filas);
+    t+=tbl(['Tipo de vehículo','Factor camión','Construcción (veh/día)','EEQ/día','Operación (veh/día)','% del tránsito','EEQ/día'],
+      fil.map(x=>row(td(pvEsc(x.nombre)),tdv(x.fc.toFixed(3)),tdv(x.nc?N(x.nc,0):'—'),tdv(x.nc?N(x.ec,2):'—'),tdv(x.no?N(x.no,0):'—'),tdv(x.no?x.po.toFixed(1):'—'),tdv(x.no?N(x.eo,2):'—')))
+      .concat([row(td('<b>Totales diarios</b>'),td(''),tdv('<b>'+N(T.veh_c,0)+'</b>'),tdv('<b>'+N(T.eeq_c_dia,2)+'</b>'),tdv('<b>'+N(T.veh_o,0)+'</b>'),tdv('100.0'),tdv('<b>'+N(T.eeq_o_dia,2)+'</b>'))]));
+    if(hay.length&&hay.length<T.filas.length) t+='<p style="font-size:'+fs(7.8)+';color:#6B6F73;margin:-6px 0 8px">Se muestran solo los tipos de vehículo con tránsito. Factores camión según la hoja de tránsito del proyecto.</p>';
+    t+=tbl(['Resultado','Cálculo','Valor'],[
+      row(td('Años de construcción'),tdg(''),tdv(N(T.nc,0))),
+      row(td('EEQ del período de construcción'),tdg(N(T.eeq_c_dia,2)+' × 365 × '+N(T.nc,0)),tdv(N(T.eeq_const,0))),
+      row(td('EEQ de operación en el año actual ('+T.anio+')'),tdg(N(T.eeq_o_dia,2)+' × 365'),tdv(N(T.eeq_o_anio,0))),
+      row(td('Tasa de crecimiento anual'),tdg(''),tdv((T.i*100).toFixed(2)+' %')),
+      row(td('Período de diseño'),tdg('Año de diseño: '+T.anio_dis),tdv(N(T.n,0)+' años')),
+      row(td('Factor de crecimiento'),tdg(Math.abs(T.i)<1e-9?'Sin crecimiento: igual al período':'[(1+i)<sup>n</sup> − 1] / i'),tdv(N(T.GF,2))),
+      row(td('EEQ de operación en el período'),tdg(N(T.eeq_o_anio,0)+' × '+N(T.GF,2)),tdv(N(T.eeq_oper,0))),
+      row(td('EEQ totales, operación + construcción'),tdg(''),tdv(N(T.eeq_total,0))),
+      row(td('Factor direccional × factor carril'),tdg(''),tdv((T.fd*100).toFixed(0)+' % × '+T.fcarril.toFixed(2))),
+      row(td('EEQ en el carril de diseño, según la tabla'),tdg(N(T.eeq_total,0)+' × '+T.fd.toFixed(2)+' × '+T.fcarril.toFixed(2)),tdv(N(T.W18_calc,0))),
+    ].concat(T.manual?[row(td('<b>EEQ de diseño indicados por el diseñador del proyecto</b>'),tdg('Valor con el que se igualan las condiciones de diseño'),tdv('<b>'+N(T.W18,0)+'</b>'))]
+      :[row(td('<b>EEQ de diseño, W<sub>18</sub></b>'),tdg(''),tdv('<b>'+N(T.W18,0)+'</b>'))]));
+    out.transito=t;
+
+    let a='';
+    a+=par('Como segunda verificación, independiente de la anterior, se calcula el espesor que pide la guía AASHTO 1993 para pavimento rígido con el tránsito de diseño. Este método recoge el efecto de la repetición de cargas durante la vida útil.');
+    a+='<div style="background:#F6F6F6;border:1px solid #E4E4E4;border-radius:4px;padding:8px 10px;margin:6px 0 10px;font-size:'+fs(8.6)+';color:#1A1A1A;line-height:1.75;font-family:\'Cambria Math\',Cambria,Georgia,serif;page-break-inside:avoid">'
+      +'log<sub>10</sub> W<sub>18</sub> = Z<sub>R</sub>·S<sub>0</sub> + 7.35·log<sub>10</sub>(D + 1) − 0.06 + log<sub>10</sub>[ΔPSI / (4.5 − 1.5)] / [1 + 1.624×10<sup>7</sup> / (D + 1)<sup>8.46</sup>]<br>'
+      +'&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;+ (4.22 − 0.32·p<sub>t</sub>) · log<sub>10</sub>{ S′<sub>c</sub>·C<sub>d</sub>·(D<sup>0.75</sup> − 1.132) / [ 215.63·J·( D<sup>0.75</sup> − 18.42 / (E<sub>c</sub>/k)<sup>0.25</sup> ) ] }</div>';
+    a+=(
+      tbl(['Parámetro','Valor','Unidad','Nota'],[
+        row(td('Ejes de diseño, W<sub>18</sub>'),tdv(N(T.W18,0)),td('EEQ'),tdg(T.manual?'Dato del diseñador':'De la tabla de tránsito')),
+        row(td('Confiabilidad, R'),tdv(N(A.R,0)),td('%'),tdg('Z<sub>R</sub> = '+A.ZR.toFixed(3))),
+        row(td('Desviación estándar, S<sub>0</sub>'),tdv(N(A.S0,2)),td(''),tdg('Pavimento rígido: 0.30 a 0.40')),
+        row(td('Serviciabilidad inicial / final'),tdv(N(A.pi,1)+' / '+N(A.pt,1)),td(''),tdg('ΔPSI = '+N(A.dPSI,1))),
+        row(td('Módulo de ruptura, S′<sub>c</sub>'),tdv(N(A.MR,1)),td('kg/cm²'),tdg(N(A.Sc,0)+' psi'+(A.MR_esp?' · especificado':' · estimado'))),
+        row(td('Módulo de elasticidad, E<sub>c</sub>'),tdv(N(A.Ec,0)),td('psi'),tdg('57 000·√f′c, con f′c = '+N(A.fc_psi,0)+' psi')),
+        row(td('Coeficiente de transferencia de carga, J'),tdv(N(A.J,1)),td(''),tdg(A.J>=3.6?'Sin dovelas en juntas de control':'Con dovelas en las juntas')),
+        row(td('Coeficiente de drenaje, C<sub>d</sub>'),tdv(N(A.Cd,2)),td(''),tdg('')),
+        row(td('Módulo de reacción, k'),tdv(N(A.k_kgcm3,2)),td('kg/cm³'),tdg(N(A.k,0)+' pci')),
+        row(td('<b>Espesor requerido, D</b>'),tdv('<b>'+N(A.h_req,1)+'</b>',col(A.rat_h>=1)),td('cm'),tdg(N(A.D_req,2)+' in')),
+        row(td('<b>Espesor del proyecto</b>'),tdv('<b>'+N(inp.h_cm,1)+'</b>'),td('cm'),tdg('Razón '+(A.rat_h!=null?A.rat_h.toFixed(2):'—'))),
+        row(td('Ejes que admite la losa del proyecto'),tdv(N(A.W18_adm,0)),td('EEQ'),tdg((A.rat_W!=null?A.rat_W.toFixed(2):'—')+' veces la demanda')),
+      ])
+      +figC(svgAashto(T,A),'Fig. 0 — Ejes equivalentes admisibles según el espesor (AASHTO 93)','70%'));
+    a+=sello(A.rat_h>=1,A.rat_h>=1?'El espesor de '+N(inp.h_cm,1)+' cm cumple: AASHTO 93 requiere '+N(A.h_req,1)+' cm.':'El espesor de '+N(inp.h_cm,1)+' cm no alcanza: AASHTO 93 requiere '+N(A.h_req,1)+' cm.',
+      'La losa admite '+N(A.W18_adm,0)+' ejes equivalentes frente a '+N(T.W18,0)+' de diseño'+(T.manual?' ('+N(T.W18_calc,0)+' según la suma directa de la tabla, razón '+(A.rat_W_calc!=null?A.rat_W_calc.toFixed(2):'—')+')':'')+'.');
+    a+=nota('AASHTO — Guide for Design of Pavement Structures, 1993','El método no considera el aporte de la fibra después de la fisura; por eso se usa como comprobación del espesor y no para fijar la dosis. El valor de k es el del conjunto base–subrasante, como pide la guía.');
+    out.aashto=a;
+  }
+
+  // ───────────── Juntas de pavimento ─────────────
+  if(r.pav){
+    let j='';
+    j+=tbl(['Espesor de losa','Separación máxima entre juntas'],[
+      row(td('9 cm'),tdv('2.4 m')),row(td('10 a 11.5 cm'),tdv('3.0 m')),row(td('12.5 a 14 cm'),tdv('3.8 m')),row(td('15 cm o más'),tdv('4.5 m'))]);
+    const ok330=r.Rat_jun330<=1;
+    j+=sello(ok330,ok330?'Paños de '+inp.Lx_cm+' × '+inp.Ly_cm+' cm: dentro del máximo de '+r.Lmax_330+' cm para este espesor.':'Paños de '+inp.Lx_cm+' × '+inp.Ly_cm+' cm: superan el máximo de '+r.Lmax_330+' cm para este espesor.','ACI 330.2R-17, separación de juntas según el espesor. Relación largo/ancho del paño: '+r.Rat_asp.toFixed(2)+' (máximo 1.5).');
+    j+='<ul style="font-size:'+fs(8.8)+';color:#3D3D3D;line-height:1.7;margin:4px 0 8px;padding-left:16px">'
+      +'<li><b>Juntas de construcción:</b> con dovelas como dispositivo de transferencia de carga, a media altura de la losa, alineadas y con un extremo libre para deslizar.</li>'
+      +'<li><b>Juntas de control:</b> aserradas, con transferencia por trabazón de agregados. La fibra mantiene la fisura cerrada bajo la junta y ayuda a conservar esa trabazón.</li>'
+      +'<li><b>Corte:</b> ancho de 3 a 6 mm y profundidad mínima de un tercio del espesor ('+N(inp.h_cm/3,1)+' cm), tan pronto el concreto lo permita sin desprender agregado, normalmente entre 4 y 12 horas después del colado.</li>'
+      +'<li><b>Sello:</b> limpiar la junta y sellarla con un material aprobado para tránsito de vehículos.</li>'
+      +'<li><b>Forma de los paños:</b> lo más cuadrados posible y haciendo coincidir las juntas con las del cordón y caño.</li></ul>';
+    out.juntas=j;
+  }
+  out.helpers={td:td,tdv:tdv,tdg:tdg,row:row,tbl:tbl,sub:sub,par:par,nota:nota,sello:sello,badge:badge,fig:fig,dos:dos,fs:fs,col:col,N:N};
+  return out;
+}
+
+// ── MEMORIA DETALLADA: portada, presentación, resumen, criterio y composición ──
+function pvComponer(c){
+  const inp=c.inp, r=c.r, isCp=c.isCp, H=pvHtml(inp,r);
+  const h=H.helpers, fs=h.fs, N=h.N;
+  const tipo=(inp.informe_tipo==='tradicional')?'tradicional':'detallado';
+  const hayPav=isCp&&(inp.g5_activa||inp.g6_activa||inp.g7_activa||inp.g8_activa);
+  let nsec=0;
+  const SEC=t=>'<div style="background:linear-gradient(90deg,#C8102E,#A00D25);color:#fff;padding:6px 14px;font-size:'+fs(9.5)+';font-weight:800;margin:16px 0 7px;letter-spacing:.06em;border-radius:3px;page-break-after:avoid">'+t+'</div>';
+  const num=t=>(++nsec)+'. '+t;
+  const limpio=t=>String(t).replace(/^\d+\.\s*/,'');
+  const corte=clave=>{ const x=c.cortes.filter(k=>limpio(k.t).indexOf(clave)===0)[0]; return x&&x.html.trim()?x:null; };
+  const pon=(clave,titulo)=>{ const x=corte(clave); return x?SEC(num(titulo||limpio(x.t)))+x.html:''; };
+  const notas=c.cortes.filter(k=>/^NOTAS/.test(k.t))[0];
+  const esc=pvEsc;
+  const filasRes=isCp?cpRows(r,inp):[];
+  const okFila=x=>x.is_cap?x.ratio>=1:x.ratio<=1;
+
+  // ═══ INFORME TRADICIONAL ═══ (el de siempre; los bloques encendidos se intercalan)
+  if(tipo==='tradicional'){
+    let b=c.hdr;
+    if(!isCp){ c.cortes.forEach(k=>{ if(/^NOTAS/.test(k.t)) b+=SEC(k.t)+k.html; else b+=SEC(num(limpio(k.t)))+k.html; }); return pvFiguras(b); }
+    b+=pon('PARÁMETROS DE DISEÑO');
+    if(H.winkler) b+=SEC(num('COEFICIENTE DE WINKLER — CAPACIDAD DEL TERRENO Y BASE'))+H.winkler;
+    b+=pon('PROPIEDADES DEL HORMIGÓN');
+    b+=pon('CAPACIDAD DE SECCIÓN FRC');
+    { const x=c.cortes.filter(k=>limpio(k.t).indexOf('COMPROBACIONES DE FLEXIÓN')===0)[0];
+      if(x&&(x.html.trim()||!H.flexion)) b+=SEC(num(limpio(x.t)))+x.html; }
+    if(H.vehiculo) b+=SEC(num('VEHÍCULO DE DISEÑO — CAMIÓN'))+H.vehiculo;
+    if(H.flexion) b+=SEC(num('VERIFICACIÓN POR FLEXIÓN BAJO EL CAMIÓN — TR-34'))+H.flexion;
+    if(H.dovelas) b+=SEC(num('TRANSFERENCIA DE CARGA Y DOVELAS'))+H.dovelas;
+    if(H.transito) b+=SEC(num('TRÁNSITO DE DISEÑO — EJES EQUIVALENTES'))+H.transito;
+    if(H.aashto) b+=SEC(num('VERIFICACIÓN DEL ESPESOR — AASHTO 93'))+H.aashto;
+    b+=pon('VERIFICACIÓN DE JUNTAS');
+    if(H.juntas) b+=h.sub('Juntas de pavimento — ACI 330.2R-17')+H.juntas;
+    b+=pon('TABLA RESUMEN DE COMPROBACIONES');
+    b+=pon('GRÁFICOS');
+    if(notas) b+=SEC(notas.t)+notas.html;
+    return pvFiguras(b);
+  }
+
+  // ═══ MEMORIA DETALLADA ═══
+  const hoy=inp.fecha||String(new Date().getFullYear());
+  const logo=window.CONCRE_LOGO_B64?'<img src="data:image/png;base64,'+window.CONCRE_LOGO_B64+'" style="height:58px;display:block">'
+    :'<div style="font-size:'+fs(40)+';font-weight:900;color:#3D3D3D;letter-spacing:-2px;line-height:1">CON<span style="color:#C8102E">C</span>RE</div>';
+  const tituloDoc=isCp?(r.pav?'Memoria de cálculo de pavimento de concreto':'Memoria de cálculo de losa de concreto sobre terreno'):'Memoria de cálculo de entrepiso de concreto sobre lámina colaborante';
+  const subDoc='Refuerzo con macrofibra sintética estructural Fibra Plus 54 mm';
+  const normas=isCp?['TR-34 4ª ed.','EN 1992-1-1','EN 14651','ACI 360R-10'].concat(inp.g7_activa?['AASHTO 1993']:[]).concat(r.pav?['ACI 330.2R-17']:[]):['ANSI/SDI C1.0','EN 1992-1-1','EN 14651','TR-34 4ª ed.'];
+  const dato=(k,v)=>'<tr><td style="padding:6px 0;font-size:'+fs(9)+';color:#6B6F73;width:34%;border-bottom:1px solid #EEE">'+k+'</td><td style="padding:6px 0;font-size:'+fs(10.5)+';font-weight:700;color:#1A1A1A;border-bottom:1px solid #EEE">'+v+'</td></tr>';
+  let b='';
+  // ── Portada
+  b+='<div style="min-height:245mm;display:flex;flex-direction:column;page-break-after:always;break-after:page">'
+    +'<div style="display:flex;justify-content:space-between;align-items:flex-end;border-bottom:4px solid #C8102E;padding-bottom:12px">'+logo
+    +'<div style="text-align:right;font-size:'+fs(8)+';color:#6B6F73;line-height:1.6">Departamento técnico<br>Cédula jurídica 3-101-846556<br>San Miguel, Santo Domingo, Heredia<br>Tel. 8482-8482 / 8584-3352<br>servicioalcliente@concrecr.com · www.concrecr.com</div></div>'
+    +'<div style="flex:1;display:flex;flex-direction:column;justify-content:center;padding:26px 0">'
+    +'<div style="font-size:'+fs(9)+';font-weight:800;color:#C8102E;letter-spacing:.22em;text-transform:uppercase;margin-bottom:10px">Memoria de cálculo · '+esc(inp.referencia||c.refText||'')+'</div>'
+    +'<div style="font-size:'+fs(27)+';font-weight:900;color:#1A1A1A;line-height:1.12;letter-spacing:-.5px">'+tituloDoc+'</div>'
+    +'<div style="font-size:'+fs(14)+';font-weight:400;color:#3D3D3D;margin-top:10px">'+subDoc+'</div>'
+    +'<div style="width:70px;height:5px;background:#C8102E;margin:22px 0"></div>'
+    +'<div style="font-size:'+fs(19)+';font-weight:800;color:#C8102E">'+esc(inp.nombre||'Proyecto')+'</div>'
+    +(inp.ubicacion?'<div style="font-size:'+fs(10.5)+';color:#3D3D3D;margin-top:4px">'+esc(inp.ubicacion)+'</div>':'')
+    +'<table style="width:78%;border-collapse:collapse;margin-top:26px">'
+    +dato('Cliente',esc(inp.cliente||'—'))+(inp.atencion?dato('Atención',esc(inp.atencion)):'')
+    +dato('Elaborado por',esc(inp.elaborado_por||'CONCRE')+(inp.profesional?' · '+esc(inp.profesional):''))
+    +dato('Fecha',esc(hoy))+dato('Referencia',esc(inp.referencia||'—'))
+    +(isCp?dato('Solución verificada','Losa de '+N(inp.h_cm,1)+' cm · Fibra Plus 54 mm a '+inp.dosis.toFixed(1)+' kg/m³'+(inp.MR_esp>0?' · MR '+N(inp.MR_esp,0)+' kg/cm²':'')):dato('Solución verificada','Losa de '+N(inp.h_cm,1)+' cm · Fibra Plus 54 mm a '+inp.dosis.toFixed(1)+' kg/m³'))
+    +'</table></div>'
+    +'<div style="border-top:1px solid #DDD;padding-top:10px;display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span style="font-size:'+fs(8)+';color:#6B6F73;margin-right:4px">Normas y guías de referencia:</span>'
+    +normas.map(n=>'<span style="font-size:'+fs(8)+';font-weight:700;color:#3D3D3D;border:1px solid #CFCFCF;border-radius:10px;padding:2px 9px">'+n+'</span>').join('')+'</div></div>';
+  // encabezado corrido de las páginas interiores
+  b+=c.hdr;
+
+  // ── 1. Presentación
+  b+=SEC(num('PRESENTACIÓN'));
+  b+='<table style="width:100%;border-collapse:collapse;margin:2px 0 8px"><tr><td style="vertical-align:top;font-size:'+fs(9)+';color:#1A1A1A;line-height:1.7">'
+    +'<b>Asunto:</b> '+esc(inp.asunto||(tituloDoc+' — '+(inp.nombre||'')))+'<br><b>Empresa:</b> '+esc(inp.cliente||'—')
+    +(inp.atencion?'<br><b>Atención:</b> '+esc(inp.atencion):'')+(inp.cc?'<br><b>Copia a:</b> '+esc(inp.cc):'')+'</td>'
+    +'<td style="vertical-align:top;text-align:right;font-size:'+fs(9)+';color:#3D3D3D;white-space:nowrap">'+esc(hoy)+'</td></tr></table>';
+  b+=h.sub('Descripción general');
+  let desc='';
+  if(isCp){
+    desc='Esta memoria verifica '+(r.pav?'el pavimento rígido':'la losa sobre terreno')+' de <b>'+N(inp.h_cm,1)+' cm</b> de espesor, reforzada con la macrofibra sintética estructural <b>Fibra Plus 54 mm</b> dosificada a <b>'+inp.dosis.toFixed(1)+' kg/m³</b>. El concreto reforzado con fibra se caracteriza por sus resistencias residuales a flexión según EN 14651, y la fibra cumple EN 14889-2 y ASTM C1116. ';
+    if(inp.g5_activa&&r.veh) desc+='La losa se revisa bajo el eje más cargado de un vehículo '+esc(inp.g5_veh)+' de '+N(inp.g5_peso_t,1)+' t, con '+N(r.veh.Pll,0)+' kg por llanta, en el centro, en el borde, en las juntas y en la esquina, por el método de líneas de rotura de TR-34 4ª edición. ';
+    else desc+='La losa se revisa por el método de líneas de rotura de TR-34 4ª edición para las cargas indicadas, en el centro, en el borde y en la esquina. ';
+    if(inp.g8_activa&&r.wk) desc+='El apoyo se modela con un coeficiente de Winkler obtenido de la capacidad admisible del terreno ('+N(r.wk.qa_t,0)+' t/m²)'+(r.wk.base_cm>0?' y de la base granular de '+N(r.wk.base_cm,0)+' cm':'')+'. ';
+    if(inp.g6_activa&&r.dov) desc+='Se verifica la transferencia de carga en las juntas de construcción y las dovelas. ';
+    if(inp.g7_activa&&r.tr) desc+='Como comprobación independiente se calcula el espesor que pide AASHTO 93 para '+N(r.tr.W18,0)+' ejes equivalentes en un período de diseño de '+N(r.tr.n,0)+' años, con lo que queda cubierto el efecto de la repetición de cargas. ';
+  }else{
+    desc='Esta memoria verifica la losa de concreto de <b>'+N(inp.h_cm,1)+' cm</b> sobre lámina colaborante, con la macrofibra sintética estructural <b>Fibra Plus 54 mm</b> dosificada a <b>'+inp.dosis.toFixed(1)+' kg/m³</b> como refuerzo de temperatura y retracción. Se revisan la equivalencia con la malla electrosoldada, el cortante y la deflexión de servicio.';
+  }
+  b+=h.par(desc)+(inp.descripcion?h.par(esc(inp.descripcion)):'');
+  b+=h.par('<b>Cómo leer este documento.</b> Cada capítulo indica qué se revisa, con cuál norma, la fórmula, los valores usados y el resultado. La <b>razón</b> es la capacidad dividida entre la demanda: 1.00 o más significa que cumple. El capítulo siguiente resume todos los resultados en una sola tabla.');
+
+  // ── 2. Resumen de resultados
+  if(isCp){
+    b+=SEC(num('RESUMEN DE RESULTADOS'));
+    const cumple=filasRes.filter(x=>!x.detalle).every(okFila), det=filasRes.filter(x=>x.detalle&&!okFila(x));
+    b+=h.sello(cumple,cumple?'La solución cumple todas las verificaciones estructurales.':'Hay verificaciones que no cumplen: ver la tabla.',
+      'Losa de '+N(inp.h_cm,1)+' cm · Fibra Plus 54 mm a '+inp.dosis.toFixed(1)+' kg/m³'+(inp.MR_esp>0?' · MR '+N(inp.MR_esp,0)+' kg/cm²':'')+' · k = '+N(inp.k/PV_KGCM3_NMM3,2)+' kg/cm³ · juntas a '+inp.Lx_cm+' × '+inp.Ly_cm+' cm');
+    if(det.length) b+=h.sello(null,'Un punto requiere detalle constructivo: '+det.map(x=>x.label.replace('Camión · ','').toLowerCase()).join(', ')+'.','No afecta el interior del pavimento. La recomendación está en el capítulo de verificación por flexión.');
+    const barra=x=>{ const uso=x.is_cap?(x.ratio>0?1/x.ratio:2):x.ratio, ok=okFila(x), cc=ok?'#1E8449':(x.detalle?'#B9770E':'#C8102E');
+      return '<div style="position:relative;height:9px;background:#EDEDED;border-radius:5px;min-width:90px"><div style="position:absolute;left:0;top:0;height:9px;border-radius:5px;background:'+cc+';width:'+Math.min(100,uso*100).toFixed(0)+'%"></div></div>'; };
+    b+=h.tbl(['Verificación','Norma','Criterio','Razón','Uso de la capacidad','Estado'],filasRes.map(x=>{ const ok=okFila(x), nr=x.norma||(NORMAS_CP[x.label]||['',''])[0], cr=x.crit||(NORMAS_CP[x.label]||['',''])[1];
+      return h.row(h.td('<b>'+x.label+'</b>'),h.tdg(nr),h.tdg(cr),h.tdv('<b>'+x.ratio.toFixed(2)+'</b>',ok?'color:#1E8449':(x.detalle?'color:#B9770E':'color:#C8102E')),h.td(barra(x)),h.td(h.badge(ok,x.detalle))); }));
+    b+='<p style="font-size:'+fs(7.8)+';color:#6B6F73;margin:-4px 0 6px">«Uso de la capacidad» es la demanda como porcentaje de la capacidad: la barra llena indica el 100 %.</p>';
+  }
+
+  // ── 3. Información para el diseño
+  if(isCp){
+    b+=SEC(num('INFORMACIÓN PARA EL DISEÑO'));
+    const li=[];
+    li.push('<b>Espesor de losa:</b> '+N(inp.h_cm,1)+' cm.');
+    { const flex=r.fctm*(1.6-inp.h_cm*10/1000)*10.197;   // flexotracción media de EC2/TR-34, en kg/cm²
+      li.push('<b>Concreto:</b> '+(inp.MR_esp>0?'módulo de ruptura MR = '+N(inp.MR_esp,0)+' kg/cm² (mínimo); ':'')+'para el cálculo, f′c = '+N(inp.fck*10.197,0)+' kg/cm² ('+(+inp.fck).toFixed(1)+' MPa)'
+        +(inp.MR_esp>0?', cuya resistencia a flexotracción según EC2 y TR-34 es '+N(flex,1)+' kg/cm²'+(flex<=inp.MR_esp*1.05?', coherente con el MR especificado':' — <b>mayor que el MR especificado: revise la clase de concreto elegida</b>'):'')+'.'); }
+    li.push('<b>Refuerzo:</b> macrofibra sintética estructural Fibra Plus 54 mm, '+inp.dosis.toFixed(1)+' kg/m³.');
+    li.push('<b>Juntas:</b> paños de '+inp.Lx_cm+' × '+inp.Ly_cm+' cm.');
+    if(inp.g6_activa&&r.dov&&r.dov.alts.length) li.push('<b>Dovelas en juntas de construcción:</b> '+r.dov.alts.map(o=>o.desc.charAt(0).toLowerCase()+o.desc.slice(1)).join('; o ')+'.');
+    if(inp.g8_activa&&r.wk) li.push('<b>Terreno:</b> capacidad admisible de '+N(r.wk.qa_t,0)+' t/m²'+(r.wk.base_cm>0?'; base granular de '+N(r.wk.base_cm,0)+' cm':'')+'.');
+    li.push('<b>Coeficiente de Winkler de diseño:</b> k = '+N(inp.k/PV_KGCM3_NMM3,2)+' kg/cm³ ('+N(inp.k/PV_KGCM3_NMM3/PV_PCI_KGCM3,0)+' pci).');
+    if(inp.g5_activa&&r.veh) li.push('<b>Vehículo de diseño:</b> '+esc(inp.g5_veh)+', '+N(inp.g5_peso_t,1)+' t; '+esc(String(inp.g5_eje||'eje').toLowerCase())+' de '+N(inp.g5_eje_t,1)+' t.');
+    if(inp.g1_activa) li.push('<b>Carga puntual:</b> '+N(inp.g1_P,1)+' kN sobre placa de '+inp.g1_x+' × '+inp.g1_y+' mm.');
+    if(inp.g4_activa) li.push('<b>Montacargas:</b> '+N(inp.g4_W,1)+' kN por rueda.');
+    if(inp.g2_activa) li.push('<b>Carga lineal:</b> '+N(inp.g2_Q,1)+' kN/m.');
+    if(inp.g3_activa) li.push('<b>Carga uniforme:</b> '+N(inp.g3_q*101971.6,0)+' kg/m².');
+    if(inp.g7_activa&&r.tr) li.push('<b>Tránsito:</b> '+N(r.tr.W18,0)+' ejes equivalentes en '+N(r.tr.n,0)+' años ('+N(r.tr.veh_o,0)+' vehículos por día en operación).');
+    b+=h.dos(h.fig(H.svgPavimento(),'Fig. 0 — Sección del pavimento y datos principales'),
+      '<ul style="font-size:'+fs(9)+';color:#1A1A1A;line-height:1.75;margin:2px 0;padding-left:16px">'+li.map(x=>'<li>'+x+'</li>').join('')+'</ul>','1fr 1.05fr');
+    const pr=corte('PARÁMETROS DE DISEÑO'); if(pr&&!hayPav) b+=pr.html;
+  }
+  if(isCp){
+    if(H.winkler) b+=SEC(num('COEFICIENTE DE WINKLER DEL TERRENO'))+H.winkler;
+    if(H.vehiculo||H.transito){ b+=SEC(num('CARGAS DE DISEÑO')); if(H.vehiculo) b+=h.sub('Vehículo de diseño')+H.vehiculo; if(H.transito) b+=h.sub('Tránsito de diseño en ejes equivalentes')+H.transito; }
+    // concreto reforzado con fibra: propiedades + FRC
+    const ch=corte('PROPIEDADES DEL HORMIGÓN'), cf=corte('CAPACIDAD DE SECCIÓN FRC');
+    b+=SEC(num('CONCRETO REFORZADO CON FIBRA PLUS 54 mm — PARÁMETROS DE CÁLCULO'));
+    b+=h.par('Las resistencias residuales f<sub>R1</sub> y f<sub>R4</sub> provienen del ensayo de viga entallada EN 14651 para la dosis indicada. Con ellas se calcula el momento que la sección sigue resistiendo después de fisurarse (M<sub>p</sub>), que se suma al momento de fisuración del concreto (M<sub>n</sub>).');
+    b+=h.tbl(['Resistencia','Abertura de fisura (CMOD)','Valor (MPa)'],[
+      h.row(h.td('f<sub>R1</sub>'),h.td('0.5 mm'),h.tdv(r.fR1.toFixed(2))),h.row(h.td('f<sub>R2</sub>'),h.td('1.5 mm'),h.tdv(r.fR2.toFixed(2))),
+      h.row(h.td('f<sub>R3</sub>'),h.td('2.5 mm'),h.tdv(r.fR3.toFixed(2))),h.row(h.td('f<sub>R4</sub>'),h.td('3.5 mm'),h.tdv(r.fR4.toFixed(2)))]);
+    if(c.imgFrc) b+='<div style="margin:6px auto 12px;width:72%;page-break-inside:avoid"><img src="'+c.imgFrc+'" style="width:100%;border:1px solid #EEE;border-radius:4px;display:block"><p style="font-size:'+fs(7.5)+';color:#6B6F73;text-align:center;margin:3px 0 0;font-style:italic">Fig. 0 — Curva de resistencia residual contra abertura de fisura · Fibra Plus 54 mm · EN 14651</p></div>';
+    if(ch) b+=h.sub('Propiedades del concreto')+ch.html;
+    if(cf) b+=h.sub('Momentos resistentes de la sección')+cf.html;
+    // flexión
+    const cx=c.cortes.filter(k=>limpio(k.t).indexOf('COMPROBACIONES DE FLEXIÓN')===0)[0];
+    if(H.flexion||(cx&&cx.html.trim())){
+      b+=SEC(num('VERIFICACIÓN POR FLEXIÓN — TR-34'));
+      if(H.flexion) b+=H.flexion;
+      if(cx&&cx.html.trim()) b+=(H.flexion?h.sub('Otras cargas del proyecto'):'')+cx.html;
+    }
+    if(H.dovelas) b+=SEC(num('TRANSFERENCIA DE CARGA EN JUNTAS Y DOVELAS'))+H.dovelas;
+    if(H.aashto) b+=SEC(num('VERIFICACIÓN DEL ESPESOR POR AASHTO 93'))+H.aashto;
+    const cj=corte('VERIFICACIÓN DE JUNTAS');
+    b+=SEC(num('JUNTAS'));
+    if(H.juntas) b+=H.juntas;
+    if(cj) b+=(H.juntas?h.sub('Revisión general de juntas — ACI 360R-10'):'')+cj.html;
+    const cg=corte('GRÁFICOS'); if(cg) b+=SEC(num('GRÁFICOS DE RESPALDO'))+cg.html;
+  }else{
+    c.cortes.forEach(k=>{ if(!/^NOTAS/.test(k.t)) b+=SEC(num(limpio(k.t)))+k.html; });
+  }
+
+  // ── Criterio, simbología y bibliografía
+  b+=SEC(num('CRITERIO DE DIMENSIONAMIENTO, SIMBOLOGÍA Y BIBLIOGRAFÍA'));
+  if(isCp){
+    b+=h.par('La losa se considera apoyada sobre un terreno elástico tipo Winkler. Al crecer la carga, el concreto se fisura primero por momento positivo, bajo la carga y en la cara inferior. A partir de ahí las fibras que cruzan la fisura siguen transmitiendo tracción y la sección conserva un momento resistente M<sub>p</sub>. La carga puede seguir creciendo hasta que el momento negativo, a cierta distancia de la carga, alcanza el momento de fisuración M<sub>n</sub> en la cara superior. Esa condición se toma como el estado límite último de la losa (teoría de líneas de rotura).');
+    b+=h.par('El cálculo es, por lo tanto, un cálculo a rotura: las cargas se mayoran con sus factores y las resistencias del concreto y de la fibra se reducen con el coeficiente γ<sub>c</sub> = '+N(inp.yc,2)+'. De la capacidad que aporta la fibra solo se toma la parte que TR-34 permite (σ<sub>r1</sub> = 0.45·f<sub>R1</sub> y σ<sub>r4</sub> = 0.37·f<sub>R4</sub>).');
+    const sim=[['a','Radio del área de contacto de la carga','mm'],['ℓ','Radio de rigidez relativa de la losa','mm'],['h','Espesor de la losa','mm'],['k','Coeficiente de Winkler (módulo de reacción) del apoyo','N/mm³ · kg/cm³'],
+      ['f<sub>ctm</sub>','Resistencia media a tracción del concreto','MPa'],['f<sub>ctd,fl</sub>','Resistencia de diseño a flexotracción del concreto simple','MPa'],['E<sub>cm</sub>','Módulo de elasticidad del concreto','GPa'],
+      ['f<sub>R1</sub>, f<sub>R4</sub>','Resistencias residuales a flexión con CMOD de 0.5 y 3.5 mm','MPa'],['M<sub>n</sub>','Momento de fisuración: aporte del concreto','kN·m/m'],['M<sub>p</sub>','Momento residual: aporte de la fibra','kN·m/m'],
+      ['P<sub>u</sub>','Capacidad última de la losa según la ubicación de la carga','kN'],['P<sub>d</sub>','Carga de diseño, con sus factores','kN'],['γ<sub>c</sub>','Coeficiente de reducción del concreto','—'],['ν','Coeficiente de Poisson del concreto','—']];
+    b+=h.sub('Simbología')+h.tbl(['Símbolo','Significado','Unidad'],sim.map(x=>h.row(h.td('<b>'+x[0]+'</b>'),h.td(x[1]),h.tdg(x[2]))));
+  }
+  const bib=isCp?[
+    'The Concrete Society (2013). <i>Technical Report 34 — Concrete industrial ground floors: a guide to design and construction</i>, 4ª edición.',
+    'CEN. EN 1992-1-1, <i>Eurocódigo 2: Proyecto de estructuras de hormigón</i>.',
+    'CEN. EN 14651, <i>Método de ensayo para hormigón con fibras: resistencia a tracción por flexión</i>; EN 14889-2, <i>Fibras poliméricas para hormigón</i>. ASTM C1116/C1116M.',
+    'ACI Committee 360 (2010). <i>Guide to Design of Slabs-on-Ground</i> (ACI 360R-10). ACI Committee 302 (2015). <i>Guide to Concrete Floor and Slab Construction</i> (ACI 302.1R-15).',
+    'Meyerhof, G. G. (1962). Load carrying capacity of concrete pavements. <i>Journal of the Soil Mechanics and Foundations Division</i>, ASCE.']
+    .concat(r.pav?['ACI Committee 330 (2017). <i>Guide for the Design and Construction of Concrete Site Paving for Industrial and Trucking Facilities</i> (ACI 330.2R-17).']:[])
+    .concat(inp.g7_activa?['AASHTO (1993). <i>Guide for Design of Pavement Structures</i>.']:[])
+    .concat(inp.g6_activa?['Friberg, B. F. (1940). Design of dowels in transverse joints of concrete pavements. <i>Transactions of the ASCE</i>, vol. 105. ACI Committee 325 (1956). Structural design considerations for pavement joints.','Huang, Y. H. (2004). <i>Pavement Analysis and Design</i>, 2ª edición. Pearson.']:[])
+    .concat(inp.g8_activa?['Bowles, J. E. (1996). <i>Foundation Analysis and Design</i>, 5ª edición. McGraw-Hill.','Portland Cement Association (1984). <i>Thickness Design for Concrete Highway and Street Pavements</i>. ASTM D1196, ensayo de placa.']:[])
+    :['Steel Deck Institute. <i>ANSI/SDI C1.0 — Standard for Composite Steel Floor Deck</i>.','CEN. EN 1992-1-1, <i>Eurocódigo 2</i>. EN 14651 y EN 14889-2. ASTM C1116/C1116M.','The Concrete Society (2013). <i>Technical Report 34</i>, 4ª edición.'];
+  b+=h.sub('Bibliografía')+'<ol style="font-size:'+fs(8.6)+';color:#3D3D3D;line-height:1.65;margin:2px 0 8px;padding-left:18px">'+bib.map(x=>'<li>'+x+'</li>').join('')+'</ol>';
+  if(isCp){ const cr=corte('TABLA RESUMEN DE COMPROBACIONES'); /* la tabla resumen ya va al inicio */ }
+  b+='<div style="margin:22px 0 6px;page-break-inside:avoid;font-size:'+fs(9)+';color:#1A1A1A;line-height:1.6">Atentamente,<br><br><br>'
+    +'<div style="border-top:1px solid #58595B;width:260px;padding-top:4px"><b>'+esc(inp.profesional||inp.elaborado_por||'CONCRE')+'</b><br>'+(inp.profesional?esc(inp.elaborado_por||'CONCRE')+'<br>':'')+'Departamento técnico · CONCRE<br>servicioalcliente@concrecr.com · Tel. 8482-8482</div></div>';
+  if(notas) b+=SEC(notas.t)+notas.html;
+  return pvFiguras(b);
+}
+// Numera las figuras en el orden en que quedan en el documento.
+function pvFiguras(html){ let n=0; return html.replace(/Fig\. \d+ —/g,function(){ return 'Fig. '+(++n)+' —'; }); }
+
 // ── EXPORTAR PDF ─────────────────────────────────────────────────────────────
 async function exportPDF(mod, S, r) {
   const inp = S[mod];
   const isCp = mod === 'cp';
   const refText = inp.referencia || '—';
-  const titulo = isCp ? 'INFORME DE DISEÑO — CONTRAPISO INDUSTRIAL' : 'INFORME DE DISEÑO — ENTREPISO METALDECK';
+  const titulo = isCp ? ((r&&r.pav)?'MEMORIA DE CÁLCULO — PAVIMENTO DE CONCRETO':'INFORME DE DISEÑO — CONTRAPISO INDUSTRIAL') : 'INFORME DE DISEÑO — ENTREPISO METALDECK';
   const norma  = isCp
-    ? 'Fibra Plus 54 mm · TR-34 4ª Ed. 2013 · EC2 EN 1992-1-1 · ACI 360R-10 · ANSI-DSI C1.0'
+    ? ((r&&r.pav)?'Fibra Plus 54 mm · TR-34 4ª Ed. 2013 · EC2 EN 1992-1-1 · ACI 360R-10'+(inp.g7_activa?' · AASHTO 1993':'')+' · ACI 330.2R-17':'Fibra Plus 54 mm · TR-34 4ª Ed. 2013 · EC2 EN 1992-1-1 · ACI 360R-10 · ANSI-DSI C1.0')
     : 'Fibra Plus 54 mm · ANSI-DSI C1.0 · EC2 EN 1992-1-1 · TR-34 4ª Ed. 2013';
 
   // Toast de progreso
@@ -31098,7 +32055,9 @@ async function exportPDF(mod, S, r) {
   const row = (...cells)=>`<tr>${cells.join('')}</tr>`;
   const th  = t=>`<th style="background:#58595B;color:#fff;padding:6px 8px;font-size:calc(8.5px*var(--fs,1));text-align:left;font-weight:700;letter-spacing:.04em">${t}</th>`;
   const tbl = (cols,rows)=>`<table style="width:100%;border-collapse:collapse;margin-bottom:10px;box-shadow:0 1px 3px rgba(0,0,0,.06)"><tr>${cols.map(th).join('')}</tr>${rows.join('')}</table>`;
-  const sec = t=>`<div style="background:linear-gradient(90deg,#C8102E,#A00D25);color:#fff;padding:6px 14px;font-size:calc(9.5px*var(--fs,1));font-weight:800;margin:16px 0 7px;letter-spacing:.06em;border-radius:3px">${t}</div>`;
+  // Cada llamada a sec() abre una sección: se anota dónde empieza y el título lo pone pvComponer,
+  // que es quien decide el orden y la numeración según el tipo de informe.
+  const _marks=[]; const sec = t=>{ _marks.push({t:t,pos:body.length}); return ''; };
   const subsec = t=>`<p style="font-size:calc(9.5px*var(--fs,1));font-weight:700;color:#58595B;margin:10px 0 4px;border-left:3px solid #C8102E;padding-left:8px">${t}</p>`;
   const ok_badge = ok=>ok
     ?`<span style="background:#E8F5E9;color:#1E6B3C;padding:1px 8px;border-radius:8px;font-weight:700;font-size:calc(8px*var(--fs,1));border:1px solid #A5D6A7">✔ CUMPLE</span>`
@@ -31326,7 +32285,7 @@ async function exportPDF(mod, S, r) {
       const rows_cp=cpRows(r,inp);
       const cpBarsH=Math.max(200,rows_cp.length*38+80);
       const d3=document.createElement('div');d3.style.cssText=`position:fixed;left:-9999px;width:760px;height:${cpBarsH}px;`;document.body.appendChild(d3);
-      plotBarRatios(rows_cp,'Resumen de Cumplimiento — Contrapiso Industrial',d3);await new Promise(res=>setTimeout(res,700));
+      plotBarRatios(rows_cp,'Resumen de Cumplimiento — '+((r&&r.pav)?'Pavimento de Concreto':'Contrapiso Industrial'),d3);await new Promise(res=>setTimeout(res,700));
       imgBars=typeof Plotly!=='undefined'&&d3.data?await Plotly.toImage(d3,{format:'png',width:760,height:cpBarsH,scale:1.8}):null;d3.remove();
 
       const d4=document.createElement('div');d4.style.cssText='position:fixed;left:-9999px;width:760px;height:420px;';document.body.appendChild(d4);
@@ -31371,7 +32330,7 @@ async function exportPDF(mod, S, r) {
   // ── CONSTRUIR BODY ───────────────────────────────────────────────────────
   const hdr=`<table style="width:100%;border-bottom:3px solid #C8102E;padding-bottom:10px;margin-bottom:0"><tr>
     <td style="width:45%;vertical-align:middle"><div style="font-size:calc(27px*var(--fs,1));font-weight:900;color:#3D3D3D;letter-spacing:-1px;line-height:1">CON<span style="color:#C8102E">C</span>RE</div>
-    <div style="font-size:calc(8px*var(--fs,1));color:#939598;margin-top:3px;line-height:1.5">Cedula Jurídica: 3-101-846556 · Heredia, San Isidro<br>Tel: (506) 8482-8482 / 8584-3352 · servicioalcliente@concrecr.com</div></td>
+    <div style="font-size:calc(8px*var(--fs,1));color:#939598;margin-top:3px;line-height:1.5">Cédula jurídica: 3-101-846556 · San Miguel, Santo Domingo, Heredia<br>Tel: (506) 8482-8482 / 8584-3352 · servicioalcliente@concrecr.com</div></td>
     <td style="text-align:right;vertical-align:middle"><div style="font-size:calc(8px*var(--fs,1));color:#939598;line-height:1.6">${titulo}<br><i>${norma}</i></div></td></tr></table>
   <div style="background:#fff;border:1px solid #E8E8E8;border-radius:6px;padding:10px 14px;margin:10px 0">
     <table style="width:100%;border-collapse:collapse">
@@ -31516,9 +32475,11 @@ async function exportPDF(mod, S, r) {
     // ── SEC 6: TABLA RESUMEN ─────────────────────────────────────────────
     body+=sec('6. TABLA RESUMEN DE COMPROBACIONES');
     const cpR2=cpRows(r,inp);
-    body+=tbl(['Comprobación','Normativa','Ratio','Estado'],cpR2.map(({label,ratio,is_cap})=>{
+    body+=tbl(['Comprobación','Normativa','Ratio','Estado'],cpR2.map((fila)=>{
+      const {label,ratio,is_cap}=fila;
       const ok=is_cap?ratio>=1:ratio<=1;
-      return row(td(label),td((NORMAS_CP[label]||[''])[0],'color:#939598;font-size:calc(8.5px*var(--fs,1))'),tdv(ratio.toFixed(3),ok?'color:#1E8449':'color:#C8102E'),td(ok_badge(ok)));
+      const est=(!ok&&fila.detalle)?`<span style="background:#FEF5E7;color:#B9770E;padding:1px 8px;border-radius:8px;font-weight:700;font-size:calc(8px*var(--fs,1));border:1px solid #F5CBA7">! REQUIERE DETALLE</span>`:ok_badge(ok);
+      return row(td(label),td(fila.norma||(NORMAS_CP[label]||[''])[0],'color:#939598;font-size:calc(8.5px*var(--fs,1))'),tdv(ratio.toFixed(3),ok?'color:#1E8449':(fila.detalle?'color:#B9770E':'color:#C8102E')),td(est));
     }));
 
     // ── SEC 7: GRÁFICOS ──────────────────────────────────────────────────
@@ -31664,11 +32625,15 @@ async function exportPDF(mod, S, r) {
   body+=`<ul style="font-size:calc(8.5px*var(--fs,1));color:#58595B;margin:0;padding-left:16px;line-height:1.9">${notas.map(n=>`<li>${n}</li>`).join('')}</ul>`;
   body+=`<div style="border-top:2px solid #C8102E;margin-top:18px;padding-top:8px;font-size:calc(8px*var(--fs,1));color:#939598;text-align:center;line-height:1.8">CONCRE | ${inp.elaborado_por||'CONCRE'} | Fecha: ${inp.fecha||new Date().getFullYear()} | servicioalcliente@concrecr.com | Tel: (506) 8482-8482 / 8584-3352</div>`;
 
+  // ── COMPOSICIÓN SEGÚN EL TIPO DE INFORME ─────────────────────────────────
+  { const _cortes=_marks.map((m,i)=>({t:m.t,html:body.slice(m.pos,i+1<_marks.length?_marks[i+1].pos:body.length)}));
+    body=pvComponer({inp:inp,r:r,isCp:isCp,hdr:body.slice(0,_marks.length?_marks[0].pos:body.length),cortes:_cortes,refText:refText,imgFrc:imgFrc}); }
+
   // ── PRINT ────────────────────────────────────────────────────────────────
   toast.remove();
   const html=`<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>CONCRE — ${refText}</title>
   <style>*{box-sizing:border-box}body{font-family:Arial,sans-serif;margin:12mm 14mm 10mm;color:#3D3D3D;background:#fff;font-size:calc(9px*var(--fs,1))}
-  @media print{.no-print{display:none!important}body{margin:8mm 10mm 8mm}@page{margin:10mm;size:A4}table{page-break-inside:avoid}svg{page-break-inside:avoid}}
+  @media print{.no-print{display:none!important}body{margin:8mm 10mm 8mm}@page{margin:10mm;size:A4}table{page-break-inside:avoid}tr{page-break-inside:avoid}svg{page-break-inside:avoid}}
   img{max-width:100%;height:auto}table{width:100%}
   </style></head><body>
   <div class="no-print" style="background:#C8102E;color:#fff;padding:10px 20px;font-weight:700;display:flex;justify-content:space-between;align-items:center;position:fixed;top:0;left:0;right:0;z-index:999;font-size:calc(13px*var(--fs,1))">
@@ -31833,7 +32798,8 @@ function plotPuDosisCP(r, inp, divId){
   const Mn=fctd_fl*h*h/6;
   const Ecm=22.0*Math.pow((inp.fck+8)/10,0.3);
   const ell=Math.pow(Ecm*1000*h*h*h/(12*(1-inp.v*inp.v)*inp.k),0.25);
-  const a=r.a_cp||Math.sqrt(inp.g1_x*inp.g1_y/Math.PI);
+  const _vh=(!inp.g1_activa&&inp.g5_activa&&r.veh)?r.veh:null;   // sin rack: se grafica el camión
+  const a=_vh?_vh.a:(r.a_cp||Math.sqrt(inp.g1_x*inp.g1_y/Math.PI));
   const dosisX=[],puInt=[],puBrd=[];
   for(let d=2.3;d<=6.01;d+=0.1){
     const fr=interpolarFrc(d);
@@ -31845,14 +32811,14 @@ function plotPuDosisCP(r, inp, divId){
     const pi=al>=0.2?Pu02:Pu0+(al/0.2)*(Pu02-Pu0);
     // Pu borde
     const Pue0=(Math.PI/2*(Mr+Mn)+2*Mn)/1000,Pue02=(Math.PI*(Mr+Mn)+4*Mn)/(1-2*a/(3*ell))/1000;
-    const pe=(al>=0.2?Pue02:Pue0+(al/0.2)*(Pue02-Pue0))*(1+inp.borde_pct/100);
+    const pe=(al>=0.2?Pue02:Pue0+(al/0.2)*(Pue02-Pue0))*(_vh?1:(1+inp.borde_pct/100));
     dosisX.push(parseFloat(d.toFixed(2)));puInt.push(pi);puBrd.push(pe);
   }
-  const Pd=inp.g1_P*inp.gF_rack;
+  const Pd=_vh?_vh.Pd:inp.g1_P*inp.gF_rack;
   Plotly.newPlot(divId,[
     {x:dosisX,y:puInt,mode:'lines',name:'Pu Interior',line:{color:P.gris,width:2.5},hovertemplate:'Dosis=%{x:.2f}<br>Pu=%{y:.2f} kN<extra>Interior</extra>'},
     {x:dosisX,y:puBrd,mode:'lines',name:'Pu Borde+α',line:{color:P.azul,width:2,dash:'dash'},hovertemplate:'Dosis=%{x:.2f}<br>Pu=%{y:.2f} kN<extra>Borde</extra>'},
-    {x:[inp.dosis],y:[r.Pu_int||0],mode:'markers',name:`Actual (${inp.dosis}kg/m³)`,
+    {x:[inp.dosis],y:[_vh?_vh.Pu_int:(r.Pu_int||0)],mode:'markers',name:`Actual (${inp.dosis}kg/m³)`,
      marker:{size:14,color:P.rojo,symbol:'diamond',line:{color:'#fff',width:2}}},
   ],{
     ..._layout(380,{margin:{l:65,r:30,t:75,b:110}}),
@@ -32041,6 +33007,172 @@ function plotCuantiaANSI(r,inp,divId){
 }
 
 // ── FUNCIÓN PRINCIPAL ─────────────────────────────────────────────────────────
+// ══════════════════════════════════════════════════════════════════════════════
+// PANTALLA — bloques opcionales de pavimento (se activan y editan como las demás cargas)
+// ══════════════════════════════════════════════════════════════════════════════
+function pvSidebar(sb,cp,recalc,kI){
+  const num=(body,txt,key,o,tip,alCambiar)=>{
+    o=o||{}; const i=_inp(cp[key],{step:o.step||1,min:o.min!=null?o.min:0,max:o.max||1e9});
+    i.addEventListener('change',()=>{ const v=parseFloat(i.value); cp[key]=isFinite(v)?v:0; if(alCambiar)alCambiar(); recalc(); });
+    body.append(_lbl(txt,tip||''),i); return i;
+  };
+  const txt=(body,etq,key,ph)=>{ const i=_el('input',{type:'text',class:'fp-inp',value:cp[key]||'',placeholder:ph||''}); i.addEventListener('change',()=>{ cp[key]=i.value; recalc(); }); body.append(_lbl(etq),i); return i; };
+  const sel=(ops,val,alCambiar)=>{ const s=_el('select',{class:'fp-inp'}); ops.forEach(o=>{ const op=_el('option',{value:o[0]},[o[1]]); if(String(o[0])===String(val))op.selected=true; s.appendChild(op); }); s.addEventListener('change',()=>alCambiar(s.value)); return s; };
+  const nota=(t)=>{ const d=_div(''); d.style.cssText='font-size:calc(10.5px*var(--fs,1));color:#777;line-height:1.45;margin:4px 0 6px'; d.innerHTML=t; return d; };
+  const sec=_div('sb-sec'); sec.appendChild(_div('sb-tit',['🛣️ Pavimento y juntas (opcional)']));
+  sec.appendChild(nota('Bloques que se encienden solo cuando el proyecto los necesita. Apagados, no cambian ningún resultado.'));
+
+  // ── g5 · Camión
+  sec.appendChild(_tog('🚛 Camión / vehículo de carretera',cp.g5_activa,v=>{cp.g5_activa=v;recalc();}).el);
+  sec.appendChild(_xpd('Datos del camión',body=>{
+    const ref={};
+    const vs=sel(Object.keys(PV_VEHICULOS).map(k=>[k,k==='OTRO'?'Otro (definir)':k+' — '+PV_VEHICULOS[k].eje.toLowerCase()]),cp.g5_veh,v=>{
+      cp.g5_veh=v; const c=PV_VEHICULOS[v];
+      if(c&&v!=='OTRO'){ cp.g5_peso_t=c.peso_t; cp.g5_eje=c.eje; cp.g5_eje_t=c.eje_t; cp.g5_nll=c.nll; cp.g5_dual=c.dual; cp.g5_nejes=c.nejes;
+        ref.peso.value=c.peso_t; ref.eje.value=c.eje; ref.ejet.value=c.eje_t; ref.nll.value=c.nll; ref.nej.value=c.nejes; ref.dual.cb.checked=c.dual; }
+      recalc(); });
+    body.append(_lbl('Vehículo de diseño','Al elegir uno se cargan sus valores de referencia. Todos se pueden cambiar.'),vs);
+    ref.peso=num(body,'Peso total cargado (t)','g5_peso_t',{step:0.5});
+    ref.eje=txt(body,'Eje de diseño','g5_eje','Trídem dual');
+    ref.ejet=num(body,'Carga del eje o grupo (t)','g5_eje_t',{step:0.5},'Peso sobre el grupo de ejes más cargado.');
+    ref.nll=num(body,'Llantas en ese grupo','g5_nll',{step:1,min:1},'Trídem con llanta doble: 12. Tándem doble: 8. Eje simple doble: 4.');
+    ref.dual=_tog('Llanta doble (par de llantas)',cp.g5_dual,v=>{cp.g5_dual=v;recalc();}); body.appendChild(ref.dual.el);
+    num(body,'Presión de inflado (kg/cm²)','g5_q',{step:0.1,min:1},'Típico de camión: 7 kg/cm² (100 psi).');
+    num(body,'Separación entre llantas del par (cm)','g5_sep_cm',{step:1},'Centro a centro. Si no pasa de 2h, el par actúa como una sola carga (TR-34 §7.8.2).');
+    num(body,'Distancia entre conjuntos del eje (cm)','g5_tw_cm',{step:5},'Entre los centros de los dos pares de un mismo eje.');
+    num(body,'Distancia entre ejes del grupo (cm)','g5_dejes_cm',{step:5},'Tándem o trídem: 120 a 130 cm.');
+    ref.nej=num(body,'Ejes en el grupo','g5_nejes',{step:1,min:1},'1 simple, 2 tándem, 3 trídem.');
+    num(body,'Factor dinámico γ','g5_gdin',{step:0.05,min:1,max:3},'TR-34: 1.6 para cargas dinámicas.');
+    num(body,'Factor de frenado y giro','g5_gfren',{step:0.05,min:1,max:3},'Factor adicional conservador. Con 1.0 queda solo el factor de norma.');
+    num(body,'Trabazón en junta aserrada (%)','g5_agg_pct',{step:1,min:0,max:50},'TR-34 §7.9: 15 % con la junta poco abierta. Sin trabazón: 0.');
+    body.appendChild(nota('<b>Revisiones</b>'));
+    [['g5_interior','Centro de losa'],['g5_borde','Borde libre'],['g5_junta','Junta aserrada'],['g5_envol','Borde con huella de 1 llanta (envolvente)'],['g5_eje_chk','Eje completo'],['g5_grupo','Dos ejes consecutivos'],['g5_esquina','Esquina libre'],['g5_punz','Punzonamiento']]
+      .forEach(([k,l])=>body.appendChild(_tog(l,cp[k],v=>{cp[k]=v;recalc();}).el));
+  }));
+
+  // ── g7 · Tránsito y AASHTO 93
+  sec.appendChild(_tog('📊 Tránsito y AASHTO 93',cp.g7_activa,v=>{cp.g7_activa=v;recalc();}).el);
+  sec.appendChild(_xpd('Tránsito y parámetros AASHTO',body=>{
+    num(body,'Período de diseño (años)','g7_periodo',{step:1,min:1});
+    num(body,'Año actual','g7_anio',{step:1,min:2000});
+    num(body,'Años de construcción','g7_anios_const',{step:1},'El tránsito de construcción no lleva tasa de crecimiento.');
+    num(body,'Tasa de crecimiento anual (%)','g7_tasa',{step:0.5});
+    num(body,'Factor direccional','g7_fd',{step:0.05,min:0.1,max:1},'0.5 con tránsito parejo en los dos sentidos.');
+    num(body,'Factor carril','g7_fcarril',{step:0.05,min:0.1,max:1});
+    body.appendChild(nota('<b>Vehículos por día</b> · factor camión, construcción y operación'));
+    const t=document.createElement('table'); t.style.cssText='width:100%;border-collapse:collapse;font-size:calc(10.5px*var(--fs,1))';
+    t.innerHTML='<tr style="color:#777"><th style="text-align:left;font-weight:700;padding:2px">Tipo</th><th style="padding:2px">F. camión</th><th style="padding:2px">Constr.</th><th style="padding:2px">Oper.</th></tr>';
+    (cp.g7_veh||[]).forEach(v=>{
+      const tr=document.createElement('tr');
+      const c=(val,key,paso)=>{ const td=document.createElement('td'); td.style.cssText='padding:1px 2px'; const i=_el('input',{type:'number',class:'fp-inp',value:val,step:paso,min:0}); i.style.cssText='padding:3px 4px;min-width:0;width:100%';
+        i.addEventListener('change',()=>{ v[key]=parseFloat(i.value)||0; recalc(); }); td.appendChild(i); return td; };
+      const tn=document.createElement('td'); tn.style.cssText='padding:1px 2px;line-height:1.2'; tn.textContent=v.nombre;
+      tr.append(tn,c(v.fc,'fc',0.001),c(v.nc,'nc',1),c(v.no,'no',1)); t.appendChild(tr);
+    });
+    body.appendChild(t);
+    num(body,'Ejes de diseño dados por el diseñador','g7_W18_manual',{step:1000},'Deje 0 para usar los que salen de la tabla. Si escribe un valor, ese es el que se usa.');
+    body.appendChild(nota('<b>AASHTO 93</b>'));
+    num(body,'Confiabilidad R (%)','g7_R',{step:5,min:50,max:99.9},'Vías locales: 50 a 80 %. Colectoras: 80 a 95 %.');
+    num(body,'Desviación estándar S₀','g7_S0',{step:0.01,min:0.2,max:0.6},'Pavimento rígido: 0.30 a 0.40.');
+    num(body,'Serviciabilidad inicial pᵢ','g7_pi',{step:0.1,min:3,max:5});
+    num(body,'Serviciabilidad final pₜ','g7_pt',{step:0.1,min:1.5,max:3.5});
+    num(body,'Transferencia de carga J','g7_J',{step:0.1,min:2.2,max:4.5},'Con dovelas: 3.2. Sin dovelas (trabazón de agregados): 3.8 a 4.4.');
+    num(body,'Coeficiente de drenaje Cd','g7_Cd',{step:0.05,min:0.7,max:1.25});
+    num(body,'k para AASHTO (kg/cm³)','g7_k_kgcm3',{step:0.1},'Deje 0 para usar el k de diseño del conjunto base–subrasante.');
+    body.appendChild(nota('El módulo de ruptura se toma del campo «MR especificado», en la sección Hormigón.'));
+  }));
+
+  // ── g8 · Winkler
+  let wkOut=null, wkAdopt=null;
+  const wkAplicar=()=>{
+    const w=pvWinkler(cp);
+    if(cp.g8_activa){
+      const kk=(+cp.g8_k_adopt>0)?+cp.g8_k_adopt:Math.max(0.5,Math.floor(w.kc*2)/2);
+      cp.k=+(kk*PV_KGCM3_NMM3).toFixed(5); if(kI) kI.value=cp.k.toFixed(4);
+      if(wkAdopt&&!(+cp.g8_k_adopt>0)) wkAdopt.value=kk;
+    }
+    if(wkOut) wkOut.innerHTML='Subrasante sola: <b>'+w.ks.toFixed(2)+' kg/cm³</b> ('+w.ks_pci.toFixed(0)+' pci)<br>Conjunto con la base: <b>'+w.kc.toFixed(2)+' kg/cm³</b> ('+w.kc_pci.toFixed(0)+' pci)<br>En uso para el cálculo: <b style="color:#C8102E">'+(cp.k/PV_KGCM3_NMM3).toFixed(2)+' kg/cm³</b>';
+  };
+  sec.appendChild(_tog('🌱 Winkler por capacidad del terreno',cp.g8_activa,v=>{cp.g8_activa=v;wkAplicar();recalc();}).el);
+  sec.appendChild(_xpd('Capacidad del terreno y base',body=>{
+    num(body,'Capacidad admisible (t/m²)','g8_qadm',{step:1},'Del estudio de suelos o de pruebas en sitio.',wkAplicar);
+    num(body,'Factor de seguridad del suelo','g8_FS',{step:0.5,min:1,max:5},'El usado para pasar de capacidad última a admisible: 2 a 3.',wkAplicar);
+    num(body,'Espesor de base granular (cm)','g8_base_cm',{step:1},'0 si la losa va directo sobre la subrasante.',wkAplicar);
+    wkAdopt=num(body,'k adoptado para el diseño (kg/cm³)','g8_k_adopt',{step:0.5},'Deje 0 para tomar el calculado, redondeado hacia abajo a 0.5. Este valor pasa al campo «Balasto k».',wkAplicar);
+    wkOut=nota(''); body.appendChild(wkOut); wkAplicar();
+  }));
+
+  // ── g6 · Dovelas
+  sec.appendChild(_tog('🔩 Dovelas en juntas de construcción',cp.g6_activa,v=>{cp.g6_activa=v;recalc();}).el);
+  sec.appendChild(_xpd('Dovelas y transferencia de carga',body=>{
+    body.appendChild(nota('Usa la carga del camión: encienda también el bloque «Camión».'));
+    num(body,'Abertura de la junta (mm)','g6_z_mm',{step:0.5});
+    num(body,'Ancho de losa o carril (cm)','g6_ancho_cm',{step:10,min:100});
+    num(body,'Carga que transfieren las dovelas (%)','g6_lt_pct',{step:5,min:10,max:50},'Friberg: 45 a 50 %.');
+    num(body,'Factor de carga en servicio','g6_fimp',{step:0.05,min:1,max:2},'Factor de seguridad de carga para tránsito pesado: 1.2.');
+    num(body,'Módulo de soporte de la dovela K (N/mm³)','g6_K',{step:10,min:50},'407 N/mm³ = 1 500 000 pci, valor usual.');
+    (cp.g6_alts||[]).forEach((a,i)=>{
+      const caja=_div(''); caja.style.cssText='border:1px solid #E1E1E1;border-radius:6px;padding:6px 8px;margin:6px 0;background:#FAFAFA';
+      caja.appendChild(_tog('Alternativa '+(i+1),a.on,v=>{a.on=v;recalc();}).el);
+      const cuerpo=_div('');
+      const campo=(etq,key,paso,min)=>{ const w=_div(''); const inp=_el('input',{type:'number',class:'fp-inp',value:a[key],step:paso,min:min||0}); inp.addEventListener('change',()=>{ a[key]=parseFloat(inp.value)||0; recalc(); }); w.append(_lbl(etq),inp); return w; };
+      const pintar=()=>{ cuerpo.innerHTML='';
+        if(a.tipo==='placa'){ cuerpo.append(campo('Espesor de placa (mm)','t_mm',0.5,3),campo('Lado de la placa (mm)','lado_mm',1,50)); }
+        else{ cuerpo.append(campo('Diámetro (mm)','d_mm',0.1,6),campo('Longitud (cm)','L_cm',1,10)); }
+        cuerpo.append(campo('Separación (cm)','sep_cm',1,5),campo('Fluencia del acero (MPa)','fy',10,100)); };
+      caja.append(_lbl('Tipo'),sel([['redonda','Redonda lisa'],['placa','Placa de diamante']],a.tipo,v=>{a.tipo=v;pintar();recalc();}));
+      if(a.tipo!=='placa'){ /* atajos de diámetro */ }
+      caja.appendChild(cuerpo); pintar();
+      caja.appendChild(nota('Redonda: #6 = 19.1 · #7 = 22.2 · #8 = 25.4 · #10 = 31.8 mm. Placa: ¼" = 6.4 · ⅜" = 9.5 · ¾" = 19 mm.'));
+      body.appendChild(caja);
+    });
+  }));
+  sb.appendChild(sec);
+}
+
+// Datos de portada y carta (memoria detallada). Sirve para contrapiso y entrepiso.
+function pvDatosMemoria(st,alCambiar){
+  return _xpd('📄 Datos de la memoria (portada y carta)',body=>{
+    const t=(etq,key,ph)=>{ const i=_el('input',{type:'text',class:'fp-inp',value:st[key]||'',placeholder:ph||''}); i.addEventListener('change',()=>{ st[key]=i.value; if(alCambiar)alCambiar(); }); body.append(_lbl(etq),i); };
+    t('Asunto','asunto','Cálculo de pavimento reforzado con fibra');
+    t('Atención','atencion','Ing. Nombre Apellido');
+    t('Copia a','cc','');
+    t('Ubicación del proyecto','ubicacion','');
+    t('Profesional responsable (opcional)','profesional','Nombre y número de colegiado');
+    const ta=_el('textarea',{class:'fp-inp',rows:3,placeholder:'Texto adicional para la descripción general (opcional)'}); ta.value=st.descripcion||''; ta.style.cssText='resize:vertical;font-family:inherit';
+    ta.addEventListener('change',()=>{ st.descripcion=ta.value; });
+    body.append(_lbl('Nota adicional'),ta);
+  });
+}
+// Selector del tipo de informe, junto al botón de exportar.
+function pvSelectorInforme(st){
+  const w=_el('span',{style:'display:inline-flex;align-items:center;gap:6px;margin-right:10px;font-size:calc(12px*var(--fs,1));color:#3D3D3D;font-weight:700'},['Tipo de informe:']);
+  const s=_el('select',{class:'fp-inp',style:'width:auto;display:inline-block;padding:6px 8px'});
+  [['detallado','Informe tipo Sahe (memoria detallada)'],['tradicional','Informe tradicional']].forEach(o=>{ const op=_el('option',{value:o[0]},[o[1]]); if((st.informe_tipo||'detallado')===o[0])op.selected=true; s.appendChild(op); });
+  s.addEventListener('change',()=>{ st.informe_tipo=s.value; });
+  w.appendChild(s); return w;
+}
+// Pestaña de resultados de los bloques opcionales (el mismo contenido que va al informe).
+function pvPanelResultados(cp,r){
+  const d=_div('');
+  if(!(cp.g5_activa||cp.g6_activa||cp.g7_activa||cp.g8_activa)){
+    d.appendChild(_div('fp-empty',['Encienda algún bloque de «Pavimento y juntas» en la barra lateral para ver aquí su cálculo paso a paso.']));
+    return d;
+  }
+  const H=pvHtml(cp,r), t=(x)=>'<div style="background:#3D3D3D;color:#fff;padding:6px 12px;font-weight:800;font-size:calc(9.5px*var(--fs,1));letter-spacing:.05em;border-radius:3px;margin:14px 0 7px">'+x+'</div>';
+  let h='';
+  if(H.winkler) h+=t('COEFICIENTE DE WINKLER DEL TERRENO')+H.winkler;
+  if(H.vehiculo) h+=t('VEHÍCULO DE DISEÑO')+H.vehiculo;
+  if(H.flexion) h+=t('VERIFICACIÓN POR FLEXIÓN BAJO EL CAMIÓN — TR-34')+H.flexion;
+  if(H.dovelas) h+=t('TRANSFERENCIA DE CARGA Y DOVELAS')+H.dovelas;
+  if(H.transito) h+=t('TRÁNSITO DE DISEÑO')+H.transito;
+  if(H.aashto) h+=t('ESPESOR POR AASHTO 93')+H.aashto;
+  if(H.juntas) h+=t('JUNTAS DE PAVIMENTO — ACI 330.2R')+H.juntas;
+  d.style.cssText='zoom:1.3;background:#fff;padding:4px 2px';
+  d.innerHTML=pvFiguras(h);
+  return d;
+}
+
 // Wrapper para usuarios — redirige FibraPlus54 al contenedor de usuario
 async function initFibraPlus54User(){
   // Precargar proyectos de Supabase antes de renderizar
@@ -32102,7 +33234,7 @@ function initFibraPlus54(){
 
   // Module tabs
   const modTabs=_div('fp-modtabs');
-  const btnCp=_div('fp-modtab active',['🏭  Contrapiso Industrial']);
+  const btnCp=_div('fp-modtab active',['🏭  Contrapiso Industrial y Pavimento']);
   const btnEp=_div('fp-modtab',['🏢  Entrepiso Metaldeck']);
   modTabs.append(btnCp,btnEp);
 
@@ -32145,7 +33277,7 @@ function initFibraPlus54(){
     elaI.addEventListener('change',()=>S.cp.elaborado_por=elaI.value);
     const fecI=_el('input',{type:'text',class:'fp-inp',value:S.cp.fecha,placeholder:'2026'});
     fecI.addEventListener('change',()=>S.cp.fecha=fecI.value);
-    sbSec(sb,'Proyecto',[_lbl('Nombre'),nomI,_lbl('Referencia'),refI,_lbl('Cliente'),cliI,_lbl('Elaborado por'),elaI,_lbl('Fecha'),fecI]);
+    sbSec(sb,'Proyecto',[_lbl('Nombre'),nomI,_lbl('Referencia'),refI,_lbl('Cliente'),cliI,_lbl('Elaborado por'),elaI,_lbl('Fecha'),fecI,pvDatosMemoria(S.cp)]);
 
     // Fibra
     const dosLbl=_el('span',{style:'font-weight:700;color:#C8102E;font-size:.9rem'},[`${S.cp.dosis.toFixed(1)} kg/m³`]);
@@ -32172,7 +33304,8 @@ function initFibraPlus54(){
     // Hormigón
     const fckSel=_sel(FCK_OPTS,S.cp.fck);fckSel.addEventListener('change',()=>{S.cp.fck=+fckSel.value;recalcCp();});
     const ycI=_inp(S.cp.yc,{step:0.05,min:1,max:2});ycI.addEventListener('change',()=>{S.cp.yc=+ycI.value||1.5;recalcCp();});
-    sbSec(sb,'Hormigón',[_lbl('Clase resistencia'),fckSel,_lbl('γc',TIPS.yc),ycI]);
+    const mrI=_inp(S.cp.MR_esp||0,{step:1,min:0,max:80});mrI.addEventListener('change',()=>{S.cp.MR_esp=+mrI.value||0;recalcCp();});
+    sbSec(sb,'Hormigón',[_lbl('Clase resistencia'),fckSel,_lbl('γc',TIPS.yc),ycI,_lbl('MR especificado (kg/cm²)','Opcional, para pavimentos. Es el módulo de ruptura que pide el plano; se usa en AASHTO 93 y se imprime en el informe. Deje 0 si no aplica.'),mrI]);
 
     // Factores
     const gfFields=[['γF Rack','gF_rack',TIPS.gF_rack],['γF MHE','gF_din',TIPS.gF_din],['γF UDL','gF_udl',TIPS.gF_udl],['γF Lineal','gF_ll',TIPS.gF_ll]].map(([l,k,t])=>{
@@ -32216,6 +33349,9 @@ function initFibraPlus54(){
       [['g4_interior','Simple interior'],['g4_dual','Dual interior'],['g4_borde','Simple borde']].forEach(([k,l])=>{const t=_tog(l,S.cp[k],v=>{S.cp[k]=v;recalcCp();});body.appendChild(t.el);});
     }));
     sb.appendChild(cargSec);
+
+    // Bloques opcionales de pavimento (camión, tránsito/AASHTO, Winkler, dovelas)
+    pvSidebar(sb,S.cp,recalcCp,kI);
 
     // Proyectos
     const pjSec=_div('sb-sec');pjSec.appendChild(_div('sb-tit',['💾 Proyectos']));
@@ -32291,7 +33427,7 @@ function initFibraPlus54(){
     const cliI=_el('input',{type:'text',class:'fp-inp',value:S.ep.cliente});cliI.addEventListener('change',()=>S.ep.cliente=cliI.value);
     const elaI=_el('input',{type:'text',class:'fp-inp',value:S.ep.elaborado_por});elaI.addEventListener('change',()=>S.ep.elaborado_por=elaI.value);
     const fecI=_el('input',{type:'text',class:'fp-inp',value:S.ep.fecha});fecI.addEventListener('change',()=>S.ep.fecha=fecI.value);
-    sbSec(sb,'Proyecto',[_lbl('Nombre'),nomI,_lbl('Referencia'),refI,_lbl('Cliente'),cliI,_lbl('Elaborado por'),elaI,_lbl('Fecha'),fecI]);
+    sbSec(sb,'Proyecto',[_lbl('Nombre'),nomI,_lbl('Referencia'),refI,_lbl('Cliente'),cliI,_lbl('Elaborado por'),elaI,_lbl('Fecha'),fecI,pvDatosMemoria(S.ep)]);
 
     const dosLbl=_el('span',{style:'font-weight:700;color:#C8102E;font-size:.9rem'},[`${S.ep.dosis.toFixed(1)} kg/m³`]);
     const dosSl=_el('input',{type:'range',class:'fp-range',min:2.3,max:6.0,step:0.1,value:S.ep.dosis});
@@ -32632,9 +33768,10 @@ function initFibraPlus54(){
     const expRow=_div('exp-row');
     const pdfBtn=_el('button',{class:'fp-btn fp-btn-r',style:'width:auto;padding:7px 16px'},'📄 Exportar PDF / Imprimir');
     pdfBtn.addEventListener('click',()=>exportPDF('cp',S,calcularCp(S.cp)));
+    expRow.appendChild(pvSelectorInforme(S.cp));
     expRow.appendChild(pdfBtn);main.appendChild(expRow);
 
-    const {bar,panes,tabs}=makeRtabs(['📊 Resumen','📈 Strain','📐 Pu vs a/ℓ','📉 Pu vs Dosis','🧱 Sección','⚡ Re3 vs Dosis','🧪 Curva fR','📋 Datos'],S.cp_rtab,(i,pane)=>{S.cp_rtab=i;renderCpTab(i,pane);});
+    const {bar,panes,tabs}=makeRtabs(['📊 Resumen','📈 Strain','📐 Pu vs a/ℓ','📉 Pu vs Dosis','🧱 Sección','⚡ Re3 vs Dosis','🧪 Curva fR','📋 Datos','🛣️ Pavimento'],S.cp_rtab,(i,pane)=>{S.cp_rtab=i;renderCpTab(i,pane);});
     cpTabs=tabs;main.append(bar,panes);
     return main;
   }
@@ -32652,7 +33789,7 @@ function initFibraPlus54(){
       // Re3 note
       const re3ok=r.Re3>=0.10;
       // Re3 informativo eliminado del resumen - dato visible en pestaña Datos
-      setTimeout(()=>plotBarRatios(rows,'<b>Resumen de Cumplimiento — Contrapiso Industrial</b>',ID.barsCp),60);
+      setTimeout(()=>plotBarRatios(rows,'<b>Resumen de Cumplimiento — '+(r.pav?'Pavimento de Concreto':'Contrapiso Industrial')+'</b>',ID.barsCp),60);
     }else if(i===1){const d=_div('');d.id=ID.strainCp;pane.appendChild(d);setTimeout(()=>plotStrain(r,S.cp.fck,ID.strainCp),60);}
     else if(i===2){const d=_div('');d.id=ID.puCp;pane.appendChild(d);setTimeout(()=>plotPuAl(r,S.cp,ID.puCp),60);}
     // frcCp moved to i===6 above
@@ -32671,6 +33808,7 @@ function initFibraPlus54(){
     }
     else if(i===6){const d=_div('');d.id=_uid('fc');pane.appendChild(d);setTimeout(()=>plotFrcCurve(S.cp.dosis,d.id),60);}
     else if(i===7)pane.appendChild(cpDataTable(r));
+    else if(i===8)pane.appendChild(pvPanelResultados(S.cp,r));
   }
 
   function recalcCp(){
@@ -32688,7 +33826,8 @@ function initFibraPlus54(){
     if(S.cp.g2_activa&&r.Rat_ll!==null)gl.push({label:'Carga\nLineal',ratio:r.Rat_ll,is_cap:false});
     if(S.cp.g3_activa&&r.Rat_udl!==null)gl.push({label:'Carga\nUDL',ratio:r.Rat_udl,is_cap:false});
     gl.push({label:'Ratio\nAspecto',ratio:r.Rat_asp_norm,is_cap:false},{label:'Juntas\nACI 360',ratio:r.Rat_jun,is_cap:false});
-    plotGauges(gl,'Indicadores de Cumplimiento — Contrapiso Industrial',ID.gaugeCp);
+    pvFilasResumen(r,S.cp).forEach(x=>gl.push({label:x.label.replace(' · ','\n'),ratio:x.ratio,is_cap:x.is_cap,detalle:x.detalle}));
+    plotGauges(gl,'Indicadores de Cumplimiento — '+(r.pav?'Pavimento':'Contrapiso Industrial'),ID.gaugeCp);
     // Refresh active tab
     if(cpTabs[S.cp_rtab])renderCpTab(S.cp_rtab,cpTabs[S.cp_rtab]);
   }
@@ -32702,6 +33841,7 @@ function initFibraPlus54(){
     const expRow=_div('exp-row');
     const pdfBtn=_el('button',{class:'fp-btn fp-btn-r',style:'width:auto;padding:7px 16px'},'📄 Exportar PDF / Imprimir');
     pdfBtn.addEventListener('click',()=>exportPDF('ep',S,calcularEp(S.ep)));
+    expRow.appendChild(pvSelectorInforme(S.ep));
     expRow.appendChild(pdfBtn);main.appendChild(expRow);
 
     const {bar,panes,tabs}=makeRtabs(['📊 Resumen','📐 Deflexión','🏗 ANSI-DSI','📈 Strain','🧪 Curva fR','📋 Datos'],S.ep_rtab,(i,pane)=>{S.ep_rtab=i;renderEpTab(i,pane);});
@@ -34386,6 +35526,7 @@ window.INVED={ abrir:abrir, cerrar:cerrar, set:set, guardar:guardar,
 // siempre, sin depender de una URL externa. Se puede sustituir por una
 // URL desde Datos de la empresa → 'URL del logo'.
 var FACT_LOGO_B64='iVBORw0KGgoAAAANSUhEUgAAAfQAAACHCAYAAADgF6tRAACORUlEQVR42ux9eZxcVZX/95x7X1X1lqSzQdgXFQ2K+gvuSyfu+zrVLqAjKkGRRURFXKguFcUBVGSToDiKOtrlMA4qbmjS7o7EZYQ4gKwCCSGhk/RSy7v3nN8f973q6iykt+p0xz583oekO1393n33nv18v8CczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmczMmc7Cw02+43n8/z7r5RWr5cCwCKxSIASMPz1Z+xUChgw4YNu33m5cuXa7FYlNmyEKpK3d3d3Ox7z+fzZjauz5z8c0mhUOBjN2wglIBbUNLiiA545J9DgYuY29cA0Iu8QR64Ze6szxn0Zt3f6tWrLQD09/dTqVSKAeiYfpAIqjquX9bVVbBLl25gAOjs7NSrrrrKEZHOpAUpFAp2w4YNXCqVatOwN0Y9+4rVq6MVANasWePG+h72hSROiJnKz+zs7NQ1a9bE+8h9o3y+O2rGJ3d2dmp/fz8B8KVSyc82BXbTitXRneV+6t6w03lgAlQbVJzupO4UECWM5XyrEph1j58z6+IiHa3+RQhM2niie5fnM0uWLJdVfUU3E+549erVUbJPx7yvU7sxW41zejaXL1/uxupgzaiHLRQKo6LvnR+CmbF69Xue7FycjWMAERDZCCYTdXS0tDzKGBsTuLUaV15WKVcevXDhwl8R859VnVGv2XKlfFf/9ofvVjUS2Qixi1Eul7Fo0WK//LjH3X/6O9/5wJ7uqVgs6j4yYlQoFGjnNVm7dm37N3uvO254uCzzF8xbXi4PfyKu1kwmk1HvPe8UzQMYh2NCKgpEba1tN82fv+DTD2zcGB916OHbi8WPbGhcl56eHiUizGTjPsVpkbEZgDlppimisN16CChq8hd8s1A4KPrt/x2R2bhdDj1g2bMGd2w/O96xw7TkchAv8F7BZKBEEBBAJDVr7cNtdPobfvmdb/f0FKhB3xAAzefzLS+83/cdOuyPzJCIdQJWQEFQAEqAMoHEg2fRKSAA5D2sMaiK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';
+window.CONCRE_LOGO_B64=FACT_LOGO_B64;   // lo usa la portada de la memoria de FibraPlus54
 
 // ── Estado del módulo (memoria temporal; la verdad vive en Supabase) ──
 var S = {
