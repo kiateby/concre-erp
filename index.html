@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261215030000';
+var APP_BUILD='20261215100000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -42889,6 +42889,15 @@ function puBordeRaw(Mr, Mn, a, ell) {
   return al >= 0.2 ? Pu02 : Pu0 + (al / 0.2) * (Pu02 - Pu0);
 }
 function puDual(Mr, Mn, A, ell) { return (2 * Math.PI + 1.8 * A / ell) * (Mr + Mn) / 1000; }
+// Dos cargas iguales a x mm entre centros — TR34 4ª ed. Ec. 27 (a/ℓ = 0) y Ec. 28 (a/ℓ ≥ 0.2), interpoladas
+// como las de una carga, y sin pasar de dos cargas por separado. Se usa en las revisiones de dos ruedas
+// sobre un borde o una junta y de dos patas de rack espalda con espalda (puDual queda igual para la
+// revisión de siempre de ruedas gemelas en el centro, que es más conservadora).
+function puDosCargas(Mr, Mn, a, x, ell) {
+  const M = (Mr + Mn) / 1000, al = a / ell;
+  const P0 = (2 * Math.PI + 1.8 * x / ell) * M, P2 = (4 * Math.PI / (1 - a / (3 * ell)) + 1.8 * x / (ell - a / 2)) * M;
+  return Math.min(al >= 0.2 ? P2 : P0 + (al / 0.2) * (P2 - P0), 2 * puInterior(Mr, Mn, a, ell));
+}
 // ESQUINA — TR34 §7.4.2. Depende SOLO de Mn: la fibra no aporta en esquina. Y no lleva crédito
 // por dovelas, porque ACI 302.1R las exige a ≥ 300 mm de la intersección de juntas: en la
 // esquina de un paño no hay dovela.
@@ -42999,7 +43008,7 @@ const FS_DEFECTO = { rueda: 1.7, rack: 1.7, udl: 1.7, lineal: 1.7 };
 //   Lx_cm, Ly_cm             (panel de juntas)
 //   FS: { rueda, rack, udl, lineal }   (opcional)
 //   cargas: [
-//     { tipo:'rack',  P_kg, x_cm, y_cm, gF:1.2, interior:true, borde:true, esquina:true, nombre },
+//     { tipo:'rack',  P_kg, x_cm, y_cm, gF:1.2, interior:true, borde:true, esquina:true, espalda:false, sep_cm, nombre },
 //     { tipo:'rueda', W_kg, A_cm2, sep_cm, gF:1.6, impacto:1.0, interior:true, dual:true, borde:true, nombre },
 //     { tipo:'lineal', Q_kg_m, gF:1.0, nombre },
 //     { tipo:'udl', q_kg_m2, gF:1.0, nombre },
@@ -43070,6 +43079,36 @@ function evaluar(e) {
              u === 'esquina' ? `Mn = ${Mn.toFixed(1)} N·mm/mm (la fibra no aporta en esquina, y no hay dovela en la esquina del paño)${a / ell > AL_ESQ_MAX ? ' · a/ℓ = ' + (a / ell).toFixed(2) + ' > ' + AL_ESQ_MAX + ': se usa el valor en ' + AL_ESQ_MAX + ' (la fórmula de TR34 no cubre placas tan grandes)' : ''}` : `Mr = ${Mr.toFixed(1)} · Mn = ${Mn.toFixed(1)} N·mm/mm`,
              `Pu = ${Pu.toFixed(1)} kN · demanda ${Pd.toFixed(1)} kN · uso = ${(Pd / Pu).toFixed(2)}`, 'TR34 4ª ed.');
       });
+      // Dos apoyos iguales a sep_cm entre centros (racks espalda con espalda) — TR34 sec. 7.8.2: si están a no
+      // más de 2h actúan como UNA carga sobre el área que los envuelve; si están más lejos, como dos cargas
+      // (Ec. 27–28 en el centro y la razón borde/centro en el borde). El par se revisa en el centro y junto a
+      // una junta. En el cruce de dos juntas con la misma transferencia la capacidad es comparable a la de una
+      // junta (TR34 sec. 7.7), así que la revisión de borde lo cubre; la esquina libre sigue revisándose con una
+      // pata, como siempre.
+      const sepE = c.espalda && c.sep_cm > 0 ? c.sep_cm * 10 : 0;
+      if (sepE > 0) {
+        const nom2 = nombre + ' · dos patas espalda con espalda', Pd2 = 2 * Pd, una = sepE <= 2 * h;
+        let caps;
+        if (una) {
+          const ladoX = c.x_cm * 10, ladoY = sepE + c.y_cm * 10, a2 = Math.sqrt(ladoX * ladoY / Math.PI);
+          caps = [c.interior !== false && ['interior', puInterior(Mr, Mn, a2, ell)], c.borde !== false && ['borde', puBordeRaw(Mr, Mn, a2, ell) * (1 + borde_pct / 100)]].filter(Boolean);
+          paso(nom2 + ': una sola carga', 'Centros a ≤ 2h: una carga sobre el área que envuelve las dos placas (TR34 sec. 7.8.2)',
+               `separación ${c.sep_cm} cm ≤ 2h = ${(2 * h / 10).toFixed(0)} cm · área ${(ladoX / 10).toFixed(0)} × ${(ladoY / 10).toFixed(0)} cm · a = ${a2.toFixed(1)} mm`, `Pd = 2 × ${Pd.toFixed(2)} = ${Pd2.toFixed(2)} kN`, 'TR34 4ª ed. sec. 7.8.2');
+          const pz2 = punzonamiento(Pd2, ladoX, ladoY, h, fck, yc);
+          chequeos.push({ id: 'P-' + i + '-esp-cara', carga: nom2, tipo: 'punzonamiento', motor: 'A', ubic: 'cara de la carga', demanda: pz2.v_cara, capacidad: pz2.vMax, uso: pz2.uso_cara, ok: pz2.uso_cara <= 1, unidad: 'MPa' });
+          chequeos.push({ id: 'P-' + i + '-esp-perim', carga: nom2, tipo: 'punzonamiento', motor: 'A', ubic: 'perímetro a 2d', demanda: pz2.v_perim, capacidad: pz2.vRdc, uso: pz2.uso_perim, ok: pz2.uso_perim <= 1, unidad: 'MPa' });
+        } else {
+          const P2i = puDosCargas(Mr, Mn, a, sepE, ell);
+          caps = [c.interior !== false && ['interior', P2i], c.borde !== false && ['borde', Math.min(P2i * (Pb * (1 + borde_pct / 100)) / Pi, 2 * Pb * (1 + borde_pct / 100))]].filter(Boolean);
+          paso(nom2 + ': dos cargas', 'Centros a más de 2h: dos cargas (TR34 Ec. 27–28; en el borde, por la razón borde/centro, sec. 7.8.4)',
+               `separación ${c.sep_cm} cm > 2h = ${(2 * h / 10).toFixed(0)} cm`, `Pu,2 cargas = ${P2i.toFixed(1)} kN · demanda ${Pd2.toFixed(1)} kN`, 'TR34 4ª ed. sec. 7.8');
+        }
+        caps.forEach(([u, Pu]) => {
+          chequeos.push({ id: 'A-' + i + '-esp-' + u, carga: nom2, tipo: 'rack', motor: 'A', ubic: u, demanda: Pd2, capacidad: Pu, uso: Pd2 / Pu, ok: Pd2 <= Pu, unidad: 'kN' });
+          paso(nom2 + ': capacidad ' + u, u === 'interior' ? (una ? 'Pu,int (TR34 §7.3)' : 'TR34 Ec. 27–28') : (una ? 'Pu,borde·(1 + %transferencia)' : 'Pu,2 cargas × razón borde/centro'),
+               '', `Pu = ${Pu.toFixed(1)} kN · demanda ${Pd2.toFixed(1)} kN · uso = ${(Pd2 / Pu).toFixed(2)}`, 'TR34 4ª ed.');
+        });
+      }
       // Punzonamiento (TR34 / EC2 §6.4) — sin aporte de la fibra
       const pz = punzonamiento(Pd, c.x_cm * 10, c.y_cm * 10, h, fck, yc);
       chequeos.push({ id: 'P-' + i + '-cara', carga: nombre, tipo: 'punzonamiento', motor: 'A', ubic: 'cara de la carga', demanda: pz.v_cara, capacidad: pz.vMax, uso: pz.uso_cara, ok: pz.uso_cara <= 1, unidad: 'MPa' });
@@ -43110,6 +43149,16 @@ function evaluar(e) {
       if (c.borde !== false) {
         chequeos.push({ id: 'A-' + i + '-borde', carga: nombre, tipo: 'rueda', motor: 'A', ubic: 'borde', demanda: Pd, capacidad: Pb, uso: Pd / Pb, ok: Pd <= Pb, unidad: 'kN' });
         paso(nombre + ': capacidad borde', 'Pu,borde (TR34 §7.4)', `Mr = ${Mr.toFixed(1)} · Mn = ${Mn.toFixed(1)}`, `Pu = ${Pb.toFixed(1)} kN · uso = ${(Pd / Pb).toFixed(2)}`, 'TR34 4ª ed.');
+        // Las dos ruedas del mismo eje sobre un borde o una junta: es lo que pasa cuando el equipo cruza una
+        // junta. TR34 sec. 7.8.4: la capacidad de las dos cargas en el centro se reduce por la razón
+        // borde/centro de una carga. La transferencia de la junta (%) entra igual que en la revisión de una rueda.
+        if (c.dual && c.sep_cm > 0) {
+          const Pb2 = Pb * (1 + borde_pct / 100), P2i = puDosCargas(Mr, Mn, a, c.sep_cm * 10, ell), P2b = Math.min(P2i * Pb2 / Pi, 2 * Pb2);
+          chequeos.push({ id: 'A-' + i + '-dual_borde', carga: nombre, tipo: 'rueda', motor: 'A', ubic: 'borde, par de ruedas', demanda: Pd2, capacidad: P2b, uso: Pd2 / P2b, ok: Pd2 <= P2b, unidad: 'kN' });
+          paso(nombre + ': par de ruedas sobre un borde o una junta', 'Pu = Pu,2 cargas × Pu,borde·(1 + %transferencia) / Pu,int ; Pu,2 cargas por TR34 Ec. 27–28',
+               `x = ${c.sep_cm} cm · Pu,2 cargas = ${P2i.toFixed(1)} kN · razón borde/centro = ${(Pb2 / Pi).toFixed(3)}`,
+               `Pu = ${P2b.toFixed(1)} kN · demanda ${Pd2.toFixed(1)} kN · uso = ${(Pd2 / P2b).toFixed(2)}`, 'TR34 4ª ed. sec. 7.8.4');
+        }
       }
       // Punzonamiento de la rueda: se usa un cuadrado equivalente a la huella
       const lado = Math.sqrt(c.A_cm2 * 100);
@@ -43348,7 +43397,7 @@ const API = {
   U, G, fckDeFc, mrDeFc,
   TABLA_FRC, DOSIS_MIN_UTIL, interpolarFrc,
   calcFctm, calcEcm, calcFctdFl, calcEll, calcLambda, calcSr, calcMn, calcMp, calcMmalla,
-  puInterior, puBordeRaw, puDual, puEsquinaRaw, punzonamiento, repeticionesPCA, calcularCp,
+  puInterior, puBordeRaw, puDual, puDosCargas, puEsquinaRaw, punzonamiento, repeticionesPCA, calcularCp,
   westergaard, FS_RANGO, FS_DEFECTO,
   evaluar, juntasPanel, buscarDiseno, cantidadFibra, comparaFibraMalla, recomendarDiseno, kDeCbr, FC_LISTA,
   H_MIN, H_MAX,
@@ -43506,9 +43555,9 @@ function cargasRacks(o) {
   return cPuntual({
     nombre: 'Pata de rack selectivo · ' + niv + ' niveles · ' + tb + ' tarimas de ' + W + ' kg',
     P: P, x: pl.x, y: pl.y, est: 'D', gF: 1.2,
-    nota: 'N × W / 2 por nivel + 4 % de vigas. Pida la carga por pata al proveedor (ANSI MH16.1). Placa base editable.',
+    nota: 'N × W / 2 por nivel + 4 % de vigas. Pida la carga por pata al proveedor (ANSI MH16.1). Placa base editable. Se revisa también con el rack de atrás (espalda con espalda, patas a 30 cm entre centros).',
     ayuda: 'Pata de una estantería industrial (rack). Es la carga más exigente de una bodega: todo lo que está en ese cuerpo del rack baja al piso por unas pocas placas de 15 × 15 cm. Se calcula como los niveles de tarima por el peso de cada tarima, repartido entre las dos patas del marco, más un 4 % por las vigas. Pídale al proveedor del rack la carga exacta por pata.',
-  });
+  }, { espalda: true, sep_cm: 30 });
 }
 function udlBodega(W) { return W <= 600 ? 500 : W <= 1200 ? 650 : 800; }
 
@@ -44021,7 +44070,7 @@ var DESCARGO_CORTO = 'PREDIMENSIONAMIENTO COMERCIAL · NO ES UNA MEMORIA DE CÁL
 // Lo que el programa NO verifica. Va en el informe, no en una nota al pie: es lo primero que
 // pregunta un ingeniero revisor y es lo que delimita la responsabilidad de CONCRE.
 var NO_REVISA = [
-  'Efecto de grupo de patas de rack cercanas (racks espalda con espalda, patas a menos de unas 3 veces el radio de rigidez).',
+  'Efecto de grupo de más de dos patas de rack cercanas. Sí se revisan dos patas espalda con espalda (TR34 sec. 7.8.2).',
   'Alabeo y fisuración por retracción restringida. Se mitiga con las juntas, el curado y la barrera, pero no se calcula.',
   'Asentamientos del suelo, diferenciales o totales. Eso lo da el estudio de suelos.',
   'Movimiento térmico en cámaras congeladas y su efecto en la separación de juntas.',
@@ -47066,7 +47115,7 @@ function cargasParaMotor(S) {
     var u = c.ubic || {};
     // gF NUNCA puede quedar vacío o en cero: eso anularía la demanda y todo «cumpliría».
     var r = { tipo: c.tipo, nombre: c.nombre, gF: Math.max(1, num(c.gF, GF_DEF[c.tipo] || 1)) };
-    if (c.tipo === 'rack') { r.P_kg = Math.max(0, num(c.P_kg, 0)); r.x_cm = Math.max(1, num(c.x_cm, 10)); r.y_cm = Math.max(1, num(c.y_cm, 10)); r.interior = u.interior !== false; r.borde = u.borde !== false; r.esquina = u.esquina !== false; }
+    if (c.tipo === 'rack') { r.P_kg = Math.max(0, num(c.P_kg, 0)); r.x_cm = Math.max(1, num(c.x_cm, 10)); r.y_cm = Math.max(1, num(c.y_cm, 10)); r.interior = u.interior !== false; r.borde = u.borde !== false; r.esquina = u.esquina !== false; r.espalda = !!c.espalda; r.sep_cm = Math.max(0, num(c.sep_cm, 0)); }
     else if (c.tipo === 'rueda') { r.W_kg = Math.max(0, num(c.W_kg, 0)); r.A_cm2 = Math.max(1, num(c.A_cm2, 100)); r.sep_cm = Math.max(0, num(c.sep_cm, 0)); r.dual = !!c.dual; r.impacto = Math.min(2, Math.max(1, num(c.impacto, 1))); r.interior = u.interior !== false; r.borde = u.borde !== false; }
     else if (c.tipo === 'lineal') { r.Q_kg_m = num(c.Q_kg_m, 0); }
     else if (c.tipo === 'udl') { r.q_kg_m2 = num(c.q_kg_m2, 0); }
@@ -47177,6 +47226,10 @@ function tarjetaCarga(S, c, idx, redibujar) {
     n('Carga por apoyo (kg)', 'P_kg', 'Lo que baja al piso por UN apoyo, no el peso total');
     n('Placa · lado x (cm)', 'x_cm', 'Medida de la placa metálica que toca el piso');
     n('Placa · lado y (cm)', 'y_cm', 'La otra medida de esa misma placa');
+    var ckE = el('input', { type: 'checkbox' }); ckE.checked = !!c.espalda; ckE.addEventListener('change', function () { c.espalda = ckE.checked; if (c.espalda && !(num(c.sep_cm, 0) > 0)) c.sep_cm = 30; redibujar(); });
+    g.appendChild(el('div', { class: 'ls-f' }, [el('label', {}, ['Otro apoyo igual al lado']), el('label', { class: 'ls-chk' }, [ckE, 'Sí (racks espalda con espalda)']),
+      el('div', { class: 'hint' }, ['Dos patas muy juntas: el piso las siente como una sola carga del doble'])]));
+    if (c.espalda) n('Separación entre las dos patas (cm)', 'sep_cm', 'De centro a centro. En racks espalda con espalda suele ser de 25 a 35 cm');
   }
   if (c.tipo === 'rueda') {
     n('Carga por rueda (kg)', 'W_kg', 'Lo que pesa UNA rueda con el equipo cargado');
@@ -48211,7 +48264,7 @@ function dibujarLienzo(S, holder, getModo, alCambiar, alEntrada, alSel) {
 }
 
 // ── diagnóstico de cumplimiento: alimenta los relojes en vivo y los mensajes de rechazo ──────────
-var UBIC_TXT = { interior: 'interior', borde: 'borde', esquina: 'esquina', dual: 'ruedas gemelas' };
+var UBIC_TXT = { interior: 'interior', borde: 'borde', esquina: 'esquina', dual: 'ruedas gemelas', 'borde, par de ruedas': 'par de ruedas en borde o junta' };
 function nombreCh(c) { return c.carga + (UBIC_TXT[c.ubic] ? ' · ' + UBIC_TXT[c.ubic] : ''); }
 function grupoCh(chs) {
   var peor = null; chs.forEach(function (c) { if (!peor || c.uso > peor.uso) peor = c; });
