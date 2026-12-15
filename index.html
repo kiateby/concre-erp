@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261215020000';
+var APP_BUILD='20261215030000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -30292,7 +30292,7 @@ function pvDefaults(){
     // g5 — vehículo
     g5_activa:false,g5_veh:'T3-S3',g5_peso_t:45.5,g5_eje:'Trídem dual',g5_eje_t:31.5,g5_nll:12,g5_dual:true,g5_nejes:3,
     g5_q:7,g5_sep_cm:35,g5_tw_cm:180,g5_dejes_cm:125,g5_gdin:1.6,g5_gfren:1.0,g5_gcomp:1.0,g5_agg_pct:15,
-    g5_interior:true,g5_borde:true,g5_junta:true,g5_envol:false,g5_eje_chk:true,g5_grupo:true,g5_esquina:true,g5_punz:true,g5_multi:true,g5_ext:true,
+    g5_interior:true,g5_borde:true,g5_junta:true,g5_envol:false,g5_eje_chk:true,g5_grupo:true,g5_esquina:true,g5_punz:true,g5_multi:true,g5_ext:false,
     // g6 — dovelas
     g6_activa:false,g6_auto:true,g6_alts:JSON.parse(JSON.stringify(PV_DOVELAS_DEF)),g6_z_mm:5,g6_K:407,g6_lt_pct:50,g6_fimp:1.2,g6_ancho_cm:400,
     // g7 — tránsito y AASHTO 93
@@ -30421,7 +30421,7 @@ function pvVehiculo(inp,r,h){
     // se aplica a un eje y no a varios ejes a la vez, de modo que en esas filas la razón no cambia.
     filas.push(Object.assign({id:id,label:label,norma:norma,Pu:Pu,Pd:Pd,nset:nset,rat:Pu/Pd,rat_c:v.gcomp>1?Pu/(Pd*(soloNorma?1:v.gcomp)):null,rat_n:Pu/(v.Pd_n*nset),soloNorma:!!soloNorma},extra||{}));
   };
-  const multi=inp.g5_multi!==false, ext=inp.g5_ext!==false;   // proyectos anteriores no traen la clave: se revisa
+  const multi=inp.g5_multi!==false, ext=inp.g5_ext===true;   // varias ruedas: se revisa salvo que se apague; tres ejes (estimación): solo si se pide
   const s784=' y sec. 7.8.4';
   if(inp.g5_interior)f('int','Centro de losa',v.noComb?'TR-34 Ec. 27–28':'TR-34 Ec. 21–22',v.Pu_int,1);
   if(inp.g5_borde)   f('borde','Borde libre',v.noComb?'TR-34 Ec. 27–28'+s784:'TR-34 Ec. 23–24',v.Pu_borde,1);
@@ -31889,7 +31889,7 @@ function pvHtml(inp,r){
         if(malC.length) dep.push('con el factor '+fC+': '+nom(malC));
         const vars=[].concat(haySf?['sin contar el aporte de la fibra']:[]).concat(haySep?['con las llantas como cargas separadas']:[]).concat(hayNa?['sin trabazón en las juntas']:[]).concat(hayC?['con el factor '+fC]:[]);
         const lista=vars.length>1?vars.slice(0,-1).join(', ')+' y '+vars[vars.length-1]:vars[0];
-        if(firmes.length&&!dep.length) f+=sello(true,'Las verificaciones del centro, del borde y de las juntas cumplen en todas las variantes.','Cumplen también '+lista+'. Las filas de borde libre con varias ruedas, la esquina libre y las estimaciones de tres ejes se tratan aparte, como detalle constructivo.');
+        if(firmes.length&&!dep.length) f+=sello(true,'Las verificaciones del centro, del borde y de las juntas cumplen en todas las variantes.','Cumplen también '+lista+'. Las filas de borde libre con varias ruedas y la esquina libre'+(v.filas.some(x=>x.ext)?', y las estimaciones de tres ejes,':'')+' se tratan en sus apartados, con su recomendación constructiva.');
         else if(dep.length) f+=sello(null,'Hay verificaciones cuyo cumplimiento depende de una hipótesis.','No cumplirían '+dep.join('; ')+'. Requieren el criterio del profesional responsable.');
       }
     }
@@ -31911,7 +31911,7 @@ function pvHtml(inp,r){
       f+=par('<b>Dónde aplica.</b> Un borde libre es un borde de losa sin dovelas, sin barras de amarre y sin losa contigua que ayude. En un pavimento hay dos casos: el borde transversal donde el pavimento empieza o termina, que cada eje cruza completo; y el borde longitudinal, cuando no está amarrado al cordón y caño o a la losa vecina y las llantas circulan pegadas a él. En las juntas del interior del pavimento estas filas no aplican: ahí rigen las de junta.');
       f+=tbl(['Caso','Razón','Qué representa'],bl.map(x=>row(td('<b>'+x.label+'</b>'),tdv('<b>'+x.rat.toFixed(2)+'</b>',colR(x)),tdg(que[x.id]))));
       if(malos.length) f+=sello(null,'Bordes libres con paso de camiones: requieren detalle.','En los bordes libres por donde crucen o circulen las llantas se requiere una de estas soluciones: (a) dar transferencia de carga, con dovelas en el borde transversal de inicio y de final, y con barras de amarre al cordón y caño o a la losa contigua en el borde longitudinal; (b) engrosar el borde; o (c) mantener la huella de rodamiento alejada del borde.'+(jOk?' Con transferencia de carga pasa a regir la condición de junta, que cumple.':''));
-      else f+=sello(true,'Los bordes libres cumplen con varias ruedas a la vez.','La menor razón es '+Math.min.apply(null,bl.map(x=>x.rat)).toFixed(2)+'. Aun así, es buena práctica amarrar el borde longitudinal al cordón y caño o a la losa contigua.');
+      else f+=sello(true,'Los bordes libres cumplen con varias ruedas a la vez.','La menor razón es '+Math.min.apply(null,bl.map(x=>x.rat)).toFixed(2)+'. Recomendación constructiva, propia de cualquier pavimento de concreto con cualquier tipo de refuerzo: amarrar el borde longitudinal al cordón y caño o a la losa contigua, y dar transferencia de carga con dovelas donde el pavimento empieza y termina.');
     }
     if(esq){
       const okE=esq.rat>=1;
@@ -31922,8 +31922,8 @@ function pvHtml(inp,r){
       f+=figC(pvSvgEsquinas(),'Fig. 0 — Esquinas libres y cruces de juntas con transferencia de carga','78%');
       const sol='(a) dar transferencia de carga con dovelas en las dos juntas que forman la esquina, con lo que pasa a regir la condición de junta; o (b) engrosar el borde'+(v.h_esq?' a '+N(v.h_esq/10,1)+' cm':'')+' en una franja de al menos 1 m, con transición gradual. Las esquinas interiores no requieren nada adicional mientras sus juntas conserven la transferencia de carga.';
       if(okE&&!v.esq_justa) f+=sello(true,'La esquina libre cumple: razón '+esq.rat.toFixed(2)+'.','Aun en las esquinas sin ninguna transferencia de carga, la losa de '+N(inp.h_cm,1)+' cm resiste la carga de diseño.');
-      else if(okE) f+=sello(null,'Esquina libre: cumple con margen estrecho (razón '+esq.rat.toFixed(2)+'). Se recomienda detalle.',
-        'El resultado depende de que las dos llantas del par actúen como una sola carga, lo que TR-34 permite porque su separación ('+N(v.sep/10,0)+' cm) no supera dos veces el espesor ('+N(v.dosH/10,0)+' cm). Con un espesor real algo menor, o con llantas algo más separadas, las dos llantas se revisan como cargas separadas y la razón baja a '+v.rat_esq_rob.toFixed(2)+'. Por eso, en las esquinas que queden realmente libres y con paso de llantas se recomienda una de dos soluciones: '+sol);
+      else if(okE) f+=sello(true,'La esquina libre cumple: razón '+esq.rat.toFixed(2)+'.',
+        'Recomendación constructiva: en las esquinas que queden realmente libres y con paso de llantas conviene '+sol+' Con ello el resultado deja de depender de la separación entre llantas y de la tolerancia del espesor (ver la tabla de robustez).');
       else f+=sello(null,'Esquina libre: razón '+esq.rat.toFixed(2)+'.','En las esquinas que queden realmente libres y con paso de llantas se requiere una de dos soluciones: '+sol);
     }
     out.flexion=f;
@@ -31978,7 +31978,7 @@ function pvHtml(inp,r){
         if(inp.g5_multi!==false){
           const mj=(et,rt,n,est)=>{ if(rt!=null) f2.push(row(td(et),tdg('Borde del grupo más las dovelas bajo las '+n+' cargas, sin superar la del centro'+(est?'. Estimación':'')),tdv('<b>'+rt.toFixed(2)+'</b>',col(rt>=1)),td((est&&rt>=1)?badgeE:badge(rt>=1,est)))); };
           mj('Eje completo sobre la junta',o.rat_j_eje,2); mj('Dos ejes consecutivos a lo largo de la junta',o.rat_j_tan,2);
-          if(inp.g5_ext!==false) mj('Tres ejes a lo largo de la junta',o.rat_j_tri,3,true);
+          if(inp.g5_ext===true) mj('Tres ejes a lo largo de la junta',o.rat_j_tri,3,true);
         }
       }
       t+=tbl(['Estado último — TR-34 sec. 6.5 y sec. 7.9','Expresión','Valor','Unidad'],f2);
@@ -32444,7 +32444,7 @@ function pvComponer(c){
     const V=pvVeredicto(filasRes), det=V.det, corto=x=>x.label.replace('Camión: ','').toLowerCase();
     const solTxt='Losa de '+N(inp.h_cm,1)+' cm, Fibra Plus 54 mm a '+inp.dosis.toFixed(1)+' kg/m³'+(inp.MR_esp>0?', MR '+N(inp.MR_esp,0)+' kg/cm²':'')+', k = '+N(inp.k/PV_KGCM3_NMM3,2)+' kg/cm³, juntas a '+inp.Lx_cm+' × '+inp.Ly_cm+' cm';
     // filas de borde o esquina libres que cumplen solo por la regla de 2h: margen estrecho
-    const justas=(r.veh&&r.veh.justas?r.veh.justas:[]).map(x=>PV_CORTO[x.id].toLowerCase()), hayBordes=det.length||justas.length;
+    const justas=[], hayBordes=det.length>0;   // el margen estrecho se trata como recomendación constructiva en su apartado
     if(V.estado==='no') b+=h.sello(false,'Hay verificaciones que no cumplen: '+V.no.map(corto).join('; ')+'.',solTxt);
     else if(hayBordes) b+=h.sello(null,'La solución cumple las verificaciones del centro de la losa y de las juntas. Los bordes y esquinas libres piden detalle constructivo.',solTxt);
     else b+=h.sello(true,'La solución cumple todas las verificaciones.',solTxt);
@@ -33594,7 +33594,7 @@ function pvSidebar(sb,cp,recalc,kI){
     num(body,'Trabazón en junta aserrada (%)','g5_agg_pct',{step:1,min:0,max:50},'TR-34 §7.9: 15 % con la junta poco abierta. Sin trabazón: 0.');
     body.appendChild(nota('<b>Revisiones</b>'));
     [['g5_interior','Centro de losa'],['g5_borde','Borde libre'],['g5_junta','Junta aserrada'],['g5_envol','Borde con huella de 1 llanta (envolvente)'],['g5_eje_chk','Eje completo'],['g5_grupo','Dos ejes consecutivos'],['g5_multi','Varias ruedas sobre borde o junta'],['g5_ext','Tres ejes (estimación, la norma no da fórmula)'],['g5_esquina','Esquina libre'],['g5_punz','Punzonamiento']]
-      .forEach(([k,l])=>body.appendChild(_tog(l,cp[k]!==false&&!!(cp[k]===undefined?(k==='g5_multi'||k==='g5_ext'):cp[k]),v=>{cp[k]=v;recalc();}).el));
+      .forEach(([k,l])=>body.appendChild(_tog(l,cp[k]!==false&&!!(cp[k]===undefined?(k==='g5_multi'):cp[k]),v=>{cp[k]=v;recalc();}).el));
   }));
 
   // ── g7 · Tránsito y AASHTO 93

@@ -61,7 +61,7 @@ const base = { dosis: 2.5, h_cm: 15, k: 0.098, v: 0.20, borde_pct: 15, esq_pct: 
 // 6. Caso Iconic completo: factor de norma 1.6, k calculado (4.46 kg/cm³), fR del fabricante a 3.0 kg/m³
 { const inp = Object.assign({}, base, M.pvDefaults(), { dosis: 3, h_cm: 18, k: 0.04375, borde_pct: 0, esq_pct: 0, Lx_cm: 350, Ly_cm: 400, fck: 35, MR_esp: 45,
     g1_activa: false, g2_activa: false, g3_activa: false, g4_activa: false, g5_activa: true, g6_activa: true, g7_activa: true, g8_activa: true,
-    g7_anios_const: 5, g7_anio: 2025, g7_W18_manual: 723322, g6_auto: false });
+    g7_anios_const: 5, g7_anio: 2025, g7_W18_manual: 723322, g6_auto: false, g5_ext: true });
   inp.g7_veh[5].nc = 85; inp.g7_veh[1].no = 102; inp.g7_veh[6].no = 32; inp.g6_alts[1].on = true;
   const r = M.calcularCp(inp), v = r.veh, f = id => v.filas.filter(x => x.id === id)[0];
   t('fabricante a 3.0 kg/m³: fR1 1.10, fR3 0.98, fR4 0.99', r.fR1 === 1.10 && r.fR3 === 0.98 && r.fR4 === 0.99, [r.fR1, r.fR3, r.fR4].join());
@@ -99,7 +99,9 @@ const base = { dosis: 2.5, h_cm: 15, k: 0.098, v: 0.20, borde_pct: 15, esq_pct: 
   t('Iconic: Winkler 3.00 (subrasante) y 4.46 kg/cm³ (con base); el diseño usa el calculado', cerca(r.wk.ks, 3.0, 0.001) && cerca(r.wk.kc, 4.46, 0.01) && r.wk.calculado === true, r.wk.ks + ' / ' + r.wk.kc);
   const filas = M.pvFilasResumen(r, inp);
   const V = M.pvVeredicto(filas);
-  t('Iconic: ninguna verificación incumple; solo pide detalle la estimación de tres ejes en borde libre', V.estado === 'detalle' && V.no.length === 0 && V.det.length === 1 && /tres ejes a lo largo de borde libre/.test(V.det[0].label), V.estado + ' | ' + V.no.concat(V.det).map(x => x.label).join());
+  { const i0 = Object.assign({}, inp, { g5_ext: undefined }), r0 = M.calcularCp(i0), V0 = M.pvVeredicto(M.pvFilasResumen(r0, i0));
+    t('sin pedir las estimaciones de tres ejes: no aparecen y todas las verificaciones cumplen', !r0.veh.filas.some(x => x.ext) && V0.estado === 'ok' && V0.det.length === 0, V0.estado); }
+  t('con las estimaciones encendidas: solo pide detalle la de tres ejes en borde libre', V.estado === 'detalle' && V.no.length === 0 && V.det.length === 1 && /tres ejes a lo largo de borde libre/.test(V.det[0].label), V.estado + ' | ' + V.no.concat(V.det).map(x => x.label).join());
   // con el factor adicional 1.4 la carga de diseño del par es la de la memoria de referencia (115.37 kN) y los grupos de ejes usan el factor de norma
   { const rb = M.calcularCp(Object.assign({}, inp, { g5_gfren: 1.4, g5_gcomp: 1 })), g = id => rb.veh.filas.filter(x => x.id === id)[0];
     t('factor adicional 1.4: Pd = 115.37 kN; centro 2.42, borde 1.34', cerca(rb.veh.Pd, 115.37, 0.01) && cerca(g('int').rat, 2.417, 0.002) && cerca(g('borde').rat, 1.340, 0.002), rb.veh.Pd);
