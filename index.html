@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261214233000';
+var APP_BUILD='20261215010000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -30182,6 +30182,8 @@ const TABLA_FRC={2.3:[0.80,0.78,0.79,0.79],2.5:[0.85,0.83,0.84,0.85],3.0:[1.10,0
 const DOSIS_LIST=Object.keys(TABLA_FRC).map(Number).sort((a,b)=>a-b);
 
 function interpolarFrc(dosis){
+  // por debajo de la dosis mínima ensayada no se extrapola a favor: se reduce en proporción
+  if(dosis<DOSIS_LIST[0]){ const f=Math.max(0,+dosis||0)/DOSIS_LIST[0]; return TABLA_FRC[DOSIS_LIST[0]].map(x=>x*f); }
   dosis=Math.max(DOSIS_LIST[0],Math.min(DOSIS_LIST[DOSIS_LIST.length-1],dosis));
   for(let i=0;i<DOSIS_LIST.length-1;i++){
     const d0=DOSIS_LIST[i],d1=DOSIS_LIST[i+1];
@@ -30290,7 +30292,7 @@ function pvDefaults(){
     // g5 — vehículo
     g5_activa:false,g5_veh:'T3-S3',g5_peso_t:45.5,g5_eje:'Trídem dual',g5_eje_t:31.5,g5_nll:12,g5_dual:true,g5_nejes:3,
     g5_q:7,g5_sep_cm:35,g5_tw_cm:180,g5_dejes_cm:125,g5_gdin:1.6,g5_gfren:1.0,g5_gcomp:1.4,g5_agg_pct:15,
-    g5_interior:true,g5_borde:true,g5_junta:true,g5_envol:false,g5_eje_chk:true,g5_grupo:true,g5_esquina:true,g5_punz:true,
+    g5_interior:true,g5_borde:true,g5_junta:true,g5_envol:false,g5_eje_chk:true,g5_grupo:true,g5_esquina:true,g5_punz:true,g5_multi:true,g5_ext:true,
     // g6 — dovelas
     g6_activa:false,g6_auto:true,g6_alts:JSON.parse(JSON.stringify(PV_DOVELAS_DEF)),g6_z_mm:5,g6_K:407,g6_lt_pct:50,g6_fimp:1.2,g6_ancho_cm:400,
     // g7 — tránsito y AASHTO 93
@@ -30328,6 +30330,7 @@ function pvWinkler(inp){
   w.ks=w.ks_kNm3/PV_G/1000;                 // kg/cm³
   w.ks_pci=w.ks/PV_PCI_KGCM3;
   w.kc_pci=pvKCombinadoPCA(w.ks_pci,tb/2.54);
+  w.fuera=(w.ks_pci<50||w.ks_pci>300||(tb>0&&tb/2.54<4)||tb/2.54>12);   // fuera del rango tabulado por la PCA
   w.kc=w.kc_pci*PV_PCI_KGCM3;               // kg/cm³, conjunto base + subrasante
   w.k_adopt=(+inp.g8_k_adopt>0)?+inp.g8_k_adopt:Math.round(w.kc*100)/100;   // por omisión, el calculado; otro valor solo si viene de un ensayo
   w.k_uso=inp.k/PV_KGCM3_NMM3;              // el que entra al cálculo (campo «Balasto k»)
@@ -30343,6 +30346,16 @@ function pvPuMulti(M,a,s,ell){            // M = Mp+Mn (N·mm/mm); s = x  (doble
   const al=a/ell, P0=(2*Math.PI+1.8*s/ell)*M/1000, P02=(4*Math.PI/(1-a/(3*ell))+1.8*s/(ell-a/2))*M/1000;
   return al>=0.2?P02:P0+(al/0.2)*(P02-P0);
 }
+// Punzonamiento con la carga junto a un borde libre o en una esquina libre: perímetros de la
+// figura 7.8 de TR-34 (el perímetro a 2d se corta contra el borde). Se toma la orientación
+// más desfavorable de la huella. Sin descuento de la reacción del terreno.
+function pvPunzBorde(P_kN,x,y,h,fck,yc,pos){
+  const b=punzonamiento(P_kN,x,y,h,fck,yc), d=b.d, P=P_kN*1000;
+  const u0=pos==='esq'?(x+y):(Math.max(x,y)+2*Math.min(x,y));
+  const u1=u0+(pos==='esq'?Math.PI*d:2*Math.PI*d);
+  const vc=P/(u0*d), vp=P/(u1*d);
+  return {d:d,u0:u0,u1:u1,vRdc:b.vRdc,vMax:b.vMax,v_cara:vc,v_perim:vp,uso_cara:vc/b.vMax,uso_perim:vp/b.vRdc,ok:(vc<=b.vMax&&vp<=b.vRdc)};
+}
 function pvVehiculo(inp,r,h){
   const v={};
   const nll=Math.max(1,Math.round(+inp.g5_nll||1));
@@ -30352,58 +30365,105 @@ function pvVehiculo(inp,r,h){
   v.a1=Math.sqrt(v.Ac*100/Math.PI);                        // mm
   v.gdin=Math.max(1,+inp.g5_gdin||1); v.gfren=Math.max(1,+inp.g5_gfren||1); v.gama=v.gdin*v.gfren;
   v.dual=!!inp.g5_dual; v.sep=Math.max(0,(+inp.g5_sep_cm||0)*10); v.dosH=2*h;
-  v.combinada=v.dual&&v.sep>0&&v.sep<=v.dosH;              // TR-34 §7.8.2: centros a no más de 2h → una sola carga
+  v.combinada=v.dual&&v.sep>0&&v.sep<=v.dosH&&!inp._separadas;   // TR-34 sec. 7.8.2: centros a no más de 2h → una sola carga
+  v.noComb=v.dual&&!v.combinada;                           // par a más de 2h: carga doble (Ec. 27–28)
   v.nset=v.dual?2:1;
   v.Pset=v.nset*v.Pll;                                     // kg del conjunto (par de llantas o llanta sencilla)
   if(v.dual&&v.combinada){ v.Acomb=Math.PI*v.a1*v.a1+2*v.a1*v.sep; v.a=Math.sqrt(v.Acomb/Math.PI); }
   else { v.Acomb=Math.PI*v.a1*v.a1; v.a=v.a1; }
   v.al=v.a/r.ell; v.al1=v.a1/r.ell;
   v.Pd=v.Pset*v.gama*PV_G/1000;                            // kN de diseño (TR-34: 1,6 para cargas dinámicas, que ya cubre frenado y giro)
-  v.Pd_n=v.Pset*v.gdin*PV_G/1000;                          // kN con solo el factor dinámico
+  v.Pd_n=v.Pset*v.gdin*PV_G/1000;                          // kN con solo el factor dinámico de norma
   v.gcomp=Math.max(1,+inp.g5_gcomp||1);                    // factor adicional de comparación (informativo; 1 = no se muestra)
   v.Pd_c=v.Pd*v.gcomp;
   v.Pserv=v.Pset*PV_G/1000;                                // kN de servicio
   const M=r.Mp+r.Mn, Mr=r.Mp, Mn=r.Mn;
-  // llanta doble separada más de 2h: se trata como carga doble (Ec. 27–28)
-  const cap=(fn)=> (v.dual&&!v.combinada)?null:fn;
-  v.Pu_int=(v.dual&&!v.combinada)?pvPuMulti(M,v.a1,v.sep,r.ell):puInterior(Mr,Mn,v.a,r.ell);
-  v.Pu_borde=puBordeRaw(Mr,Mn,v.a,r.ell);
-  v.Pu_esq=puEsquinaRaw(Mn,v.a,r.ell);
+  // Una carga sobre el radio de cálculo (Ec. 21–26)
+  const P1i=puInterior(Mr,Mn,v.a,r.ell), P1b=puBordeRaw(Mr,Mn,v.a,r.ell), P1e=puEsquinaRaw(Mn,v.a,r.ell);
+  if(v.noComb){
+    // Dos llantas a más de 2h: carga doble en el centro (Ec. 27–28). Para el borde y la esquina no hay
+    // expresión de carga doble: TR-34 sec. 7.8.4 reduce la capacidad del centro por la razón borde/centro
+    // de una carga. La misma regla se aplica a la esquina, por analogía.
+    v.Pu_int=Math.min(pvPuMulti(M,v.a1,v.sep,r.ell),2*P1i);
+    v.Pu_borde=v.Pu_int*P1b/P1i; v.Pu_esq=v.Pu_int*P1e/P1i;
+  }else{ v.Pu_int=P1i; v.Pu_borde=P1b; v.Pu_esq=P1e; }
+  v.kb=v.Pu_borde/v.Pu_int;                                // razón borde/centro de un conjunto (sec. 7.8.4)
   v.Pu_env=puBordeRaw(Mr,Mn,v.a1,r.ell);                   // envolvente: carga del conjunto sobre la huella de UNA llanta
-  // Juntas — TR-34 §7.9: capacidad efectiva = X/(1−t) + Y, sin transferir más del 50 % ni superar la interior
+  // Juntas — TR-34 sec. 7.9: capacidad efectiva = X/(1−t) + Y, sin transferir más del 50 % ni superar la interior
   v.agg=Math.max(0,Math.min(50,+inp.g5_agg_pct||0))/100;
   v.Pu_jctrl=Math.min(v.Pu_borde/(1-v.agg),2*v.Pu_borde,v.Pu_int);
-  // eje completo: los dos conjuntos de un mismo eje, a tw entre centros (Ec. 27–28)
+  v.kj=v.Pu_jctrl/v.Pu_int;                                // razón junta aserrada/centro
   v.tw=Math.max(0,(+inp.g5_tw_cm||0)*10); v.dejes=Math.max(0,(+inp.g5_dejes_cm||0)*10); v.nejes=Math.max(1,Math.round(+inp.g5_nejes||1));
+  // Varias cargas (TR-34 sec. 7.8): rige la menor entre la suma de las cargas por separado, la suma
+  // de los pares y la expresión del grupo.
+  // eje completo: los dos conjuntos de un mismo eje, a tw entre centros (Ec. 27–28)
   v.Pu_eje=v.tw>0?Math.min(pvPuMulti(M,v.a,v.tw,r.ell),2*v.Pu_int):null;
-  // grupo: dos ejes consecutivos (cuatro conjuntos), Ec. 29–30. Solo con factor de norma: el
-  // frenado redistribuye carga entre ejes, no la aumenta en todas las llantas a la vez.
-  v.Pu_grupo=(v.nejes>=2&&v.tw>0&&v.dejes>0)?Math.min(pvPuMulti(M,v.a,v.tw+v.dejes,r.ell),4*v.Pu_int,v.Pu_eje!=null?2*v.Pu_eje:Infinity):null;
-  // punzonamiento sobre la huella del conjunto (rectángulo equivalente)
-  const hx=(v.dual&&v.combinada)?(2*v.a1+v.sep):2*v.a1*Math.sqrt(Math.PI)/2, hy=(v.dual&&v.combinada)?2*v.a1:2*v.a1*Math.sqrt(Math.PI)/2;
-  v.hx=hx; v.hy=hy; v.pz=punzonamiento(v.Pd,hx,hy,h,inp.fck,inp.yc);
+  // dos conjuntos seguidos de un mismo lado (ejes consecutivos), a dejes entre centros (Ec. 27–28)
+  v.Pu_tan=(v.nejes>=2&&v.dejes>0)?Math.min(pvPuMulti(M,v.a,v.dejes,r.ell),2*v.Pu_int):null;
+  // dos ejes consecutivos (cuatro conjuntos), Ec. 29–30
+  v.Pu_grupo=(v.nejes>=2&&v.tw>0&&v.dejes>0)?Math.min(pvPuMulti(M,v.a,v.tw+v.dejes,r.ell),4*v.Pu_int,2*v.Pu_eje,2*v.Pu_tan):null;
+  // Tres ejes: TR-34 no da expresión. Estimación: la misma forma de las Ec. 27–30 con la distancia
+  // entre las cargas extremas. No es un valor normativo; se informa aparte.
+  v.Pu_tri=(v.nejes>=3&&v.dejes>0)?Math.min(pvPuMulti(M,v.a,2*v.dejes,r.ell),3*v.Pu_int,1.5*v.Pu_tan):null;
+  v.Pu_seis=(v.nejes>=3&&v.tw>0&&v.dejes>0)?Math.min(pvPuMulti(M,v.a,v.tw+2*v.dejes,r.ell),6*v.Pu_int,3*v.Pu_eje,1.5*v.Pu_grupo,2*v.Pu_tri):null;
+  // Punzonamiento. Huella: cuadrado equivalente de la llanta; en llanta doble, el rectángulo que
+  // envuelve a las dos cuando sus perímetros a 2d se traslapan.
+  const dpz=0.75*h, lado=v.a1*Math.sqrt(Math.PI), envuelve=v.dual&&(v.sep-lado)<4*dpz;
+  const hx=envuelve?(v.sep+lado):lado, hy=lado, Ppz=(v.dual&&!envuelve)?v.Pd/2:v.Pd;
+  v.hx=hx; v.hy=hy; v.Ppz=Ppz; v.pz=punzonamiento(Ppz,hx,hy,h,inp.fck,inp.yc);
+  v.pz_b=inp.g5_borde?pvPunzBorde(Ppz,hx,hy,h,inp.fck,inp.yc,'borde'):null;
+  v.pz_e=inp.g5_esquina?pvPunzBorde(Ppz,hx,hy,h,inp.fck,inp.yc,'esq'):null;
   const filas=[];
   const f=(id,label,norma,Pu,nset,soloNorma,extra)=>{
-    if(Pu==null)return;
+    if(Pu==null||!isFinite(Pu))return;
     const Pd=(soloNorma?v.Pd_n:v.Pd)*nset;
-    // rat_c: la misma razón con el factor adicional de comparación (no aplica al grupo de ejes)
-    filas.push(Object.assign({id:id,label:label,norma:norma,Pu:Pu,Pd:Pd,rat:Pu/Pd,rat_c:(v.gcomp>1&&!soloNorma)?Pu/(Pd*v.gcomp):null,rat_n:Pu/(v.Pd_n*nset),soloNorma:!!soloNorma},extra||{}));
+    // rat_c: la misma razón con el factor adicional de comparación. Igual que el factor adicional de diseño,
+    // se aplica a un eje y no a varios ejes a la vez, de modo que en esas filas la razón no cambia.
+    filas.push(Object.assign({id:id,label:label,norma:norma,Pu:Pu,Pd:Pd,nset:nset,rat:Pu/Pd,rat_c:v.gcomp>1?Pu/(Pd*(soloNorma?1:v.gcomp)):null,rat_n:Pu/(v.Pd_n*nset),soloNorma:!!soloNorma},extra||{}));
   };
-  if(inp.g5_interior)f('int','Centro de losa','TR-34 Ec. 21–22',v.Pu_int,1);
-  if(inp.g5_borde)   f('borde','Borde libre','TR-34 Ec. 23–24',v.Pu_borde,1);
-  if(inp.g5_junta)   f('jctrl','Junta aserrada (trabazón '+Math.round(v.agg*100)+' %)','TR-34 §7.9',v.Pu_jctrl,1);
+  const multi=inp.g5_multi!==false, ext=inp.g5_ext!==false;   // proyectos anteriores no traen la clave: se revisa
+  const s784=' y sec. 7.8.4';
+  if(inp.g5_interior)f('int','Centro de losa',v.noComb?'TR-34 Ec. 27–28':'TR-34 Ec. 21–22',v.Pu_int,1);
+  if(inp.g5_borde)   f('borde','Borde libre',v.noComb?'TR-34 Ec. 27–28'+s784:'TR-34 Ec. 23–24',v.Pu_borde,1);
+  if(inp.g5_junta)   f('jctrl','Junta aserrada (trabazón '+Math.round(v.agg*100)+' %)','TR-34 sec. 7.9',v.Pu_jctrl,1);
   if(inp.g5_envol&&v.dual&&v.combinada) f('env','Borde libre, huella de una sola llanta','Envolvente (no normativa)',v.Pu_env,1);
   if(inp.g5_eje_chk) f('eje','Eje completo (dos conjuntos a '+(v.tw/10).toFixed(0)+' cm)','TR-34 Ec. 27–28',v.Pu_eje,2);
+  if(inp.g5_eje_chk&&multi&&v.Pu_eje!=null){
+    if(inp.g5_borde) f('eje_b','Eje completo sobre un borde libre transversal','TR-34 Ec. 27–28'+s784,v.Pu_eje*v.kb,2,false,{detalle:true});
+    if(inp.g5_junta) f('eje_j','Eje completo sobre una junta aserrada transversal','TR-34 Ec. 27–28, sec. 7.8.4 y 7.9',v.Pu_eje*v.kj,2);
+  }
+  // Varios ejes: solo con el factor de norma. Un factor adicional por frenado o aceleración traslada
+  // carga de un eje a otro; no la aumenta en todos los ejes a la vez.
   if(inp.g5_grupo)   f('grupo','Dos ejes consecutivos (cuatro conjuntos)','TR-34 Ec. 29–30',v.Pu_grupo,4,true);
-  if(inp.g5_esquina) f('esq','Esquina libre (sin transferencia)','TR-34 Ec. 25–26',v.Pu_esq,1,false,{detalle:true});
+  if(inp.g5_grupo&&multi&&v.Pu_tan!=null){
+    if(inp.g5_borde) f('tan_b','Dos ejes consecutivos a lo largo de un borde libre','TR-34 Ec. 27–28'+s784,v.Pu_tan*v.kb,2,true,{detalle:true});
+    if(inp.g5_junta) f('tan_j','Dos ejes consecutivos a lo largo de una junta aserrada','TR-34 Ec. 27–28, sec. 7.8.4 y 7.9',v.Pu_tan*v.kj,2,true);
+  }
+  if(inp.g5_grupo&&ext&&v.nejes>=3&&v.Pu_tri!=null){
+    f('seis','Tres ejes (seis conjuntos) en el centro','Estimación: extensión de TR-34 Ec. 29–30',v.Pu_seis,6,true,{ext:true,detalle:true});
+    if(inp.g5_borde) f('tri_b','Tres ejes a lo largo de un borde libre','Estimación: extensión de TR-34 Ec. 27–28',v.Pu_tri*v.kb,3,true,{ext:true,detalle:true});
+    if(inp.g5_junta) f('tri_j','Tres ejes a lo largo de una junta aserrada','Estimación: extensión de TR-34 Ec. 27–28',v.Pu_tri*v.kj,3,true,{ext:true,detalle:true});
+  }
+  if(inp.g5_esquina) f('esq','Esquina libre (sin transferencia)',v.noComb?'TR-34 Ec. 25–26; regla de la sec. 7.8.4 por analogía':'TR-34 Ec. 25–26',v.Pu_esq,1,false,{detalle:true});
   v.filas=filas;
-  // espesor que haría cumplir la esquina libre con la demanda completa (para la recomendación de borde engrosado)
+  // Esquina libre: capacidad a otro espesor. `rob` = además tratando las dos llantas como cargas
+  // separadas, que es lo que aplica en cuanto el espesor baja de sep/2 (el resultado no depende
+  // entonces de estar justo en el límite de 2h).
+  const esqCap=(hh,rob)=>{
+    const fl=calcFctdFl(r.fctm,inp.yc,hh), mn=calcMn(fl,hh), mp=calcMp(hh,inp.yc,r.sr1,r.sr4), el=calcEll(r.Ecm,hh,inp.v,inp.k);
+    const comb=v.dual&&v.sep>0&&v.sep<=2*hh;
+    const sep_=()=>{ const i1=puInterior(mp,mn,v.a1,el); return Math.min(pvPuMulti(mp+mn,v.a1,v.sep,el),2*i1)*puEsquinaRaw(mn,v.a1,el)/i1; };
+    if(!v.dual) return puEsquinaRaw(mn,v.a1,el);
+    if(!comb) return sep_();
+    const c=puEsquinaRaw(mn,Math.sqrt((Math.PI*v.a1*v.a1+2*v.a1*v.sep)/Math.PI),el);
+    return rob?Math.min(c,sep_()):c;
+  };
+  v.rat_esq_rob=inp.g5_esquina?esqCap(h,true)/v.Pd:null;   // esquina sin depender de la regla de 2h
+  v.esq_justa=!!(inp.g5_esquina&&v.Pu_esq>=v.Pd&&v.rat_esq_rob<1);
+  // espesor que haría cumplir la esquina libre aun con las llantas como cargas separadas (borde engrosado)
   v.h_esq=null;
-  if(inp.g5_esquina&&v.Pu_esq<v.Pd){
-    for(let hh=h+5;hh<=600;hh+=5){
-      const fl=calcFctdFl(r.fctm,inp.yc,hh), mn=calcMn(fl,hh), el=calcEll(r.Ecm,hh,inp.v,inp.k);
-      if(puEsquinaRaw(mn,v.a,el)>=v.Pd){ v.h_esq=hh; break; }
-    }
+  if(inp.g5_esquina&&(v.Pu_esq<v.Pd||v.esq_justa)){
+    for(let hh=h+5;hh<=600;hh+=5){ if(esqCap(hh,true)>=v.Pd){ v.h_esq=hh; break; } }
   }
   return v;
 }
@@ -30433,7 +30493,8 @@ function pvDovelasAuto(h_cm){
 }
 function pvDovelas(inp,r,h){
   const D={alts:[]};
-  D.auto=inp.g6_auto!==false;
+  // automático solo si se pidió, o si el proyecto no trae dovelas propias
+  D.auto=inp.g6_auto===true||(inp.g6_auto==null&&!(inp.g6_alts&&inp.g6_alts.length));
   const lista=D.auto?pvDovelasAuto(inp.h_cm):(inp.g6_alts||[]);
   const z=Math.max(0,+inp.g6_z_mm||0), K=Math.max(1,+inp.g6_K||407), Es=200000;
   const lt=Math.max(0,Math.min(50,+inp.g6_lt_pct||50))/100, fimp=Math.max(1,+inp.g6_fimp||1);
@@ -30490,13 +30551,26 @@ function pvDovelas(inp,r,h){
     o.Pdow=Math.min(o.Psh,o.Pbb,o.Pest);
     o.gobierna=o.Pdow===o.Pest?'estallido del concreto':o.Pdow===o.Pbb?'aplastamiento y flexión':'cortante del acero';
     o.Y=o.nef*o.Pdow;                                                // kN transferibles por las dovelas
-    // servicio vs último: la fuerza máxima de servicio (Friberg) no debe pasar de la capacidad de diseño
-    o.rat_F=o.Fmax>0?o.Pdow*1000/o.Fmax:null;
+    // Dovela más cargada: la fuerza del reparto elástico de Friberg, llevada a carga de diseño (se le
+    // quita el factor de servicio y se le pone el de diseño), contra la capacidad de diseño de TR-34.
+    o.F_ult=veh?o.Fmax*veh.gama/fimp:null;
+    o.rat_F=(o.F_ult>0)?o.Pdow*1000/o.F_ult:null;
     if(veh){
       o.Ylim=Math.min(o.Y,veh.Pu_borde);                             // no se transfiere más del 50 %
       o.Pu_jconst=Math.min(veh.Pu_borde+o.Ylim,veh.Pu_int);
       o.rat_j=o.Pu_jconst/veh.Pd; o.rat_j_n=o.Pu_jconst/veh.Pd_n;
       o.transf=Math.min(0.5,o.Y/veh.Pd);
+      // Varias ruedas sobre la junta con dovelas: capacidad de borde del grupo (sec. 7.8.4) más lo que
+      // pasan las dovelas que quedan a 0,9·ℓ de alguna de las cargas, sin superar la del centro.
+      const grupoJ=(PuG,n,x)=>{ if(PuG==null)return null;
+        const Xb=PuG*veh.kb, ndov=((n-1)*Math.min(x,1.8*r.ell)+1.8*r.ell)/s, Yg=ndov*o.Pdow;
+        return Math.min(Xb+Math.min(Yg,Xb),PuG); };
+      o.Pu_j_eje=grupoJ(veh.Pu_eje,2,veh.tw); o.Pu_j_tan=grupoJ(veh.Pu_tan,2,veh.dejes); o.Pu_j_tri=grupoJ(veh.Pu_tri,3,veh.dejes);
+      o.rat_j_eje=o.Pu_j_eje!=null?o.Pu_j_eje/(2*veh.Pd):null;
+      o.rat_j_tan=o.Pu_j_tan!=null?o.Pu_j_tan/(2*veh.Pd_n):null;
+      o.rat_j_tri=o.Pu_j_tri!=null?o.Pu_j_tri/(3*veh.Pd_n):null;
+      const mm=[o.rat_j_eje,o.rat_j_tan].filter(x=>x!=null);
+      o.rat_j_multi=mm.length?Math.min.apply(null,mm):null;
     }
     D.alts.push(o);
   });
@@ -30546,7 +30620,7 @@ function pvTransito(inp,r,h){
   const A={};
   A.R=Math.max(50,Math.min(99.9,+inp.g7_R||75)); A.ZR=-pvInvNorm(A.R/100);
   A.S0=+inp.g7_S0||0.35; A.pi=+inp.g7_pi||4.5; A.pt=+inp.g7_pt||2.0; A.dPSI=A.pi-A.pt;
-  A.J=+inp.g7_J||3.8; A.Cd=+inp.g7_Cd||1.0;
+  A.J=+inp.g7_J||3.8; A.Cd=+inp.g7_Cd||0.9;
   A.MR=+inp.MR_esp>0?+inp.MR_esp:r.fctm*(1.6-h/1000)/0.0980665;      // kg/cm²; si no se especifica, flexotracción de EC2/TR-34
   A.MR_esp=+inp.MR_esp>0;
   A.Sc=A.MR*PV_KGCM2_PSI;
@@ -30575,10 +30649,56 @@ function pvJuntasACI330(h_cm){
 // Punto único de entrada: lo llama calcularCp antes de devolver.
 function pvExtras(inp,r,h){
   r.pav=!!(inp.g5_activa||inp.g7_activa);
-  if(inp.g8_activa){ try{ r.wk=pvWinkler(inp); }catch(e){ r.wk=null; } }
-  if(inp.g5_activa&&(+inp.g5_eje_t>0)){ try{ r.veh=pvVehiculo(inp,r,h); }catch(e){ r.veh=null; } }
-  if(inp.g6_activa){ try{ r.dov=pvDovelas(inp,r,h); }catch(e){ r.dov=null; } }
-  if(inp.g7_activa){ try{ r.tr=pvTransito(inp,r,h); }catch(e){ r.tr=null; } }
+  // Un bloque encendido que no se pudo calcular queda anotado: aparece en la tabla resumen como
+  // «no calculado» y la solución no se da por cumplida.
+  r.pv_err=[];
+  const falla=(bloque,e)=>r.pv_err.push({bloque:bloque,msg:String((e&&e.message)||e)});
+  const fin=x=>typeof x==='number'&&isFinite(x);
+  const hayBloque=inp.g5_activa||inp.g6_activa||inp.g7_activa||inp.g8_activa;
+  if(hayBloque&&!([inp.h_cm,inp.fck,inp.yc,inp.k,inp.dosis].every(x=>fin(x)&&x>0)&&fin(inp.v)&&inp.v>=0&&inp.v<0.5&&fin(r.Mn)&&r.Mn>0&&fin(r.ell)&&r.ell>0)){
+    falla('Datos generales','el espesor, la resistencia del concreto, γc, k y la dosis deben ser números mayores que cero');
+    if(r.pav){ r.Lmax_330=pvJuntasACI330(inp.h_cm); r.Rat_jun330=r.Lmax/r.Lmax_330; }
+    return;
+  }
+  if(inp.g8_activa){
+    try{ r.wk=pvWinkler(inp); }catch(e){ r.wk=null; falla('Coeficiente de Winkler',e); } }
+  if(inp.g5_activa){
+    const nll=Math.round(+inp.g5_nll||0);
+    if(!(+inp.g5_eje_t>0)) falla('Camión','falta la carga del eje');
+    else if(!(nll>0)) falla('Camión','falta el número de llantas');
+    else if(inp.g5_dual&&nll%2) falla('Camión','con llanta doble el número de llantas debe ser par');
+    else{ try{ r.veh=pvVehiculo(inp,r,h); if(!r.veh.filas.length) falla('Camión','no hay ninguna ubicación de carga activa'); else if(!r.veh.filas.every(x=>fin(x.rat))){ r.veh=null; falla('Camión','el resultado no es un número: revisar los datos'); } }
+      catch(e){ r.veh=null; falla('Camión',e); } }
+  }
+  if(inp.g6_activa){
+    if(!r.veh) falla('Dovelas','se revisan con la carga del camión: active y complete el bloque del camión');
+    else{ try{ r.dov=pvDovelas(inp,r,h); if(!r.dov.alts.length) falla('Dovelas','no hay ninguna dovela activa');
+        else if(!r.dov.alts.every(o=>[o.rat_j,o.rat_F,o.Pdow].every(x=>x==null||fin(x)))){ r.dov=null; falla('Dovelas','el resultado no es un número: revisar los datos de las dovelas'); } }
+      catch(e){ r.dov=null; falla('Dovelas',e); } }
+  }
+  // Robustez: el mismo cálculo cambiando UNA hipótesis cada vez. No cambia el resultado de diseño;
+  // se informa al lado para mostrar de qué depende.
+  //   rat_sf  sin el momento residual de la fibra (Mp = 0). TR-34 sec. 7.4 pide Mp ≥ 50 % de Mn
+  //           para aplicar las líneas de rotura contando la fibra.
+  //   rat_sep las dos llantas del par como cargas separadas (sin la regla de 2h de la sec. 7.8.2)
+  //   rat_na  junta aserrada sin trabazón de agregados
+  if(r.veh){
+    const v=r.veh, anota=(clave,vv)=>{ v.filas.forEach(x=>{ const y=vv.filas.filter(z=>z.id===x.id)[0]; x[clave]=(y&&fin(y.rat))?y.rat:null; }); };
+    v.Re3=r.Re3; v.ductil=r.Re3>=0.5;
+    try{ const r0=Object.assign({},r,{Mp:0,Mr:0}); r.veh_sf=pvVehiculo(inp,r0,h); anota('rat_sf',r.veh_sf);
+      if(r.dov){ r0.veh=r.veh_sf; const d0=pvDovelas(inp,r0,h); r.dov.alts.forEach((o,i)=>{ const y=d0.alts[i]; if(y){ o.rat_j_sf=y.rat_j; o.rat_j_multi_sf=y.rat_j_multi; } }); } }catch(e){}
+    if(v.dual&&v.combinada){ try{ anota('rat_sep',pvVehiculo(Object.assign({},inp,{_separadas:true}),r,h)); }catch(e){} }
+    if(v.agg>0&&inp.g5_junta){ try{ anota('rat_na',pvVehiculo(Object.assign({},inp,{g5_agg_pct:0}),r,h)); }catch(e){} }
+    // filas que cumplen en el diseño pero no en alguna variante (sin contar las de detalle ni las estimaciones)
+    const firmes=v.filas.filter(x=>!x.detalle&&!x.ext&&x.rat>=1);
+    v.dep_fibra=firmes.filter(x=>x.rat_sf!=null&&x.rat_sf<1);
+    v.dep_2h=firmes.filter(x=>x.rat_sep!=null&&x.rat_sep<1);
+    v.dep_trab=firmes.filter(x=>x.rat_na!=null&&x.rat_na<1);
+    // filas de borde o esquina libres que cumplen solo gracias a la regla de 2h: margen estrecho
+    v.justas=v.filas.filter(x=>x.detalle&&!x.ext&&x.rat>=1&&x.rat_sep!=null&&x.rat_sep<1);
+  }
+  if(inp.g7_activa){ try{ r.tr=pvTransito(inp,r,h); if(!(r.tr.W18>0)) falla('Tránsito y AASHTO 93','no hay tránsito de diseño'); else if(!fin(r.tr.aashto.h_req)||!(r.tr.aashto.h_req>0)) falla('Tránsito y AASHTO 93','no se pudo obtener el espesor requerido'); }
+    catch(e){ r.tr=null; falla('Tránsito y AASHTO 93',e); } }
   if(r.pav){ r.Lmax_330=pvJuntasACI330(inp.h_cm); r.Rat_jun330=r.Lmax/r.Lmax_330; }
 }
 
@@ -30592,6 +30712,7 @@ function calcularCp(inp){
   [r.sr1,r.sr4]=calcSr(r.fR1,r.fR4);
   r.Mn=calcMn(r.fctd_fl,h);r.Mp=calcMp(h,inp.yc,r.sr1,r.sr4);
   r.Mr=r.Mp;r.Re3=r.Mp/r.Mn;
+  if(inp._sinFibra){ r.Mp=0; r.Mr=0; }   // variante informativa: sin el momento residual de la fibra
   if(inp.g1_activa){
     r.a_cp=Math.sqrt(inp.g1_x*inp.g1_y/Math.PI);r.al_cp=r.a_cp/r.ell;r.Pd_cp=inp.g1_P*inp.gF_rack;
     r.Pu_int=puInterior(r.Mr,r.Mn,r.a_cp,r.ell);
@@ -30736,14 +30857,14 @@ const TIPS={
 
 // ── FCK OPTIONS ───────────────────────────────────────────────────────────────
 const FCK_OPTS=[
-  {v:21.0846,l:"C21/28*  (f'c=215 kg/cm²  |  MR=29.0 kg/cm²)"},
-  {v:25,l:"C25/32  (f'c=255 kg/cm²  |  MR=31.6 kg/cm²)"},
-  {v:28,l:"C28/35  (f'c=286 kg/cm²  |  MR=33.5 kg/cm²)"},
-  {v:30,l:"C30/37  (f'c=306 kg/cm²  |  MR=34.6 kg/cm²)"},
-  {v:32,l:"C32/39  (f'c=326 kg/cm²  |  MR=35.8 kg/cm²)"},
-  {v:35,l:"C35/42  (f'c=357 kg/cm²  |  MR=37.4 kg/cm²)"},
-  {v:40,l:"C40/47  (f'c=408 kg/cm²  |  MR=40.0 kg/cm²)"},
-  {v:50.66,l:"C50/57*  (f'c=517 kg/cm²  |  MR=45.0 kg/cm²)"},
+  {v:21.0846,l:"C21/28  (f'c=215 kg/cm²  |  MR≈35 kg/cm²)"},
+  {v:25,l:"C25/32  (f'c=255 kg/cm²  |  MR≈38 kg/cm²)"},
+  {v:28,l:"C28/35  (f'c=286 kg/cm²  |  MR≈40 kg/cm²)"},
+  {v:30,l:"C30/37  (f'c=306 kg/cm²  |  MR≈42 kg/cm²)"},
+  {v:32,l:"C32/39  (f'c=326 kg/cm²  |  MR≈43 kg/cm²)"},
+  {v:35,l:"C35/42  (f'c=357 kg/cm²  |  MR≈45 kg/cm²)"},
+  {v:40,l:"C40/47  (f'c=408 kg/cm²  |  MR≈48 kg/cm²)"},
+  {v:50.66,l:"C50/57  (f'c=517 kg/cm²  |  MR≈54 kg/cm²)"},
 ];
 
 // ── PROYECTOS — Supabase (compartido por todos, sin almacenamiento local) ─────
@@ -31361,16 +31482,16 @@ function cpRows(r,inp){
 
 // ── TABLA COMPROBACIONES CP ───────────────────────────────────────────────────
 const NORMAS_CP={
-  'Puntual Interior':['TR-34 §7.3','Meyerhof interior — Pu/Pd ≥ 1.0'],
-  'Puntual Borde':['TR-34 §7.4','Losberg borde — Pu/Pd ≥ 1.0'],
-  'Puntual Esquina':['TR-34 §7.4','Losberg esquina — Pu/Pd ≥ 1.0'],
-  'MTC Simple Int.':['TR-34 §7.3','MHE rueda simple — Pu/Pd ≥ 1.0'],
-  'MTC Dual Int.':['TR-34 §7.5','MHE eje dual — Pu/Pd ≥ 1.0'],
-  'MTC Borde':['TR-34 §7.4','MHE borde — Pu/Pd ≥ 1.0'],
-  'Carga Lineal':['TR-34 §7.7','Hetenyi — Pd/Pu ≤ 1.0'],
-  'Carga UDL':['TR-34 §7.12','Carga uniforme — qd/qu ≤ 1.0'],
-  'Ratio Aspecto (÷1.5)':['TR-34 §11.10','Lmax/Lmin ≤ 1.5'],
-  'Juntas vs ACI 360':['ACI 360R-10 §7.3.3','Lmax ≤ 36×h(cm)'],
+  'Puntual Interior':['TR-34 Ec. 21–22','Meyerhof, carga interior — Pu/Pd ≥ 1.0'],
+  'Puntual Borde':['TR-34 Ec. 23–24','Meyerhof, carga de borde — Pu/Pd ≥ 1.0'],
+  'Puntual Esquina':['TR-34 Ec. 25–26','Meyerhof, carga de esquina — Pu/Pd ≥ 1.0'],
+  'MTC Simple Int.':['TR-34 Ec. 21–22','Rueda simple — Pu/Pd ≥ 1.0'],
+  'MTC Dual Int.':['TR-34 Ec. 27','Eje de dos ruedas — Pu/Pd ≥ 1.0'],
+  'MTC Borde':['TR-34 Ec. 23–24','Rueda en borde — Pu/Pd ≥ 1.0'],
+  'Carga Lineal':['TR-34 sec. 7.11, Ec. 34','Hetenyi — Pd/Pu ≤ 1.0'],
+  'Carga UDL':['TR-34 sec. 7.11, Ec. 35','Carga uniforme — qd/qu ≤ 1.0'],
+  'Ratio Aspecto (÷1.5)':['TR-34','Lmax/Lmin ≤ 1.5'],
+  'Juntas vs ACI 360':['ACI 360R-10','Lmax ≤ 36×h(cm)'],
 };
 function cpTable(r,inp){
   const rows=cpRows(r,inp);
@@ -31382,9 +31503,9 @@ function cpTable(r,inp){
     const norma=fila.norma||n0, crit=fila.crit||c0;
     const tr=_el('tr');
     // una fila «de detalle» (esquina libre) que no alcanza se marca en ámbar: pide un detalle constructivo
-    const estado=ratio===null?_el('span',{},'—'):(fila.detalle&&ratio<1?_el('span',{class:'b-warn'},['! REQUIERE DETALLE']):_badge(ratio,is_cap));
+    const estado=ratio===null?_el('span',{},'—'):(fila.detalle&&ratio<1?_el('span',{class:'b-warn'},['! REQUIERE DETALLE']):(fila.ext?_el('span',{class:'b-warn',style:'background:#F2F2F2;color:#58595B;border-color:#CFCFCF'},['ESTIMACIÓN']):_badge(ratio,is_cap)));
     tr.append(_el('td',{},[label]),_el('td',{style:'color:#939598;font-size:.76rem'},[norma]),_el('td',{style:'color:#939598;font-size:.76rem'},[crit]),
-      _el('td',{class:'val'},[ratio!==null?ratio.toFixed(3):'—']),_el('td',{},[estado]));
+      _el('td',{class:'val'},[(ratio!==null&&!fila.nocalc)?ratio.toFixed(3):'—']),_el('td',{},[estado]));
     tbl.appendChild(tr);
   });
   return tbl;
@@ -31442,7 +31563,7 @@ const PV_DOV_ACI=[
   {hasta:20,  rango:'17,5–20 cm',  red:'Ø 25 mm (1") × 41 cm a cada 30 cm', dia:'10 × 115 × 115 mm a cada 45 cm'},
   {hasta:27.5,rango:'22,5–27,5 cm',red:'Ø 32 mm (1¼") × 46 cm a cada 30 cm',dia:'19 × 115 × 115 mm a cada 50 cm'},
 ];
-const PV_CORTO={int:'Centro de losa',borde:'Borde libre',jctrl:'Junta aserrada',env:'Borde, huella de 1 llanta',eje:'Eje completo',grupo:'Dos ejes consecutivos',esq:'Esquina libre'};
+const PV_CORTO={int:'Centro de losa',borde:'Borde libre',jctrl:'Junta aserrada',env:'Borde, huella de 1 llanta',eje:'Eje completo',eje_b:'Eje completo en borde libre',eje_j:'Eje completo en junta aserrada',grupo:'Dos ejes consecutivos',tan_b:'Dos ejes a lo largo de borde libre',tan_j:'Dos ejes a lo largo de junta aserrada',seis:'Tres ejes en el centro (estimación)',tri_b:'Tres ejes a lo largo de borde libre (estimación)',tri_j:'Tres ejes a lo largo de junta aserrada (estimación)',esq:'Esquina libre'};
 function pvNum(x,d){
   if(x==null||!isFinite(x))return '—';
   const s=(+x).toFixed(d==null?2:d), p=s.split('.');
@@ -31454,22 +31575,39 @@ function pvEsc(x){ return String(x==null?'':x).replace(/[&<>"]/g,function(c){ret
 // Filas que se suman a la tabla resumen cuando hay bloques encendidos.
 function pvFilasResumen(r,inp){
   const rows=[];
+  // bloques encendidos que no se pudieron calcular: fila que no cumple, para que no pasen inadvertidos
+  (r.pv_err||[]).forEach(e=>rows.push({label:e.bloque+': no calculado',ratio:0,is_cap:true,nocalc:true,norma:'',crit:e.msg}));
   if(inp.g5_activa&&r.veh){
-    r.veh.filas.forEach(x=>rows.push({label:'Camión: '+PV_CORTO[x.id].charAt(0).toLowerCase()+PV_CORTO[x.id].slice(1),ratio:x.rat,is_cap:true,detalle:!!x.detalle,
-      norma:x.norma,crit:x.detalle?'Pu/Pd ≥ 1.0 solo si la esquina queda libre':'Pu/Pd ≥ 1.0'+(x.soloNorma?' (γ de norma)':'')}));
-    if(inp.g5_punz&&r.veh.pz) rows.push({label:'Camión: punzonamiento',ratio:Math.max(r.veh.pz.uso_cara,r.veh.pz.uso_perim),is_cap:false,norma:'TR-34 sec. 6.4 y EN 1992-1-1 sec. 6.4',crit:'v/vRd ≤ 1.0'});
+    const crit=x=>x.id==='esq'?'Pu/Pd ≥ 1.0 solo si la esquina queda libre'
+      :x.ext?'Pu/Pd ≥ 1.0 (estimación, no normativa)'
+      :x.detalle?'Pu/Pd ≥ 1.0 solo si el borde queda libre'
+      :'Pu/Pd ≥ 1.0'+(x.soloNorma&&r.veh.gfren>1?' (γ de norma)':'');
+    r.veh.filas.forEach(x=>rows.push({label:'Camión: '+PV_CORTO[x.id].charAt(0).toLowerCase()+PV_CORTO[x.id].slice(1),ratio:x.rat,is_cap:true,detalle:!!x.detalle,ext:!!x.ext,norma:x.norma,crit:crit(x)}));
+    if(inp.g5_punz&&r.veh.pz){
+      const usos=[r.veh.pz.uso_cara,r.veh.pz.uso_perim].concat(r.veh.pz_b?[r.veh.pz_b.uso_cara,r.veh.pz_b.uso_perim]:[]);
+      rows.push({label:'Camión: punzonamiento'+(r.veh.pz_b?' (centro y borde)':''),ratio:Math.max.apply(null,usos),is_cap:false,norma:'TR-34 sec. 6.4 y 7.10',crit:'v/vRd ≤ 1.0'});
+      if(r.veh.pz_e) rows.push({label:'Camión: punzonamiento en esquina libre',ratio:Math.max(r.veh.pz_e.uso_cara,r.veh.pz_e.uso_perim),is_cap:false,detalle:true,norma:'TR-34 sec. 6.4 y 7.10',crit:'v/vRd ≤ 1.0 solo si la esquina queda libre'});
+    }
   }
   if(inp.g6_activa&&r.dov){
     r.dov.alts.forEach((o,i)=>{
       const et=(o.tipo==='placa'?'Placa ':'Ø')+(o.tipo==='placa'?o.t.toFixed(1)+' mm':o.d.toFixed(0)+' mm')+' @'+(o.sep/10).toFixed(0);
       if(o.rat_j!=null) rows.push({label:'Junta con dovelas, '+et,ratio:o.rat_j,is_cap:true,norma:'TR-34 sec. 7.9',crit:'Pu,junta/Pd ≥ 1.0'});
-      if(o.rat_fb!=null) rows.push({label:'Dovela, aplastamiento '+et,ratio:o.rat_fb,is_cap:true,norma:'Friberg / ACI 325',crit:'fb/σb ≥ 1.0'});
-      if(o.rat_F!=null) rows.push({label:'Dovela, capacidad '+et,ratio:o.rat_F,is_cap:true,norma:'TR-34 sec. 6.5',crit:'Pdovela/F ≥ 1.0'});
+      if(inp.g5_multi!==false&&o.rat_j_multi!=null) rows.push({label:'Junta con dovelas, varias ruedas, '+et,ratio:o.rat_j_multi,is_cap:true,norma:'TR-34 Ec. 27–28, sec. 7.8.4 y 7.9',crit:'Pu,junta/Pd ≥ 1.0'});
+      if(o.rat_fb!=null) rows.push({label:'Dovela, aplastamiento '+et,ratio:o.rat_fb,is_cap:true,norma:'Friberg / ACI 325',crit:'fb/σb ≥ 1.0 (servicio)'});
+      if(o.rat_F!=null) rows.push({label:'Dovela más cargada, '+et,ratio:o.rat_F,is_cap:true,norma:'Friberg y TR-34 sec. 6.5',crit:'Pdovela/F de diseño ≥ 1.0'});
     });
   }
-  if(inp.g7_activa&&r.tr&&r.tr.aashto.rat_h!=null) rows.push({label:'AASHTO 93: espesor',ratio:r.tr.aashto.rat_h,is_cap:true,norma:'AASHTO 1993',crit:'h / h requerido ≥ 1.0'});
+  if(inp.g7_activa&&r.tr&&r.tr.aashto&&r.tr.aashto.rat_h!=null&&isFinite(r.tr.aashto.rat_h)) rows.push({label:'AASHTO 93: espesor',ratio:r.tr.aashto.rat_h,is_cap:true,norma:'AASHTO 1993',crit:'h / h requerido ≥ 1.0'});
   if(r.pav) rows.push({label:'Juntas vs ACI 330.2R',ratio:r.Rat_jun330,is_cap:false,norma:'ACI 330.2R-17',crit:'Lmáx ≤ '+r.Lmax_330+' cm'});
   return rows;
+}
+// Estado global a partir de las filas: 'no' (alguna verificación no cumple), 'detalle' (cumple, con
+// puntos de borde o de estimación que piden detalle constructivo) o 'ok'. Un valor que no es número no cumple.
+function pvOkFila(x){ return typeof x.ratio==='number'&&isFinite(x.ratio)&&x.ratio>=0&&(x.is_cap?x.ratio>=1:x.ratio<=1); }
+function pvVeredicto(filas){
+  const no=filas.filter(x=>!x.detalle&&!pvOkFila(x)), det=filas.filter(x=>x.detalle&&!pvOkFila(x));
+  return {estado:no.length?'no':det.length?'detalle':'ok',no:no,det:det};
 }
 
 // ── Piezas HTML ───────────────────────────────────────────────────────────────
@@ -31480,7 +31618,7 @@ function pvHtml(inp,r){
   const tdg=(t,s)=>td(t,'color:#6B6F73;font-size:'+fs(8.5)+';'+(s||''));
   const row=function(){ return '<tr>'+Array.prototype.join.call(arguments,'')+'</tr>'; };
   const th=t=>'<th style="background:#3D3D3D;color:#fff;padding:6px 8px;font-size:'+fs(8.5)+';text-align:left;font-weight:700;letter-spacing:.03em">'+t+'</th>';
-  const tbl=(cols,rows)=>'<table style="width:100%;border-collapse:collapse;margin-bottom:14px;page-break-inside:'+(rows.length>9?'auto':'avoid')+'"><tr>'+cols.map(th).join('')+'</tr>'+rows.join('')+'</table>';
+  const tbl=(cols,rows)=>'<table style="width:100%;border-collapse:collapse;margin-bottom:12px;page-break-inside:'+(rows.length>4?'auto':'avoid')+'"><tr>'+cols.map(th).join('')+'</tr>'+rows.join('')+'</table>';
   const sub=t=>'<p style="font-size:'+fs(9.8)+';font-weight:700;color:#3D3D3D;margin:16px 0 7px;border-left:3px solid #C8102E;padding-left:8px;page-break-after:avoid">'+t+'</p>';
   const par=t=>'<p style="font-size:'+fs(9)+';color:#3D3D3D;line-height:1.7;margin:6px 0 10px;text-align:justify">'+t+'</p>';
   const nota=(ref,t,c)=>{ c=c||'#1B4E8A'; return '<div style="border-left:3px solid '+c+';background:'+c+'11;padding:6px 10px;border-radius:0 4px 4px 0;margin:8px 0;page-break-inside:avoid"><span style="font-size:'+fs(7.5)+';font-weight:800;color:'+c+';text-transform:uppercase;letter-spacing:.06em">'+ref+'</span><p style="font-size:'+fs(8.3)+';color:#3D3D3D;margin:2px 0 0;line-height:1.5">'+t+'</p></div>'; };
@@ -31489,6 +31627,7 @@ function pvHtml(inp,r){
   const badge=(ok,det)=> ok?'<span style="background:#E8F5E9;color:#1E6B3C;padding:1px 8px;border-radius:8px;font-weight:700;font-size:'+fs(8)+';border:1px solid #A5D6A7;white-space:nowrap">✔ CUMPLE</span>'
     : det?'<span style="background:#FEF5E7;color:#B9770E;padding:1px 8px;border-radius:8px;font-weight:700;font-size:'+fs(8)+';border:1px solid #F5CBA7;white-space:nowrap">! REQUIERE DETALLE</span>'
     :'<span style="background:#FFEBEE;color:#C8102E;padding:1px 8px;border-radius:8px;font-weight:700;font-size:'+fs(8)+';border:1px solid #EF9A9A;white-space:nowrap">✘ NO CUMPLE</span>';
+  const badgeE='<span style="background:#F2F2F2;color:#58595B;padding:1px 8px;border-radius:8px;font-weight:700;font-size:'+fs(8)+';border:1px solid #CFCFCF;white-space:nowrap">ESTIMACIÓN</span>';
   const fig=(svg,cap)=>'<div style="margin:6px 0 10px;page-break-inside:avoid">'+svg+'<p style="font-size:'+fs(7.5)+';color:#6B6F73;text-align:center;margin:3px 0 0;font-style:italic">'+cap+'</p></div>';
   const figC=(svg,cap,ancho)=>'<div style="width:'+(ancho||'66%')+';margin:4px auto 10px">'+fig(svg,cap)+'</div>';
   const dos=(a,b,prop)=>'<div style="display:grid;grid-template-columns:'+(prop||'1fr 1fr')+';gap:12px;align-items:start;margin-bottom:6px">'+'<div>'+a+'</div><div>'+b+'</div></div>';
@@ -31632,13 +31771,15 @@ function pvHtml(inp,r){
       w.conservador?'Es menor que el calculado, de modo que queda del lado seguro.':'Es mayor que el calculado: debe respaldarse con un ensayo de placa (ASTM D1196).');
     t+=nota('Bowles — Foundation Analysis and Design','k<sub>s</sub> = 40 × FS × q<sub>a</sub> (kN/m³, con q<sub>a</sub> en kPa). La expresión supone que la capacidad última del suelo se alcanza con un asentamiento de 25 mm, de modo que k es esa presión dividida entre 0.025 m.')
       +nota('Portland Cement Association — efecto de una base granular sin tratar','El k del conjunto se toma de la tabla de la PCA según el k de la subrasante y el espesor de la base, interpolando entre los valores tabulados. Es recomendable confirmar el valor en obra con un ensayo de placa (ASTM D1196).');
+    if(w.fuera) t+=nota('Fuera del rango de la tabla','El k de la subrasante o el espesor de la base quedan fuera del rango tabulado por la PCA (50 a 300 pci, base de 4 a 12 pulgadas). El valor se obtuvo prolongando la tabla y debe confirmarse con un ensayo de placa.','#B9770E');
     out.winkler=t;
   }
 
   // ───────────── g5 · Vehículo ─────────────
   if(inp.g5_activa&&r.veh){
     const v=r.veh; let t='';
-    const cat=PV_VEHICULOS[inp.g5_veh]||null, hayC=v.gcomp>1;
+    const cat=PV_VEHICULOS[inp.g5_veh]||null, hayC=v.gcomp>1, hayF=v.gfren>1, gNorma=Math.abs(v.gdin-1.6)<0.005;
+    const fila=id=>v.filas.filter(x=>x.id===id)[0];
     t+=par('La losa se verifica para el eje más cargado del vehículo de diseño. Cada conjunto de llantas se convierte en una carga sobre un área de contacto circular, igual a la carga de la llanta dividida entre la presión de inflado.');
     t+=(
       tbl(['Dato','Valor','Unidad'],[
@@ -31657,20 +31798,31 @@ function pvHtml(inp,r){
         row(td(v.combinada?'<b>El par actúa como una sola carga</b>':'<b>El par se revisa como carga doble</b>'),tdv(v.combinada?'sí':'no'),tdg('TR-34 sec. 7.8.2')),
       ]:[]).concat([
         row(td('Carga de servicio del conjunto'),tdv(N(v.Pset,0)),td('kg ('+N(v.Pserv,1)+' kN)')),
-        row(td('Radio de contacto de cálculo, a'),tdv(N(v.a,1)),td('mm · a/ℓ = '+v.al.toFixed(3))),
+        row(td('Radio de contacto de cálculo, a'),tdv(N(v.a,1)),td('mm; a/ℓ = '+v.al.toFixed(3))),
       ]))
       +dos(fig(svgEje(v),'Fig. 0 — Esquema de carga del eje de diseño'),fig(svgHuella(v),'Fig. 0 — Área de contacto de cálculo')));
     t+=sub('Factor de carga');
-    const ff=[row(td('Dinámico, γ'),tdv(N(v.gdin,2)),tdv(N(v.Pd_n,2)+' kN'),tdg('TR-34 4ª ed. sec. 7.2: 1.6 para cargas dinámicas; ya considera frenado y giro'))];
-    if(v.gfren>1){ ff.push(row(td('Adicional definido por el usuario'),tdv(N(v.gfren,2)),td(''),tdg('No lo pide la norma')));
+    const ff=[row(td('Dinámico, γ'),tdv(N(v.gdin,2)),tdv(N(v.Pd_n,2)+' kN'),tdg(gNorma?'TR-34 4ª ed. sec. 7.2: factor para cargas dinámicas; ya considera frenado y giro':'Definido por el usuario; TR-34 sec. 7.2 fija 1.6 para cargas dinámicas'))];
+    if(hayF){ ff.push(row(td('Adicional por frenado y aceleración'),tdv(N(v.gfren,2)),td(''),tdg('Criterio conservador del proyecto; la norma no lo exige')));
       ff.push(row(td('<b>Total</b>'),tdv('<b>'+N(v.gama,2)+'</b>'),tdv('<b>'+N(v.Pd,2)+' kN</b>'),tdg(N(v.Pset,0)+' kg × '+N(v.gama,2)))); }
     t+=tbl(['Factor','Valor','Carga de diseño del conjunto','Origen'],ff);
-    t+=par('La carga de diseño de cada conjunto de llantas es <b>P<sub>d</sub> = '+N(v.Pset,0)+' kg × '+N(v.gama,2)+' = '+N(v.Pset*v.gama,0)+' kg ('+N(v.Pd,2)+' kN)</b>. El factor 1.6 de TR-34 para cargas dinámicas ya incluye los efectos de frenado y de giro, por lo que no se le suma otro factor. '
-      +(hayC?'Solo como sensibilidad, en la comparación se muestra además qué pasaría si la carga fuera '+Math.round((v.gcomp-1)*100)+' % mayor (factor total '+N(v.gama*v.gcomp,2)+').':''));
+    t+=par('La carga de diseño de cada conjunto de llantas es <b>P<sub>d</sub> = '+N(v.Pset,0)+' kg × '+N(v.gama,2)+' = '+N(v.Pset*v.gama,0)+' kg ('+N(v.Pd,2)+' kN)</b>. '
+      +(gNorma?'El factor '+N(v.gdin,2)+' es el que TR-34 fija para cargas dinámicas y ya incluye los efectos de frenado y de giro. ':'')
+      +(hayF?'Sobre ese factor, este proyecto aplica además '+N(v.gfren,2)+' por frenado y aceleración, como criterio conservador adicional al de la norma. En las revisiones de varios ejes a la vez se usa solo el factor de la norma, porque el frenado y la aceleración trasladan carga de un eje a otro y no la aumentan en todos al mismo tiempo. ':'')
+      +(hayC?'Solo como comparación, en las tablas se muestra además la razón que resultaría con un factor total de '+N(v.gama*v.gcomp,2)+'.':''));
+    t+=sub('Nivel de seguridad del cálculo');
+    const gG=v.gama*inp.yc;
+    t+=tbl(['Margen','Valor','Origen'],[
+      row(td('Factor que aumenta la carga'),tdv(N(v.gama,2)),tdg(hayF?N(v.gdin,2)+' de TR-34 × '+N(v.gfren,2)+' adicional del proyecto':(gNorma?'TR-34 4ª ed. sec. 7.2':'Definido por el usuario'))),
+      row(td('Coeficiente que reduce la resistencia del concreto y de la fibra, γ<sub>c</sub>'),tdv(N(inp.yc,2)),tdg('TR-34 4ª ed. sec. 7.2')),
+      row(td('<b>Margen total frente a la rotura</b>'),tdv('<b>'+N(gG,2)+'</b>'),tdg(N(v.gama,2)+' × '+N(inp.yc,2))),
+    ]);
+    t+=par('El cálculo aumenta la carga y, además, reduce la resistencia: entre la carga real del camión y la carga que agotaría la losa queda un margen total de '+N(gG,2)+'. Es un margen frente a la rotura bajo la carga máxima. El comportamiento bajo la repetición de cargas se revisa aparte'+(inp.g7_activa?', con AASHTO 93.':', con un método propio de pavimentos.'));
     out.vehiculo=t;
 
     // ── flexión
     let f='';
+    if(r.pav) f+=nota('Alcance del método','TR-34 se desarrolló para pisos industriales. Aquí se aplica al pavimento para revisar su resistencia a rotura bajo la carga máxima del camión, con las expresiones de Meyerhof que usa la guía. El efecto de las repeticiones de carga durante la vida útil no lo cubre esta revisión: se comprueba aparte'+(inp.g7_activa?' con AASHTO 93, que es un método propio de pavimentos, en su capítulo.':' con un método propio de pavimentos, como AASHTO 93.'));
     f+=par('Se usa el método de líneas de rotura de TR-34 (Meyerhof). <b>M<sub>n</sub></b> es el momento que resiste el concreto antes de fisurarse y <b>M<sub>p</sub></b> el que aporta la fibra después de la fisura. Cada ubicación tiene dos expresiones, para a/ℓ = 0 y para a/ℓ ≥ 0.2, y se interpola entre ellas. La losa cumple cuando la capacidad P<sub>u</sub> es igual o mayor que la carga de diseño P<sub>d</sub>.');
     const M=(r.Mp+r.Mn)/1000, Mn=r.Mn/1000;
     const lim=(id)=>{ const a=id==='env'?v.a1:v.a, e=r.ell;
@@ -31679,43 +31831,99 @@ function pvHtml(inp,r){
       if(id==='esq')  return [2*Mn,4*Mn/(1-a/e),'2M<sub>n</sub>','4M<sub>n</sub> / (1 − a/ℓ)'];
       return null; };
     const desar=[];
-    v.filas.forEach(x=>{ const L=lim(x.id); if(!L)return; const a=x.id==='env'?v.a1:v.a;
+    v.filas.forEach(x=>{ if(v.noComb&&x.id!=='env')return; const L=lim(x.id); if(!L)return; const a=x.id==='env'?v.a1:v.a;
       desar.push(row(td('<b>'+x.label+'</b>'),tdg(L[2]),tdv(N(L[0],2)),tdg(L[3]),tdv(N(L[1],2)),tdv((a/r.ell).toFixed(3)),tdv('<b>'+N(x.Pu,2)+'</b>'))); });
-    if(desar.length) f+=sub('Capacidad última por ubicación (kN)')+tbl(['Ubicación','Expresión a/ℓ = 0','P<sub>u</sub>','Expresión a/ℓ ≥ 0.2','P<sub>u</sub>','a/ℓ','P<sub>u</sub> de cálculo'],desar);
-    const otros=v.filas.filter(x=>x.id==='jctrl'||x.id==='eje'||x.id==='grupo');
+    if(desar.length) f+=sub('Capacidad última con un conjunto de llantas (kN)')+tbl(['Ubicación','Expresión a/ℓ = 0','P<sub>u</sub>','Expresión a/ℓ ≥ 0.2','P<sub>u</sub>','a/ℓ','P<sub>u</sub> de cálculo'],desar);
+    const m27='[4π/(1 − a/3ℓ) + 1.8·x/(ℓ − a/2)]·(M<sub>p</sub>+M<sub>n</sub>)';
+    const expr=x=>{ switch(x.id){
+      case 'int': return v.noComb?m27+', con x = '+N(v.sep,0)+' mm entre las dos llantas del par':null;
+      case 'borde': return v.noComb?'P<sub>u</sub> del par en el centro × razón borde/centro de una llanta':null;
+      case 'esq': return v.noComb?'P<sub>u</sub> del par en el centro × razón esquina/centro de una llanta':null;
+      case 'jctrl': return 'mín [ P<sub>u,borde</sub> / (1 − '+v.agg.toFixed(2)+') ; 2·P<sub>u,borde</sub> ; P<sub>u,centro</sub> ]';
+      case 'eje': return m27+', con x = '+N(v.tw,0)+' mm';
+      case 'eje_b': return 'P<sub>u</sub> del eje × P<sub>u,borde</sub> / P<sub>u,centro</sub> = '+N(v.Pu_eje,1)+' × '+v.kb.toFixed(3);
+      case 'eje_j': return 'P<sub>u</sub> del eje × P<sub>u,junta</sub> / P<sub>u,centro</sub> = '+N(v.Pu_eje,1)+' × '+v.kj.toFixed(3);
+      case 'grupo': return '[4π/(1 − a/3ℓ) + 1.8·(x+y)/(ℓ − a/2)]·(M<sub>p</sub>+M<sub>n</sub>), con x+y = '+N(v.tw+v.dejes,0)+' mm';
+      case 'tan_b': return 'La de dos cargas con x = '+N(v.dejes,0)+' mm, × '+v.kb.toFixed(3)+' (borde/centro)';
+      case 'tan_j': return 'La de dos cargas con x = '+N(v.dejes,0)+' mm, × '+v.kj.toFixed(3)+' (junta/centro)';
+      case 'seis': return 'La de cuatro cargas con x+y = '+N(v.tw+2*v.dejes,0)+' mm';
+      case 'tri_b': return 'La de dos cargas con x = '+N(2*v.dejes,0)+' mm, × '+v.kb.toFixed(3)+' (borde/centro)';
+      case 'tri_j': return 'La de dos cargas con x = '+N(2*v.dejes,0)+' mm, × '+v.kj.toFixed(3)+' (junta/centro)';
+    } return null; };
+    const otros=v.filas.map(x=>({x:x,e:expr(x)})).filter(o=>o.e);
     if(otros.length){
-      f+=tbl(['Caso','Expresión','P<sub>u</sub> (kN)'],otros.map(x=>row(td('<b>'+x.label+'</b>'),
-        tdg(x.id==='jctrl'?'mín [ P<sub>u,borde</sub> / (1 − '+v.agg.toFixed(2)+') ; 2·P<sub>u,borde</sub> ; P<sub>u,centro</sub> ]'
-          :x.id==='eje'?'[4π/(1 − a/3ℓ) + 1.8·x/(ℓ − a/2)]·(M<sub>p</sub>+M<sub>n</sub>), con x = '+N(v.tw,0)+' mm'
-          :'[4π/(1 − a/3ℓ) + 1.8·(x+y)/(ℓ − a/2)]·(M<sub>p</sub>+M<sub>n</sub>), con x+y = '+N(v.tw+v.dejes,0)+' mm'),tdv('<b>'+N(x.Pu,2)+'</b>'))));
+      f+=sub('Juntas y varias ruedas a la vez');
+      if(otros.some(o=>o.x.nset>1)) f+=par('Cuando varias ruedas quedan cerca, la losa las resiste en conjunto y la capacidad por rueda baja. TR-34 da la expresión para dos cargas (Ec. 27 y 28) y para cuatro (Ec. 29 y 30) en el centro de la losa. Para esas cargas junto a un borde o a una junta, la guía indica reducir la capacidad del centro por la razón entre la capacidad de borde y la del centro de una sola carga (sec. 7.8.4). En cada caso rige la menor entre la expresión del grupo y la suma de las capacidades por separado. P<sub>u</sub> es la capacidad del grupo completo.');
+      f+=tbl(['Caso','Expresión','P<sub>u</sub> (kN)'],otros.map(o=>row(td('<b>'+o.x.label+'</b>'),tdg(o.e),tdv('<b>'+N(o.x.Pu,2)+'</b>'))));
+      if(otros.some(o=>o.x.ext)) f+=nota('Tres ejes: estimación','TR-34 no da expresión para tres o más cargas en línea. Las filas de tres ejes extienden la forma de las Ec. 27 a 30 con la distancia entre las cargas extremas. No son un requisito de la guía: se presentan como referencia para el detalle de bordes y juntas, y así se identifican en las tablas.','#6B6F73');
     }
     f+=sub('Comparación capacidad / demanda');
-    f+=tbl(['Ubicación de la carga','Norma','P<sub>u</sub> (kN)','P<sub>d</sub> (kN)','Razón P<sub>u</sub>/P<sub>d</sub>','Reserva'].concat(hayC?['Razón con '+Math.round((v.gcomp-1)*100)+' % más de carga']:[]).concat(['Estado']),
-        v.filas.map(x=>row.apply(null,[td(x.label),tdg(x.norma),tdv(N(x.Pu,1)),tdv(N(x.Pd,1)),tdv('<b>'+x.rat.toFixed(2)+'</b>',x.rat>=1?'color:#1E8449':(x.detalle?'color:#B9770E':'color:#C8102E')),tdv((x.rat>=1?'+':'')+Math.round((x.rat-1)*100)+' %')]
-          .concat(hayC?[tdv(x.rat_c!=null?x.rat_c.toFixed(2):'n. a.','color:#6B6F73')]:[]).concat([td(badge(x.rat>=1,x.detalle))]))))
+    const colR=x=>x.rat>=1?'color:#1E8449':(x.detalle?'color:#B9770E':'color:#C8102E');
+    f+=tbl(['Ubicación de la carga','Norma','P<sub>u</sub> (kN)','P<sub>d</sub> (kN)','Razón P<sub>u</sub>/P<sub>d</sub>','Reserva'].concat(hayF?['Razón con solo el factor de norma ('+N(v.gdin,2)+')']:[]).concat(['Estado']),
+        v.filas.map(x=>row.apply(null,[td(x.label),tdg(x.norma),tdv(N(x.Pu,1)),tdv(N(x.Pd,1)),tdv('<b>'+x.rat.toFixed(2)+'</b>',colR(x)),tdv((x.rat>=1?'+':'')+Math.round((x.rat-1)*100)+' %')]
+          .concat(hayF?[tdv(x.rat_n.toFixed(2),'color:#6B6F73')]:[]).concat([td((x.ext&&x.rat>=1)?badgeE:badge(x.rat>=1,x.detalle))]))))
       +figC(svgPosiciones(v),'Fig. 0 — Ubicaciones de carga y razón de cumplimiento','62%');
-    f+=par('<b>Reserva</b> es cuánto podría crecer la carga de diseño antes de llegar al límite.'+(hayC?' La columna de sensibilidad no es un requisito de la norma: muestra la razón que quedaría con una carga '+Math.round((v.gcomp-1)*100)+' % mayor que la de diseño.':''));
-    const env=v.filas.filter(x=>x.id==='env')[0], bor=v.filas.filter(x=>x.id==='borde')[0], esq=v.filas.filter(x=>x.id==='esq')[0], gru=v.filas.filter(x=>x.id==='grupo')[0];
+    f+=par('<b>Reserva</b> es cuánto podría crecer la carga de diseño antes de llegar al límite. En los casos de varias ruedas, P<sub>u</sub> y P<sub>d</sub> son los del grupo completo.'+(hayF&&v.filas.some(x=>x.soloNorma)?' Las revisiones de varios ejes usan solo el factor de la norma.':''));
+    { // Robustez: el mismo cálculo cambiando una hipótesis cada vez
+      const cR=val=>val==null?tdv('—','color:#9A9A9A'):tdv(val.toFixed(2),val>=1?'color:#1E8449':'color:#B9770E');
+      const esJ=x=>x.id==='jctrl'||/_j$/.test(x.id);
+      const haySf=v.filas.some(x=>x.rat_sf!=null), haySep=v.filas.some(x=>x.rat_sep!=null), hayNa=v.filas.some(x=>esJ(x)&&x.rat_na!=null);
+      if(haySf||haySep||hayNa||hayC){
+        const fC=N(v.gama*v.gcomp,2);
+        f+=sub('Robustez del resultado');
+        f+=par('Esta tabla repite el cálculo cambiando una sola hipótesis cada vez y dejando las demás como en el diseño. Muestra de qué depende el resultado y con cuánta holgura se cumple.');
+        f+=tbl(['Ubicación de la carga','Razón de diseño'].concat(haySf?['Sin el aporte de la fibra']:[]).concat(haySep?['Llantas del par como cargas separadas']:[]).concat(hayNa?['Junta sin trabazón']:[]).concat(hayC?['Con factor '+fC]:[]),
+          v.filas.map(x=>row.apply(null,[td(x.label),tdv('<b>'+x.rat.toFixed(2)+'</b>',colR(x))].concat(haySf?[cR(x.rat_sf)]:[]).concat(haySep?[cR(x.rat_sep)]:[]).concat(hayNa?[esJ(x)?cR(x.rat_na):td('')]:[]).concat(hayC?[cR(x.rat_c)]:[]))));
+        const exp=[];
+        if(haySf) exp.push('<b>Sin el aporte de la fibra.</b> TR-34 sec. 7.4 pide que el momento de la sección fisurada (M<sub>p</sub>) sea al menos el 50 % del momento de fisuración (M<sub>n</sub>) para aplicar el método de líneas de rotura contando la fibra. Aquí esa relación es de '+(v.Re3*100).toFixed(1)+' %'+(v.ductil?', de modo que se cumple.':', menor que ese valor, como es habitual con macrofibra sintética.')+' La columna muestra la capacidad sin contar el momento residual de la fibra (M<sub>p</sub> = 0).');
+        if(haySep) exp.push('<b>Llantas del par como cargas separadas.</b> El diseño trata el par de llantas como una sola carga porque su separación ('+N(v.sep/10,0)+' cm) no supera dos veces el espesor ('+N(v.dosH/10,0)+' cm), según TR-34 sec. 7.8.2. La columna muestra el resultado si las dos llantas se revisan por separado (Ec. 27 y 28), que es lo que aplicaría con un espesor real algo menor o con llantas algo más separadas.');
+        if(hayNa) exp.push('<b>Junta sin trabazón.</b> TR-34 sec. 7.9.1 admite una transferencia de '+Math.round(v.agg*100)+' % por trabazón de agregados en juntas aserradas que se mantienen cerradas, con abertura de hasta 1.5 mm. Si la junta se abre más, esa transferencia se pierde y la junta se comporta como un borde libre.');
+        if(hayC) exp.push('<b>Con factor '+fC+'.</b> Razón que quedaría si a la carga se le aplicara, además del factor de la guía, otro de '+N(v.gcomp,2)+' por frenado y aceleración, criterio más conservador que usan algunos diseñadores. TR-34 no lo pide, porque su factor para cargas dinámicas ya incluye esos efectos. En las filas de varios ejes la razón no cambia: el frenado y la aceleración trasladan carga de un eje a otro y no la aumentan en todos a la vez.');
+        f+='<ul style="font-size:'+fs(8.8)+';color:#3D3D3D;line-height:1.65;margin:4px 0 8px;padding-left:16px;text-align:justify">'+exp.map(x=>'<li>'+x+'</li>').join('')+'</ul>';
+        const firmes=v.filas.filter(x=>!x.detalle&&!x.ext&&x.rat>=1), nom=a=>a.map(x=>PV_CORTO[x.id].toLowerCase()).join(', ');
+        const malC=hayC?firmes.filter(x=>x.rat_c!=null&&x.rat_c<1):[], dep=[];
+        if(v.dep_fibra&&v.dep_fibra.length) dep.push('sin el aporte de la fibra: '+nom(v.dep_fibra));
+        if(v.dep_2h&&v.dep_2h.length) dep.push('con las llantas como cargas separadas: '+nom(v.dep_2h));
+        if(v.dep_trab&&v.dep_trab.length) dep.push('sin trabazón en la junta: '+nom(v.dep_trab));
+        if(malC.length) dep.push('con el factor '+fC+': '+nom(malC));
+        const vars=[].concat(haySf?['sin contar el aporte de la fibra']:[]).concat(haySep?['con las llantas como cargas separadas']:[]).concat(hayNa?['sin trabazón en las juntas']:[]).concat(hayC?['con el factor '+fC]:[]);
+        const lista=vars.length>1?vars.slice(0,-1).join(', ')+' y '+vars[vars.length-1]:vars[0];
+        if(firmes.length&&!dep.length) f+=sello(true,'Las verificaciones del centro, del borde y de las juntas cumplen en todas las variantes.','Cumplen también '+lista+'. Las filas de borde libre con varias ruedas, la esquina libre y las estimaciones de tres ejes se tratan aparte, como detalle constructivo.');
+        else if(dep.length) f+=sello(null,'Hay verificaciones cuyo cumplimiento depende de una hipótesis.','No cumplirían '+dep.join('; ')+'. Requieren el criterio del profesional responsable.');
+      }
+    }
+    const env=fila('env'), bor=fila('borde'), esq=fila('esq');
     if(v.dual&&v.combinada&&bor) f+=nota('Área de contacto del par de llantas — TR-34 sec. 7.8.2','Cuando los centros de dos cargas están a no más de dos veces el espesor de la losa, se tratan como una sola carga sobre el área combinada: las dos huellas más el área entre ellas. Aquí la separación es de '+N(v.sep/10,0)+' cm y 2h = '+N(v.dosH/10,0)+' cm.'+(env?' Como envolvente adicional, no normativa, se revisa la carga completa del par sobre la huella de una sola llanta: razón '+env.rat.toFixed(2)+'.':''),'#2E7D32');
-    if(gru&&v.gfren>1) f+=nota('Sobre los ejes consecutivos','La revisión de cuatro conjuntos usa solo el factor dinámico de norma.','#1B4E8A');
+    if(v.noComb) f+=nota('Par de llantas como carga doble — TR-34 sec. 7.8.2 y 7.8.4','La separación entre llantas ('+N(v.sep/10,0)+' cm) supera dos veces el espesor de la losa ('+N(v.dosH/10,0)+' cm), por lo que las dos llantas se revisan como carga doble (Ec. 27 y 28). Para el borde, la guía reduce esa capacidad por la razón borde/centro de una sola llanta; para la esquina se aplica la misma regla por analogía.','#2E7D32');
     if(inp.g5_punz&&v.pz){
       f+=sub('Punzonamiento bajo el conjunto de llantas');
-      f+=tbl(['Revisión','Solicitante','Resistente','Uso','Estado'],[
-        row(td('En la cara de la huella ('+N(v.hx,0)+' × '+N(v.hy,0)+' mm)'),tdv(v.pz.v_cara.toFixed(3)+' MPa'),tdv(v.pz.vMax.toFixed(3)+' MPa'),tdv((v.pz.uso_cara*100).toFixed(1)+' %'),td(badge(v.pz.uso_cara<=1))),
-        row(td('En el perímetro a 2d (d = 0.75h = '+N(v.pz.d,0)+' mm)'),tdv(v.pz.v_perim.toFixed(3)+' MPa'),tdv(v.pz.vRdc.toFixed(3)+' MPa'),tdv((v.pz.uso_perim*100).toFixed(1)+' %'),td(badge(v.pz.uso_perim<=1))),
-      ]);
-      f+=par('Resistencia sin aporte de la fibra, criterio de TR-34 para macrofibra sintética. No se descuenta la reacción del terreno bajo la carga, lo que deja el resultado del lado seguro.');
+      const pzr=(nom,p,det)=>[row(td(nom+', en la cara de la huella'),tdv(p.v_cara.toFixed(3)+' MPa'),tdv(p.vMax.toFixed(3)+' MPa'),tdv((p.uso_cara*100).toFixed(1)+' %'),td(badge(p.uso_cara<=1,det))),
+        row(td(nom+', en el perímetro a 2d'),tdv(p.v_perim.toFixed(3)+' MPa'),tdv(p.vRdc.toFixed(3)+' MPa'),tdv((p.uso_perim*100).toFixed(1)+' %'),td(badge(p.uso_perim<=1,det)))];
+      f+=tbl(['Revisión','Solicitante','Resistente','Uso','Estado'],pzr('Centro de losa',v.pz).concat(v.pz_b?pzr('Borde libre',v.pz_b):[]).concat(v.pz_e?pzr('Esquina libre',v.pz_e,true):[]));
+      f+=par('Huella de cálculo de '+N(v.hx,0)+' × '+N(v.hy,0)+' mm y d = 0.75h = '+N(v.pz.d,0)+' mm.'+((v.pz_b||v.pz_e)?' En el borde y en la esquina el perímetro crítico se corta contra el borde de la losa (TR-34, figura 7.8) y se toma la orientación más desfavorable de la huella.':'')+' Resistencia sin aporte de la fibra, criterio de TR-34 para macrofibra sintética. No se descuenta la reacción del terreno bajo la carga, lo que deja el resultado del lado seguro.');
+    }
+    const bl=['eje_b','tan_b','tri_b'].map(fila).filter(Boolean);
+    if(bl.length){
+      const malos=bl.filter(x=>x.rat<1), jOk=['jctrl','eje_j','tan_j'].map(fila).filter(Boolean).every(x=>x.rat>=1);
+      const que={eje_b:'Borde transversal donde el pavimento empieza o termina: el eje lo cruza con sus dos conjuntos de llantas a la vez.',tan_b:'Borde longitudinal sin amarre, con las llantas de dos ejes seguidos circulando pegadas al borde.',tri_b:'El mismo borde longitudinal, con las llantas de los tres ejes. Estimación.'};
+      f+=sub('Bordes libres con varias ruedas');
+      f+=par('<b>Dónde aplica.</b> Un borde libre es un borde de losa sin dovelas, sin barras de amarre y sin losa contigua que ayude. En un pavimento hay dos casos: el borde transversal donde el pavimento empieza o termina, que cada eje cruza completo; y el borde longitudinal, cuando no está amarrado al cordón y caño o a la losa vecina y las llantas circulan pegadas a él. En las juntas del interior del pavimento estas filas no aplican: ahí rigen las de junta.');
+      f+=tbl(['Caso','Razón','Qué representa'],bl.map(x=>row(td('<b>'+x.label+'</b>'),tdv('<b>'+x.rat.toFixed(2)+'</b>',colR(x)),tdg(que[x.id]))));
+      if(malos.length) f+=sello(null,'Bordes libres con paso de camiones: requieren detalle.','En los bordes libres por donde crucen o circulen las llantas se requiere una de estas soluciones: (a) dar transferencia de carga, con dovelas en el borde transversal de inicio y de final, y con barras de amarre al cordón y caño o a la losa contigua en el borde longitudinal; (b) engrosar el borde; o (c) mantener la huella de rodamiento alejada del borde.'+(jOk?' Con transferencia de carga pasa a regir la condición de junta, que cumple.':''));
+      else f+=sello(true,'Los bordes libres cumplen con varias ruedas a la vez.','La menor razón es '+Math.min.apply(null,bl.map(x=>x.rat)).toFixed(2)+'. Aun así, es buena práctica amarrar el borde longitudinal al cordón y caño o a la losa contigua.');
     }
     if(esq){
       const okE=esq.rat>=1;
       f+=sub('Esquina libre');
       f+=par('<b>Qué es.</b> Una esquina libre es el punto donde se encuentran dos bordes de la losa que no reciben ayuda de ninguna losa vecina: sin dovelas, sin trabazón de agregados y sin losa contigua. Con la llanta sobre esa esquina, el trozo de losa trabaja como un voladizo apoyado en el terreno: se flexiona hacia abajo en la punta y la tracción aparece en la cara superior, a lo largo de una línea diagonal que cruza la esquina.');
       f+=par('<b>Por qué la fibra no cambia el resultado.</b> TR-34 toma como límite de la esquina la aparición de esa fisura superior. Hasta ese momento solo trabaja el concreto sin fisurar, de modo que la capacidad depende únicamente del momento de fisuración M<sub>n</sub> (Ec. 25 y 26) y es la misma con cualquier dosis de fibra. Solo aumenta con el espesor o con la resistencia del concreto.');
-      f+=par('<b>Dónde aplica y dónde no.</b> TR-34 sec. 7.7 indica que donde dos juntas se cruzan y ambas transfieren carga, la capacidad es tan alta como la de una junta y no hace falta revisión aparte. Por eso la esquina libre no aplica en los cruces de juntas aserradas ni en los de juntas de construcción con dovelas, que son todas las esquinas interiores del pavimento. Aplica solo donde la losa termina sin continuidad en las dos direcciones: el inicio y el final del pavimento contra otro material, y los encuentros con una estructura separada por junta de aislamiento (cajas de registro, pozos, tragantes, bases de poste o edificios).');
+      f+=par('<b>Dónde aplica y dónde no.</b> TR-34 sec. 7.7 indica que donde dos juntas se cruzan, si ambas tienen la misma abertura y el mismo sistema de transferencia de carga, la capacidad resulta comparable a la de una junta y en general no hace falta una revisión aparte. Por eso la esquina libre no aplica en los cruces de juntas con dovelas ni en los de juntas aserradas que se mantienen cerradas y conservan la trabazón, que son las esquinas interiores del pavimento. Si una junta aserrada sin dovelas llegara a abrirse y perder la trabazón, su cruce se comportaría como una esquina libre. Aplica además donde la losa termina sin continuidad en las dos direcciones: el inicio y el final del pavimento contra otro material, y los encuentros con una estructura separada por junta de aislamiento (cajas de registro, pozos, tragantes, bases de poste o edificios).');
       f+=figC(pvSvgEsquinas(),'Fig. 0 — Esquinas libres y cruces de juntas con transferencia de carga','78%');
-      if(okE) f+=sello(true,'La esquina libre cumple: razón '+esq.rat.toFixed(2)+'.','Aun en las esquinas sin ninguna transferencia de carga, la losa de '+N(inp.h_cm,1)+' cm resiste la carga de diseño. No se requiere detalle especial.');
-      else f+=sello(null,'Esquina libre: razón '+esq.rat.toFixed(2)+'.',
-        'En las esquinas que queden realmente libres y con paso de llantas se requiere una de dos soluciones: (a) dar transferencia de carga con dovelas en las dos juntas que forman la esquina, con lo que pasa a regir la condición de junta; o (b) engrosar el borde'+(v.h_esq?' a '+N(v.h_esq/10,1)+' cm':'')+' en una franja de al menos 1 m, con transición gradual. Las esquinas interiores no requieren nada adicional.');
+      const sol='(a) dar transferencia de carga con dovelas en las dos juntas que forman la esquina, con lo que pasa a regir la condición de junta; o (b) engrosar el borde'+(v.h_esq?' a '+N(v.h_esq/10,1)+' cm':'')+' en una franja de al menos 1 m, con transición gradual. Las esquinas interiores no requieren nada adicional mientras sus juntas conserven la transferencia de carga.';
+      if(okE&&!v.esq_justa) f+=sello(true,'La esquina libre cumple: razón '+esq.rat.toFixed(2)+'.','Aun en las esquinas sin ninguna transferencia de carga, la losa de '+N(inp.h_cm,1)+' cm resiste la carga de diseño.');
+      else if(okE) f+=sello(null,'Esquina libre: cumple con margen estrecho (razón '+esq.rat.toFixed(2)+'). Se recomienda detalle.',
+        'El resultado depende de que las dos llantas del par actúen como una sola carga, lo que TR-34 permite porque su separación ('+N(v.sep/10,0)+' cm) no supera dos veces el espesor ('+N(v.dosH/10,0)+' cm). Con un espesor real algo menor, o con llantas algo más separadas, las dos llantas se revisan como cargas separadas y la razón baja a '+v.rat_esq_rob.toFixed(2)+'. Por eso, en las esquinas que queden realmente libres y con paso de llantas se recomienda una de dos soluciones: '+sol);
+      else f+=sello(null,'Esquina libre: razón '+esq.rat.toFixed(2)+'.','En las esquinas que queden realmente libres y con paso de llantas se requiere una de dos soluciones: '+sol);
     }
     out.flexion=f;
   }
@@ -31726,13 +31934,13 @@ function pvHtml(inp,r){
     t+=par('En la junta de construcción la carga pasa de una losa a la otra por medio de dovelas. Se revisan dos cosas: que el concreto alrededor de la dovela más cargada no se aplaste bajo cargas de servicio (método de Friberg, con el esfuerzo admisible de ACI 325), y cuánta carga pueden transferir las dovelas en estado último (TR-34 sec. 6.5 y sec. 7.9), para comprobar el borde de la losa en la junta.');
     t+=tbl(['Dato','Valor','Unidad','Nota'],[
       row(td('Carga de servicio del conjunto de llantas'),tdv(v?N(v.Pset,0):'—'),td('kg'),tdg('Sin factores')),
-      row(td('Factor de carga para la revisión de servicio'),tdv(N(D.fimp,2)),td(''),tdg('Factor de seguridad de carga para tránsito pesado')),
+      row(td('Factor de carga para la revisión de servicio'),tdv(N(D.fimp,2)),td(''),tdg(Math.abs(D.fimp-1.2)<0.005?'Factor de seguridad de carga de la PCA para tránsito pesado':'Definido por el usuario')),
       row(td('Carga de cálculo, P<sub>w</sub>'),tdv(N(D.Pw_kg,0)),td('kg'),tdg(N(D.Pw/1000,1)+' kN')),
       row(td('Fracción que transfieren las dovelas'),tdv((D.lt*100).toFixed(0)),td('%'),tdg('Máximo teórico: 50 %')),
       row(td('Abertura de la junta, z'),tdv(N(D.z,1)),td('mm'),tdg('')),
       row(td('Módulo de soporte de la dovela, K'),tdv(N(D.K,0)),td('N/mm³'),tdg('≈ '+N(Math.round(D.K/0.00027145/1e5)*1e5,0)+' pci')),
       row(td('Radio de rigidez relativa, ℓ'),tdv(N(D.ell,0)),td('mm'),tdg('El mismo del cálculo de la losa')),
-      row(td('Alcance del reparto, 1.8·ℓ'),tdv(N(D.alcance,0)),td('mm'),tdg('Distancia al momento negativo máximo')),
+      row(td('Alcance del reparto, 1.8·ℓ'),tdv(N(D.alcance,0)),td('mm'),tdg('Friberg: la fuerza llega a cero a esa distancia de la carga')),
       row(td('Dovelas efectivas en estado último, 0.9·ℓ a cada lado'),tdv(N(1.8*D.ell,0)),td('mm de junta'),tdg('TR-34 sec. 7.9')),
     ]);
     D.alts.forEach((o,i)=>{
@@ -31740,13 +31948,13 @@ function pvHtml(inp,r){
       const filas=[
         row(td('Dovelas en el ancho de losa'),tdg('Primera a media separación del borde'),tdv(String(o.n)),td('')),
         row(td('Dovelas efectivas para la carga A'),tdg('Σ (1 − x/1.8ℓ)'),tdv(N(o.sumA,2)),td('')),
-        row(td('Fuerza en la dovela más cargada, F'),tdg((D.lt*100).toFixed(0)+' % · P<sub>w</sub> / dovelas efectivas, más el aporte de B'),tdv('<b>'+N(o.Fmax/PV_G,0)+'</b>'),td('kg ('+N(o.Fmax/1000,2)+' kN)')),
+        row(td('Fuerza en la dovela más cargada, F'),tdg((D.lt*100).toFixed(0)+' % × P<sub>w</sub> / dovelas efectivas, más el aporte de B'),tdv('<b>'+N(o.Fmax/PV_G,0)+'</b>'),td('kg ('+N(o.Fmax/1000,2)+' kN)')),
       ];
       if(o.tipo==='redonda'){
         filas.push(row(td('Inercia de la dovela, I = πd⁴/64'),tdg('d = '+N(o.d,1)+' mm'),tdv(N(o.I,0)),td('mm⁴')));
         filas.push(row(td('Rigidez relativa, β = (K·d / 4·E·I)<sup>¼</sup>'),tdg('E = 200 000 MPa'),tdv(o.beta.toFixed(5)),td('1/mm')));
         filas.push(row(td('Esfuerzo de aplastamiento, σ<sub>b</sub> = K·F·(2 + β·z) / (4·β³·E·I)'),tdg('Friberg'),tdv('<b>'+N(o.sb,2)+'</b>'),td('MPa ('+N(o.sb/PV_PSI_MPA,0)+' psi)')));
-        filas.push(row(td('Esfuerzo admisible, f<sub>b</sub> = (4 − d)/3 · f′c'),tdg('ACI 325; d en pulgadas'),tdv(N(o.fb,2)),td('MPa ('+N(o.fb/PV_PSI_MPA,0)+' psi)')));
+        filas.push(row(td('Esfuerzo admisible, f<sub>b</sub> = (4 − d)/3 × f′c'),tdg('ACI 325; d en pulgadas'),tdv(N(o.fb,2)),td('MPa ('+N(o.fb/PV_PSI_MPA,0)+' psi)')));
         filas.push(row(td('<b>Razón f<sub>b</sub> / σ<sub>b</sub></b>'),tdg('≥ 1.0'),tdv('<b>'+o.rat_fb.toFixed(2)+'</b>',col(o.rat_fb>=1)),td(badge(o.rat_fb>=1))));
       }
       const izq=tbl(['Reparto y servicio','Cálculo','Valor','Unidad'],filas);
@@ -31756,22 +31964,31 @@ function pvHtml(inp,r){
         row(td('Aplastamiento y flexión, P<sub>máx</sub>'),tdg(o.tipo==='redonda'?'d²·√(f<sub>cd</sub>·f<sub>yd</sub>)·[√(1+α²) − α] (Ec. 17)':'0.5·[√(b₁² + c₁) − b₁] (Ec. 19)'),tdv(N(o.Pbb,1)),td('kN')),
         row(td('Estallido del concreto, P<sub>est</sub>'),tdg('v<sub>Rd,c</sub>·u₁·d₁, con d₁ = '+N(o.d1,0)+' mm y u₁ = '+N(o.u1_ef,0)+' mm'+(o.solapa?' (perímetros traslapados)':'')),tdv(N(o.Pest,1)),td('kN')),
         row(td('<b>Capacidad de diseño por dovela</b>'),tdg('La menor; gobierna '+o.gobierna),tdv('<b>'+N(o.Pdow,1)+'</b>'),td('kN')),
-        row(td('Dovela más cargada en servicio frente a su capacidad'),tdg('P<sub>dovela</sub> / F ≥ 1.0'),tdv('<b>'+(o.rat_F!=null?o.rat_F.toFixed(2):'—')+'</b>',col(o.rat_F>=1)),td(badge(o.rat_F>=1))),
+      ].concat(o.rat_F!=null?[
+        row(td('Fuerza de diseño en la dovela más cargada, F<sub>d</sub>'),tdg('La del reparto de Friberg con el factor de diseño: F × '+N(v.gama,2)+' / '+N(D.fimp,2)),tdv(N(o.F_ult/1000,2)),td('kN')),
+        row(td('<b>Razón de la dovela más cargada</b>'),tdg('P<sub>dovela</sub> / F<sub>d</sub> ≥ 1.0'),tdv('<b>'+o.rat_F.toFixed(2)+'</b>',col(o.rat_F>=1)),td(badge(o.rat_F>=1))),
+      ]:[]).concat([
         row(td('Dovelas a plena capacidad'),tdg('2 × 0.9·ℓ / separación'),tdv(N(o.nef,2)),td('')),
         row(td('Carga transferible por las dovelas, Y'),tdg(N(o.nef,2)+' × '+N(o.Pdow,1)),tdv(N(o.Y,1)),td('kN')),
-      ];
+      ]);
       if(v&&o.Pu_jconst!=null){
         f2.push(row(td('Capacidad del borde en la junta'),tdg('mín [ P<sub>u,borde</sub> + Y ; 2·P<sub>u,borde</sub> ; P<sub>u,centro</sub> ]'),tdv('<b>'+N(o.Pu_jconst,1)+'</b>'),td('kN')));
         f2.push(row(td('<b>Razón en la junta de construcción</b>'),tdg('P<sub>u,junta</sub> / P<sub>d</sub>, con P<sub>d</sub> = '+N(v.Pd,1)+' kN'),tdv('<b>'+o.rat_j.toFixed(2)+'</b>',col(o.rat_j>=1)),td(badge(o.rat_j>=1))));
+        if(inp.g5_multi!==false){
+          const mj=(et,rt,n,est)=>{ if(rt!=null) f2.push(row(td(et),tdg('Borde del grupo más las dovelas bajo las '+n+' cargas, sin superar la del centro'+(est?'. Estimación':'')),tdv('<b>'+rt.toFixed(2)+'</b>',col(rt>=1)),td((est&&rt>=1)?badgeE:badge(rt>=1,est)))); };
+          mj('Eje completo sobre la junta',o.rat_j_eje,2); mj('Dos ejes consecutivos a lo largo de la junta',o.rat_j_tan,2);
+          if(inp.g5_ext!==false) mj('Tres ejes a lo largo de la junta',o.rat_j_tri,3,true);
+        }
       }
       t+=tbl(['Estado último — TR-34 sec. 6.5 y sec. 7.9','Expresión','Valor','Unidad'],f2);
     });
     if(D.alts.length>1){
       t+=sub('Comparación de alternativas');
-      t+=tbl(['Alternativa','Fuerza de servicio (kg)','Capacidad por dovela (kN)','Carga transferible Y (kN)','Aplastamiento f<sub>b</sub>/σ<sub>b</sub>','Razón en la junta','Estado'],
-        D.alts.map((o,i)=>{ const ok=(o.rat_j==null||o.rat_j>=1)&&(o.rat_fb==null||o.rat_fb>=1)&&(o.rat_F==null||o.rat_F>=1);
-          return row(td('<b>'+(i+1)+'.</b> '+o.desc),tdv(N(o.Fmax/PV_G,0)),tdv(N(o.Pdow,1)),tdv(N(o.Y,1)),tdv(o.rat_fb!=null?o.rat_fb.toFixed(2):'n. a.'),tdv(o.rat_j!=null?'<b>'+o.rat_j.toFixed(2)+'</b>':'—',col(o.rat_j==null||o.rat_j>=1)),td(badge(ok))); }));
-      const okA=o=>(o.rat_j==null||o.rat_j>=1)&&(o.rat_fb==null||o.rat_fb>=1)&&(o.rat_F==null||o.rat_F>=1);
+      const okM=o=>inp.g5_multi===false||o.rat_j_multi==null||o.rat_j_multi>=1;
+      const okA=o=>(o.rat_j==null||o.rat_j>=1)&&(o.rat_fb==null||o.rat_fb>=1)&&(o.rat_F==null||o.rat_F>=1)&&okM(o);
+      t+=tbl(['Alternativa','Capacidad por dovela (kN)','Aplastamiento f<sub>b</sub>/σ<sub>b</sub>','Dovela más cargada','Razón en la junta','Junta con varias ruedas','Estado'],
+        D.alts.map((o,i)=>row(td('<b>'+(i+1)+'.</b> '+o.desc),tdv(N(o.Pdow,1)),tdv(o.rat_fb!=null?o.rat_fb.toFixed(2):'no aplica'),tdv(o.rat_F!=null?o.rat_F.toFixed(2):'—',col(o.rat_F==null||o.rat_F>=1)),
+          tdv(o.rat_j!=null?'<b>'+o.rat_j.toFixed(2)+'</b>':'—',col(o.rat_j==null||o.rat_j>=1)),tdv((inp.g5_multi!==false&&o.rat_j_multi!=null)?o.rat_j_multi.toFixed(2):'—',col(okM(o))),td(badge(okA(o))))));
       const todas=D.alts.every(okA), sol=D.alts.map((o,i)=>o.solapa?(i+1):0).filter(Boolean);
       let concl=todas?'Las '+D.alts.length+' alternativas cumplen.':'No todas las alternativas cumplen: ver la tabla.';
       const conJ=D.alts.map((o,i)=>({i:i+1,o:o})).filter(x=>x.o.rat_j!=null&&okA(x.o)).sort((a,b)=>b.o.rat_j-a.o.rat_j);
@@ -31782,7 +31999,7 @@ function pvHtml(inp,r){
     }
     const aci=PV_DOV_ACI.filter(x=>inp.h_cm<=x.hasta)[0];
     if(aci) t+=nota('ACI 360R-10 / ACI 302.1R — tabla de dovelas para juntas de construcción','Para losas de '+aci.rango+': dovela redonda lisa '+aci.red+', o placa de diamante de '+aci.dia+'. Las dovelas se colocan a media altura de la losa, alineadas y con un extremo libre para deslizar.','#2E7D32');
-    t+=nota('Referencias del método','Reparto entre dovelas y esfuerzo de aplastamiento: Friberg (1940) y Huang, <i>Pavement Analysis and Design</i>. Esfuerzo admisible: ACI 325. Capacidad última y transferencia en el borde: TR-34 4ª ed. sec. 6.5 (Ec. 16 a 19), sec. 6.5.3 y sec. 7.9. El esfuerzo admisible ya trae su propio margen de seguridad, por lo que la revisión de aplastamiento se hace con cargas de servicio.');
+    t+=nota('Referencias del método','Reparto entre dovelas y esfuerzo de aplastamiento: Friberg (1940) y Huang, <i>Pavement Analysis and Design</i>. Esfuerzo admisible: ACI 325. Capacidad última y transferencia en el borde: TR-34 4ª ed. sec. 6.5 (Ec. 16 a 19), sec. 6.5.3 y sec. 7.9. El esfuerzo admisible ya trae su propio margen de seguridad, por lo que la revisión de aplastamiento se hace con cargas de servicio. El reparto de Friberg es elástico, mientras que TR-34 admite en estado último que todas las dovelas a 0.9ℓ de la carga trabajen a plena capacidad: por eso la revisión de la dovela más cargada es una comprobación adicional, del lado seguro.');
     out.dovelas=t;
   }
 
@@ -31815,18 +32032,19 @@ function pvHtml(inp,r){
     a+=par('Como segunda verificación, independiente de la anterior, se calcula el espesor que pide la guía AASHTO 1993 para pavimento rígido con el tránsito de diseño. Este método recoge el efecto de la repetición de cargas durante la vida útil.');
     a+='<div style="background:#F6F6F6;border:1px solid #E4E4E4;border-radius:4px;padding:8px 10px;margin:6px 0 10px;font-size:'+fs(8.6)+';color:#1A1A1A;line-height:1.75;font-family:\'Cambria Math\',Cambria,Georgia,serif;page-break-inside:avoid">'
       +'log<sub>10</sub> W<sub>18</sub> = Z<sub>R</sub>·S<sub>0</sub> + 7.35·log<sub>10</sub>(D + 1) − 0.06 + log<sub>10</sub>[ΔPSI / (4.5 − 1.5)] / [1 + 1.624×10<sup>7</sup> / (D + 1)<sup>8.46</sup>]<br>'
-      +'&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;+ (4.22 − 0.32·p<sub>t</sub>) · log<sub>10</sub>{ S′<sub>c</sub>·C<sub>d</sub>·(D<sup>0.75</sup> − 1.132) / [ 215.63·J·( D<sup>0.75</sup> − 18.42 / (E<sub>c</sub>/k)<sup>0.25</sup> ) ] }</div>';
+      +'&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;+ (4.22 − 0.32·p<sub>t</sub>) × log<sub>10</sub>{ S′<sub>c</sub>·C<sub>d</sub>·(D<sup>0.75</sup> − 1.132) / [ 215.63·J·( D<sup>0.75</sup> − 18.42 / (E<sub>c</sub>/k)<sup>0.25</sup> ) ] }</div>';
     a+=(
       tbl(['Parámetro','Valor','Unidad','Nota'],[
         row(td('Ejes de diseño, W<sub>18</sub>'),tdv(N(T.W18,0)),td('EEQ'),tdg(T.manual?'Dato del diseñador':'De la tabla de tránsito')),
         row(td('Confiabilidad, R'),tdv(N(A.R,0)),td('%'),tdg('Z<sub>R</sub> = '+A.ZR.toFixed(3))),
         row(td('Desviación estándar, S<sub>0</sub>'),tdv(N(A.S0,2)),td(''),tdg('Pavimento rígido: 0.30 a 0.40')),
         row(td('Serviciabilidad inicial / final'),tdv(N(A.pi,1)+' / '+N(A.pt,1)),td(''),tdg('ΔPSI = '+N(A.dPSI,1))),
-        row(td('Módulo de ruptura, S′<sub>c</sub>'),tdv(N(A.MR,1)),td('kg/cm²'),tdg(N(A.Sc,0)+' psi'+(A.MR_esp?' · especificado':' · estimado'))),
+        row(td('Módulo de ruptura, S′<sub>c</sub>'),tdv(N(A.MR,1)),td('kg/cm²'),tdg(N(A.Sc,0)+' psi'+(A.MR_esp?', especificado':', estimado'))),
         row(td('Módulo de elasticidad, E<sub>c</sub>'),tdv(N(A.Ec,0)),td('psi'),tdg('57 000·√f′c, con f′c = '+N(A.fc_psi,0)+' psi')),
-        row(td('Coeficiente de transferencia de carga, J'),tdv(N(A.J,1)),td(''),tdg(A.J>=3.6?'Sin dovelas en juntas de control':'Con dovelas en las juntas')),
+        row(td('Coeficiente de transferencia de carga, J'),tdv(N(A.J,1)),td(''),tdg(A.J>=3.6?'Juntas de control sin dovelas; la guía da de 3.8 a 4.4':'Con dovelas en las juntas; la guía da de 2.5 a 3.2')),
         row(td('Coeficiente de drenaje, C<sub>d</sub>'),tdv(N(A.Cd,2)),td(''),tdg('')),
-        row(td('Módulo de reacción, k'),tdv(N(A.k_kgcm3,2)),td('kg/cm³'),tdg(N(A.k,0)+' pci')),
+        row(td('Módulo de reacción, k'),tdv(N(A.k_kgcm3,2)),td('kg/cm³'),tdg(N(A.k,0)+' pci; conjunto de base y subrasante')),
+        row(td('Pérdida de soporte, LS'),tdv('0'),td(''),tdg('No se reduce k por pérdida de soporte')),
         row(td('<b>Espesor requerido, D</b>'),tdv('<b>'+N(A.h_req,1)+'</b>',col(A.rat_h>=1)),td('cm'),tdg(N(A.D_req,2)+' in')),
         row(td('<b>Espesor del proyecto</b>'),tdv('<b>'+N(inp.h_cm,1)+'</b>'),td('cm'),tdg('Razón '+(A.rat_h!=null?A.rat_h.toFixed(2):'—'))),
         row(td('Ejes que admite la losa del proyecto'),tdv(N(A.W18_adm,0)),td('EEQ'),tdg((A.rat_W!=null?A.rat_W.toFixed(2):'—')+' veces la demanda')),
@@ -31834,26 +32052,40 @@ function pvHtml(inp,r){
       +figC(svgAashto(T,A),'Fig. 0 — Ejes equivalentes admisibles según el espesor (AASHTO 93)','70%'));
     a+=sello(A.rat_h>=1,A.rat_h>=1?'El espesor de '+N(inp.h_cm,1)+' cm cumple: AASHTO 93 requiere '+N(A.h_req,1)+' cm.':'El espesor de '+N(inp.h_cm,1)+' cm no alcanza: AASHTO 93 requiere '+N(A.h_req,1)+' cm.',
       'La losa admite '+N(A.W18_adm,0)+' ejes equivalentes frente a '+N(T.W18,0)+' de diseño'+(T.manual?' ('+N(T.W18_calc,0)+' según la suma directa de la tabla, razón '+(A.rat_W_calc!=null?A.rat_W_calc.toFixed(2):'—')+')':'')+'.');
-    a+=nota('AASHTO — Guide for Design of Pavement Structures, 1993','El método no considera el aporte de la fibra después de la fisura; por eso se usa como comprobación del espesor y no para fijar la dosis. El valor de k es el del conjunto base–subrasante, como pide la guía.');
+    a+=nota('AASHTO — Guide for Design of Pavement Structures, 1993','El método no considera el aporte de la fibra después de la fisura; por eso se usa como comprobación del espesor y no para fijar la dosis. El valor de k es el del conjunto de base y subrasante.');
+    { // sensibilidad: cuánto cambia el espesor requerido al variar un solo dato
+      const fil=(et,mod)=>{ try{ const q=pvTransito(Object.assign({},inp,mod),r,h).aashto; if(!(q.h_req>0))return ''; const dif=inp.h_cm-q.h_req;
+          return row(td(et),tdv(N(q.h_req,1)),tdv((dif>=0?'+':'−')+N(Math.abs(dif),1),col(dif>=0)),tdg(dif>=0?'holgura':'faltante')); }catch(e){ return ''; } };
+      const vs=[fil('<b>Datos del proyecto</b>',{})];
+      if(A.J>3.3) vs.push(fil('Con dovelas en todas las juntas, J = 3.2',{g7_J:3.2}));
+      vs.push(fil('Coeficiente de transferencia J = '+N(A.J+0.3,1),{g7_J:A.J+0.3}));
+      if(A.R<84.9) vs.push(fil('Confiabilidad de 85 %',{g7_R:85}));
+      if(r.wk&&r.wk.ks>0&&r.wk.ks<A.k_kgcm3-0.01) vs.push(fil('k de la subrasante sola, sin contar la base: '+N(r.wk.ks,2)+' kg/cm³',{g7_k_kgcm3:r.wk.ks}));
+      vs.push(fil('Módulo de reacción a la mitad, k = '+N(A.k_kgcm3*0.5,2)+' kg/cm³',{g7_k_kgcm3:A.k_kgcm3*0.5}));
+      if(T.manual&&T.W18_calc>0&&Math.abs(T.W18_calc-T.W18)>1) vs.push(fil('Tránsito según la suma directa de la tabla, '+N(T.W18_calc,0)+' EEQ',{g7_W18_manual:0}));
+      a+=sub('Sensibilidad del espesor requerido')+tbl(['Variación de un solo dato','Espesor requerido (cm)','Diferencia con el proyecto (cm)',''],vs.filter(Boolean));
+      a+=par('La tabla muestra cuánto cambia el espesor que pide AASHTO 93 al variar un solo dato y dejar los demás como en el proyecto. La confiabilidad, la desviación estándar, la serviciabilidad y los coeficientes J y C<sub>d</sub> son parámetros que fija el diseñador del pavimento según la importancia de la vía, el drenaje y el tipo de junta; conviene confirmarlos con él, porque el resultado es sensible a ellos. AASHTO 93 permite además reducir k por pérdida de soporte (factor LS) cuando la base puede erosionarse; este cálculo no aplica esa reducción, y la fila de k a la mitad muestra su efecto.');
+    }
     out.aashto=a;
   }
 
   // ───────────── Juntas de pavimento ─────────────
   if(r.pav){
     let j='';
-    j+=tbl(['Espesor de losa','Separación máxima entre juntas'],[
-      row(td('9 cm'),tdv('2.4 m')),row(td('10 a 11.5 cm'),tdv('3.0 m')),row(td('12.5 a 14 cm'),tdv('3.8 m')),row(td('15 cm o más'),tdv('4.5 m'))]);
+    j+=tbl(['Espesor de losa','Separación máxima entre juntas','Fuente'],[
+      row(td('9 cm'),tdv('2.4 m'),tdg('ACI 330R-08')),row(td('10 a 11.5 cm'),tdv('3.0 m'),tdg('ACI 330R-08')),row(td('12.5 a 14 cm'),tdv('3.8 m'),tdg('ACI 330.2R-17, tabla 4.4')),row(td('15 cm o más'),tdv('4.5 m'),tdg('ACI 330.2R-17, tabla 4.4'))]);
     const ok330=r.Rat_jun330<=1;
     j+=sello(ok330,ok330?'Paños de '+inp.Lx_cm+' × '+inp.Ly_cm+' cm: dentro del máximo de '+r.Lmax_330+' cm para este espesor.':'Paños de '+inp.Lx_cm+' × '+inp.Ly_cm+' cm: superan el máximo de '+r.Lmax_330+' cm para este espesor.','ACI 330.2R-17, separación de juntas según el espesor. Relación largo/ancho del paño: '+r.Rat_asp.toFixed(2)+' (máximo 1.5).');
     j+='<ul style="font-size:'+fs(8.8)+';color:#3D3D3D;line-height:1.7;margin:4px 0 8px;padding-left:16px">'
       +'<li><b>Juntas de construcción:</b> con dovelas como dispositivo de transferencia de carga, a media altura de la losa, alineadas y con un extremo libre para deslizar.</li>'
-      +'<li><b>Juntas de control:</b> aserradas, con transferencia por trabazón de agregados. La fibra mantiene la fisura cerrada bajo la junta y ayuda a conservar esa trabazón.</li>'
-      +'<li><b>Corte:</b> ancho de 3 a 6 mm y profundidad mínima de un tercio del espesor ('+N(inp.h_cm/3,1)+' cm), tan pronto el concreto lo permita sin desprender agregado, normalmente entre 4 y 12 horas después del colado.</li>'
+      +'<li><b>Juntas de control:</b> aserradas. La transferencia por trabazón de agregados solo cuenta mientras la junta se mantenga cerrada; TR-34 la admite con abertura de hasta 1.5 mm. ACI 330.2R-17 recomienda dovelas en las juntas cuando no se puede asegurar esa trabazón a largo plazo bajo tránsito pesado de camiones; con dovelas en las juntas de control, la capacidad deja de depender de la abertura.</li>'
+      +'<li><b>Corte:</b> ancho de 3 a 6 mm y profundidad mínima de un tercio del espesor ('+N(inp.h_cm/3,1)+' cm), tan pronto el concreto lo permita sin desprender agregado, normalmente entre 4 y 12 horas después del acabado.</li>'
       +'<li><b>Sello:</b> limpiar la junta y sellarla con un material aprobado para tránsito de vehículos.</li>'
+      +'<li><b>Bordes:</b> amarrar el borde longitudinal al cordón y caño o a la losa contigua con barras de amarre, y dar transferencia de carga con dovelas donde el pavimento empieza y termina.</li>'
       +'<li><b>Forma de los paños:</b> lo más cuadrados posible y haciendo coincidir las juntas con las del cordón y caño.</li></ul>';
     out.juntas=j;
   }
-  out.helpers={td:td,tdv:tdv,tdg:tdg,row:row,tbl:tbl,sub:sub,par:par,nota:nota,sello:sello,badge:badge,fig:fig,figC:figC,dos:dos,fs:fs,col:col,N:N};
+  out.helpers={td:td,tdv:tdv,tdg:tdg,row:row,tbl:tbl,sub:sub,par:par,nota:nota,sello:sello,badge:badge,badgeE:badgeE,fig:fig,figC:figC,dos:dos,fs:fs,col:col,N:N};
   return out;
 }
 
@@ -31885,7 +32117,7 @@ function pvRazonesFlexion(inp){
   let r; try{ r=calcularCp(inp); }catch(e){ return []; }
   const o=[];
   if(inp.g5_activa&&r.veh){ const f=id=>r.veh.filas.filter(x=>x.id===id)[0];
-    [['int','Centro','#3D3D3D'],['jctrl','Junta','#1B4E8A'],['borde','Borde libre','#C8102E'],['esq','Esquina libre','#B9770E']].forEach(k=>{ const x=f(k[0]); if(x) o.push({n:k[1],c:k[2],v:x.rat}); }); }
+    [['int','Centro','#3D3D3D'],['jctrl','Junta','#1B4E8A'],['borde','Borde libre','#C8102E'],['eje_j','Eje sobre junta','#7D3C98'],['grupo','Dos ejes','#2E7D32'],['esq','Esquina libre','#B9770E']].forEach(k=>{ const x=f(k[0]); if(x) o.push({n:k[1],c:k[2],v:x.rat}); }); }
   else if(inp.g1_activa){ [['Rat_int','Interior','#3D3D3D'],['Rat_borde','Borde','#C8102E'],['Rat_esq','Esquina','#B9770E']].forEach(k=>{ if(r[k[0]]!=null) o.push({n:k[1],c:k[2],v:r[k[0]]}); }); }
   if(!(inp.g5_activa&&r.veh)&&inp.g4_activa){ [['Rat_mtc_int','Montacargas','#1B4E8A'],['Rat_mtc_borde','Montacargas borde','#2E7D32']].forEach(k=>{ if(r[k[0]]!=null) o.push({n:k[1],c:k[2],v:r[k[0]]}); }); }
   return o;
@@ -31900,7 +32132,10 @@ function pvSensibilidad(inp,r,h){
   for(let i=0;i<=24;i++) ks.push(+(inp.k*(0.4+i*0.075)).toFixed(5));
   const Sh=barrer('h_cm',hs), Sd=barrer('dosis',ds), Sk=barrer('k',ks).map(s=>({n:s.n,c:s.c,pts:s.pts.map(p=>[p[0]/PV_KGCM3_NMM3,p[1]])}));
   // menor espesor con el que todas las razones llegan a 1.00
-  let hmin=null; for(let i=0;i<hs.length;i++){ const q=pvRazonesFlexion(Object.assign({},inp,{h_cm:hs[i]})); if(q.length&&q.every(x=>x.v>=1)){ hmin=hs[i]; break; } }
+  // (centro y juntas: las filas de borde y esquina libres, y las estimaciones, son de detalle y no cuentan aquí)
+  const cumpleInt=q=>{ let rr; try{ rr=calcularCp(q); }catch(e){ return false; }
+    const f=cpRows(rr,q).filter(x=>x.is_cap&&!x.detalle&&/^(Camión|Puntual|MTC)/.test(x.label)); return f.length>0&&f.every(pvOkFila); };
+  let hmin=null; for(let i=0;i<hs.length;i++){ if(cumpleInt(Object.assign({},inp,{h_cm:hs[i]}))){ hmin=hs[i]; break; } }
   const min=base.reduce((a,b)=>b.v<a.v?b:a,base[0]);
   let t='';
   t+=h.par('Las gráficas muestran cómo cambia la razón capacidad/demanda de cada verificación de flexión cuando se modifica un solo dato y los demás se dejan como en el proyecto. Sirven para ver cuáles datos pesan más en el resultado y con cuánta holgura se cumple. La línea punteada vertical marca el valor del proyecto; la línea roja, el límite de 1.00.');
@@ -31909,10 +32144,11 @@ function pvSensibilidad(inp,r,h){
   t+=h.figC(pvSvgLineas({series:Sk,xl:'Coeficiente de Winkler k (kg/cm³)',yl:'Razón capacidad / demanda',lim:1,xact:inp.k/PV_KGCM3_NMM3,y0:0}),'Fig. 0 — Razón de cumplimiento según el coeficiente de Winkler del apoyo','56%');
   t+=h.tbl(['Lectura de las gráficas','Resultado'],[
     h.row(h.td('Verificación de flexión con menor holgura'),h.tdv(min.n+': razón '+min.v.toFixed(2))),
-    h.row(h.td('Espesor a partir del cual cumplen todas las verificaciones de flexión'),h.tdv(hmin!=null?h.N(hmin,1)+' cm':'mayor que '+h.N(hs[hs.length-1],1)+' cm')),
+    h.row(h.td('Espesor a partir del cual cumplen las verificaciones de flexión del centro y de las juntas'),h.tdv(hmin!=null?h.N(hmin,1)+' cm':'mayor que '+h.N(hs[hs.length-1],1)+' cm')),
     h.row(h.td('Espesor del proyecto'),h.tdv(h.N(inp.h_cm,1)+' cm')),
   ]);
-  t+=h.nota('Cómo se interpreta','El espesor es el dato que más cambia el resultado, porque el momento de fisuración crece con el cuadrado del espesor. La dosis de fibra sube la capacidad en el centro, el borde y las juntas, pero no en la esquina libre, que depende solo del concreto. El coeficiente de Winkler influye poco: un terreno más rígido reduce el radio de rigidez y mejora ligeramente las capacidades de borde y esquina.','#2E7D32');
+  t+=h.nota('Cómo se interpreta','El espesor es el dato que más cambia el resultado, porque el momento de fisuración crece con el cuadrado del espesor. La dosis de fibra sube la capacidad en el centro, el borde y las juntas, pero no en la esquina libre, que depende solo del concreto. El coeficiente de Winkler influye poco: un terreno más rígido reduce el radio de rigidez y mejora ligeramente las capacidades de borde y esquina.'
+    +((inp.g5_activa&&r.veh&&r.veh.dual&&r.veh.sep>0)?' El escalón que se ve cerca de '+h.N(r.veh.sep/20,1)+' cm de espesor corresponde al punto en que la separación entre llantas iguala dos veces el espesor: por debajo, TR-34 trata las dos llantas como cargas separadas y la capacidad baja.':''),'#2E7D32');
   return t;
 }
 function pvMetodo(inp,r,h){
@@ -31955,7 +32191,7 @@ function pvMetodo(inp,r,h){
   t+=h.tbl(['Momento resistente','Expresión','Valor'],[
     h.row(h.td('Del concreto sin fisurar, M<sub>n</sub>'),h.tdg('f<sub>ctd,fl</sub> × h² / 6'),h.tdv(N(r.Mn/1000,2)+' kN·m/m')),
     h.row(h.td('De la sección fisurada con fibra, M<sub>p</sub>'),h.tdg('(h² / γ<sub>c</sub>) × (0.29 σ<sub>r4</sub> + 0.16 σ<sub>r1</sub>)'),h.tdv(N(r.Mp/1000,2)+' kN·m/m')),
-    h.row(h.td('Relación M<sub>p</sub> / M<sub>n</sub>'),h.tdg('Parte de la capacidad que se conserva después de la fisura'),h.tdv((r.Re3*100).toFixed(1)+' %')),
+    h.row(h.td('Relación M<sub>p</sub> / M<sub>n</sub>'),h.tdg('Parte de la capacidad que se conserva después de la fisura. TR-34 sec. 7.4 pide 50 % para contar el aporte de la fibra en las líneas de rotura'),h.tdv((r.Re3*100).toFixed(1)+' %')),
   ]);
   return t;
 }
@@ -32070,6 +32306,23 @@ function pvAnexoDatos(inp,r,h,isCp){
   return h.par('Este anexo reúne todos los datos con los que se hizo el cálculo, para que cualquier revisor pueda reproducirlo.')+h.tbl(['Dato de entrada','Valor','Unidad o nota'],f);
 }
 
+// Cargas puntuales y de montacargas: el mismo cálculo sin el momento residual de la fibra. Se muestra
+// cuando Mp/Mn no llega al 50 % que TR-34 sec. 7.4 pide para aplicar las líneas de rotura contando la fibra.
+function pvSinFibra(inp,r,h){
+  if(!(inp.g1_activa||inp.g4_activa)||!(r.Re3<0.5)) return '';
+  let r0; try{ r0=calcularCp(Object.assign({},inp,{_sinFibra:true})); }catch(e){ return ''; }
+  const cl={'Puntual Interior':'Rat_int','Puntual Borde':'Rat_borde','Puntual Esquina':'Rat_esq','MTC Simple Int.':'Rat_mtc_int','MTC Dual Int.':'Rat_mtc_dual','MTC Borde':'Rat_mtc_borde'};
+  const filas=cpRows(r,inp).filter(x=>cl[x.label]&&typeof r0[cl[x.label]]==='number');
+  if(!filas.length) return '';
+  const c=v=>v>=1?'color:#1E8449':'color:#B9770E', dep=filas.filter(x=>x.ratio>=1&&r0[cl[x.label]]<1);
+  let t=h.sub('Resultado sin el aporte de la fibra');
+  t+=h.par('TR-34 sec. 7.4 pide que el momento de la sección fisurada (M<sub>p</sub>) sea al menos el 50 % del momento de fisuración (M<sub>n</sub>) para aplicar el método de líneas de rotura contando la fibra. Aquí esa relación es de '+(r.Re3*100).toFixed(1)+' %, menor que ese valor, como es habitual con macrofibra sintética. Por eso se muestra también la razón sin contar el momento residual de la fibra (M<sub>p</sub> = 0).');
+  t+=h.tbl(['Verificación','Razón de diseño','Sin el aporte de la fibra'],filas.map(x=>h.row(h.td(x.label),h.tdv('<b>'+x.ratio.toFixed(2)+'</b>',c(x.ratio)),h.tdv(r0[cl[x.label]].toFixed(2),c(r0[cl[x.label]])))));
+  t+=dep.length?h.sello(null,'Hay verificaciones que cumplen solo contando el aporte de la fibra: '+dep.map(x=>x.label.toLowerCase()).join('; ')+'.','Requieren el criterio del profesional responsable del diseño.')
+    :h.sello(true,'El resultado no depende del aporte de la fibra después de la fisura.','Las verificaciones que cumplen lo hacen también sin contar ese aporte.');
+  return t;
+}
+
 // ── MEMORIA DETALLADA: portada, presentación, resumen, criterio y composición ──
 function pvComponer(c){
   const inp=c.inp, r=c.r, isCp=c.isCp, H=pvHtml(inp,r);
@@ -32077,16 +32330,18 @@ function pvComponer(c){
   const tipo=(inp.informe_tipo==='tradicional')?'tradicional':'detallado';
   const hayPav=isCp&&(inp.g5_activa||inp.g6_activa||inp.g7_activa||inp.g8_activa);
   let nsec=0;
-  const SEC=(t,nueva)=>'<div style="background:linear-gradient(90deg,#C8102E,#A00D25);color:#fff;padding:7px 14px;font-size:'+fs(9.8)+';font-weight:800;margin:24px 0 11px;letter-spacing:.06em;border-radius:3px;page-break-after:avoid;'+(nueva?'page-break-before:always;break-before:page;':'')+'">'+t+'</div>';
-  const num=t=>(++nsec)+'. '+t;
+  // Los capítulos van seguidos: sin saltos de página forzados, para no dejar hojas a medio llenar.
+  const SEC=(t)=>'<div style="background:linear-gradient(90deg,#C8102E,#A00D25);color:#fff;padding:7px 14px;font-size:'+fs(9.8)+';font-weight:800;margin:20px 0 10px;letter-spacing:.06em;border-radius:3px;page-break-after:avoid;break-after:avoid">'+t+'</div>';
+  const toc=[];
+  const num=t=>{ ++nsec; toc.push([nsec,t]); return nsec+'. '+t; };
   const limpio=t=>String(t).replace(/^\d+\.\s*/,'');
   const corte=clave=>{ const x=c.cortes.filter(k=>limpio(k.t).indexOf(clave)===0)[0]; return x&&x.html.trim()?x:null; };
   const pon=(clave,titulo,nueva)=>{ const x=corte(clave); return x?SEC(num(titulo||limpio(x.t)),nueva)+x.html:''; };
   const notas=c.cortes.filter(k=>/^NOTAS/.test(k.t))[0];
   const esc=pvEsc;
   const filasRes=isCp?cpRows(r,inp):[];
-  const okFila=x=>x.is_cap?x.ratio>=1:x.ratio<=1;
-  const firma='<div style="margin:26px 0 8px;page-break-inside:avoid;font-size:'+fs(9.2)+';color:#1A1A1A;line-height:1.6"><b>'+esc(inp.elaborado_por||'CONCRE')+'</b>'+(inp.profesional?'<br>'+esc(inp.profesional):'')+'<br>Departamento técnico, CONCRE</div>';
+  const okFila=pvOkFila;
+  const firma='<div style="margin:26px 0 8px;page-break-inside:avoid;font-size:'+fs(9.2)+';color:#1A1A1A;line-height:1.6"><b>'+esc(inp.elaborado_por||'CONCRE')+'</b>'+(inp.profesional?'<br>'+esc(inp.profesional):'')+'<br>Soluciones técnicas por CONCRE</div>';
   const sens=isCp?pvSensibilidad(inp,r,h):'';
   const fin=(b,esc_)=>'<div style="--fs:'+esc_+'">'+pvLimpiar(pvFiguras(b))+'</div>';
 
@@ -32102,7 +32357,7 @@ function pvComponer(c){
     b+=pon('PROPIEDADES DEL HORMIGÓN');
     b+=pon('CAPACIDAD DE SECCIÓN FRC');
     { const x=c.cortes.filter(k=>limpio(k.t).indexOf('COMPROBACIONES DE FLEXIÓN')===0)[0];
-      if(x&&(x.html.trim()||!H.flexion)) b+=SEC(num(limpio(x.t)))+x.html; }
+      if(x&&(x.html.trim()||!H.flexion)) b+=SEC(num(limpio(x.t)))+x.html+pvSinFibra(inp,r,h); }
     if(H.vehiculo) b+=SEC(num('VEHÍCULO DE DISEÑO'))+H.vehiculo;
     if(H.flexion) b+=SEC(num('VERIFICACIÓN POR FLEXIÓN BAJO EL CAMIÓN, TR-34'))+H.flexion;
     if(H.dovelas) b+=SEC(num('TRANSFERENCIA DE CARGA Y DOVELAS'))+H.dovelas;
@@ -32148,7 +32403,7 @@ function pvComponer(c){
     +'</table></div>'
     +'<div style="border-top:1px solid #DDD;padding-top:10px;display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span style="font-size:'+fs(8)+';color:#6B6F73;margin-right:4px">Normas y guías de referencia:</span>'
     +normas.map(n=>'<span style="font-size:'+fs(8)+';font-weight:700;color:#3D3D3D;border:1px solid #CFCFCF;border-radius:10px;padding:2px 9px">'+n+'</span>').join('')+'</div></div>';
-  b+=c.hdr;
+  b+=c.hdr+'<!--PVTOC-->';
 
   // ── Presentación
   b+=SEC(num('PRESENTACIÓN'));
@@ -32159,12 +32414,12 @@ function pvComponer(c){
   b+=h.sub('Descripción general');
   let desc='';
   if(isCp){
-    desc='Esta memoria verifica '+(r.pav?'el pavimento rígido':'la losa sobre terreno')+' de <b>'+N(inp.h_cm,1)+' cm</b> de espesor, reforzada con la macrofibra sintética estructural <b>Fibra Plus 54 mm</b> dosificada a <b>'+inp.dosis.toFixed(1)+' kg/m³</b>. El concreto reforzado con fibra se caracteriza por sus resistencias residuales a flexión según EN 14651, y la fibra cumple EN 14889-2 y ASTM C1116. ';
-    if(inp.g5_activa&&r.veh) desc+='La losa se revisa bajo el eje más cargado de un vehículo '+esc(inp.g5_veh)+' de '+N(inp.g5_peso_t,1)+' t, con '+N(r.veh.Pll,0)+' kg por llanta, en el centro, en el borde, en las juntas y en la esquina, por el método de líneas de rotura de TR-34 4ª edición. ';
+    desc='Esta memoria verifica '+(r.pav?'el pavimento rígido':'la losa sobre terreno')+' de <b>'+N(inp.h_cm,1)+' cm</b> de espesor, '+(r.pav?'reforzado':'reforzada')+' con la macrofibra sintética estructural <b>Fibra Plus 54 mm</b> dosificada a <b>'+inp.dosis.toFixed(1)+' kg/m³</b>. El concreto reforzado con fibra se caracteriza por sus resistencias residuales a flexión según EN 14651, y la fibra cumple EN 14889-2 y ASTM C1116. ';
+    if(inp.g5_activa&&r.veh) desc+='La losa se revisa bajo el eje más cargado de un vehículo '+esc(inp.g5_veh)+' de '+N(inp.g5_peso_t,1)+' t, con '+N(r.veh.Pll,0)+' kg por llanta, en el centro, en el borde, en las juntas y en la esquina, con un conjunto de llantas y con varios a la vez, por el método de líneas de rotura de TR-34 4ª edición. ';
     else desc+='La losa se revisa por el método de líneas de rotura de TR-34 4ª edición para las cargas indicadas, en el centro, en el borde y en la esquina. ';
     if(inp.g8_activa&&r.wk) desc+='El apoyo se modela con un coeficiente de Winkler obtenido de la capacidad admisible del terreno ('+N(r.wk.qa_t,0)+' t/m²)'+(r.wk.base_cm>0?' y de la base granular de '+N(r.wk.base_cm,0)+' cm':'')+'. ';
     if(inp.g6_activa&&r.dov) desc+='Se verifica la transferencia de carga en las juntas de construcción y las dovelas. ';
-    if(inp.g7_activa&&r.tr) desc+='Como comprobación independiente se calcula el espesor que pide AASHTO 93 para '+N(r.tr.W18,0)+' ejes equivalentes en un período de diseño de '+N(r.tr.n,0)+' años, con lo que queda cubierto el efecto de la repetición de cargas. ';
+    if(inp.g7_activa&&r.tr) desc+='Como comprobación independiente se calcula el espesor que pide AASHTO 93 para '+N(r.tr.W18,0)+' ejes equivalentes en un período de diseño de '+N(r.tr.n,0)+' años. Ese es el método que considera la repetición de cargas durante la vida útil. ';
   }else{
     desc='Esta memoria verifica la losa de concreto de <b>'+N(inp.h_cm,1)+' cm</b> sobre lámina colaborante, con la macrofibra sintética estructural <b>Fibra Plus 54 mm</b> dosificada a <b>'+inp.dosis.toFixed(1)+' kg/m³</b> como refuerzo de temperatura y retracción. Se revisan la equivalencia con la malla electrosoldada, el cortante y la deflexión de servicio.';
   }
@@ -32183,26 +32438,40 @@ function pvComponer(c){
 
   // ── Resumen de resultados
   if(isCp){
-    b+=SEC(num('RESUMEN DE RESULTADOS'),true);
-    const cumple=filasRes.filter(x=>!x.detalle).every(okFila), det=filasRes.filter(x=>x.detalle&&!okFila(x));
-    b+=h.sello(cumple&&!det.length?true:cumple?true:false,cumple?'La solución cumple todas las verificaciones estructurales.':'Hay verificaciones que no cumplen: ver la tabla.',
-      'Losa de '+N(inp.h_cm,1)+' cm, Fibra Plus 54 mm a '+inp.dosis.toFixed(1)+' kg/m³'+(inp.MR_esp>0?', MR '+N(inp.MR_esp,0)+' kg/cm²':'')+', k = '+N(inp.k/PV_KGCM3_NMM3,2)+' kg/cm³, juntas a '+inp.Lx_cm+' × '+inp.Ly_cm+' cm');
-    if(det.length) b+=h.sello(null,'Un punto requiere detalle constructivo: '+det.map(x=>x.label.replace('Camión: ','').toLowerCase()).join(', ')+'.','No afecta el interior de la losa. La explicación está en el capítulo de verificación por flexión.');
+    b+=SEC(num('RESUMEN DE RESULTADOS'));
+    // Tres estados: no cumple, cumple con puntos que piden detalle, o cumple todo.
+    const V=pvVeredicto(filasRes), det=V.det, corto=x=>x.label.replace('Camión: ','').toLowerCase();
+    const solTxt='Losa de '+N(inp.h_cm,1)+' cm, Fibra Plus 54 mm a '+inp.dosis.toFixed(1)+' kg/m³'+(inp.MR_esp>0?', MR '+N(inp.MR_esp,0)+' kg/cm²':'')+', k = '+N(inp.k/PV_KGCM3_NMM3,2)+' kg/cm³, juntas a '+inp.Lx_cm+' × '+inp.Ly_cm+' cm';
+    // filas de borde o esquina libres que cumplen solo por la regla de 2h: margen estrecho
+    const justas=(r.veh&&r.veh.justas?r.veh.justas:[]).map(x=>PV_CORTO[x.id].toLowerCase()), hayBordes=det.length||justas.length;
+    if(V.estado==='no') b+=h.sello(false,'Hay verificaciones que no cumplen: '+V.no.map(corto).join('; ')+'.',solTxt);
+    else if(hayBordes) b+=h.sello(null,'La solución cumple las verificaciones del centro de la losa y de las juntas. Los bordes y esquinas libres piden detalle constructivo.',solTxt);
+    else b+=h.sello(true,'La solución cumple todas las verificaciones.',solTxt);
+    if(hayBordes) b+=h.sello(null,'Bordes y esquinas libres'+(det.some(x=>x.ext)?', y estimaciones de tres ejes':'')+'.',
+      (det.length?'Requieren detalle: '+det.map(corto).join('; ')+'. ':'')+(justas.length?'Cumplen con margen estrecho y se recomienda detalle: '+justas.join('; ')+'. ':'')
+      +'Se resuelven con dovelas, barras de amarre o borde engrosado, sin cambiar el espesor de la losa. La explicación está en el capítulo de verificación por flexión.');
+    if(r.veh&&V.estado!=='no'&&r.veh.filas.some(x=>x.rat_sf!=null)&&!r.veh.ductil){ const v=r.veh, dp=(v.dep_fibra||[]).map(x=>PV_CORTO[x.id].toLowerCase());
+      if(!dp.length) b+=h.sello(true,'El centro, el borde y las juntas cumplen también sin contar el aporte de la fibra.','TR-34 pide una relación M<sub>p</sub>/M<sub>n</sub> de 50 % para contar el aporte de la fibra en las líneas de rotura; aquí es de '+(v.Re3*100).toFixed(1)+' %. El resultado no depende de ese aporte: ver la tabla de robustez en el capítulo de verificación por flexión.');
+      else b+=h.sello(null,'Hay verificaciones que cumplen solo contando el aporte de la fibra: '+dp.join('; ')+'.','TR-34 pide una relación M<sub>p</sub>/M<sub>n</sub> de 50 % para contar ese aporte en las líneas de rotura; aquí es de '+(v.Re3*100).toFixed(1)+' %. Requiere el criterio del profesional responsable: ver la tabla de robustez en el capítulo de verificación por flexión.'); }
+    if(r.veh&&V.estado!=='no'){ const v=r.veh, d2=[].concat((v.dep_2h||[]).map(x=>PV_CORTO[x.id].toLowerCase()+' (con las llantas como cargas separadas)')).concat((v.dep_trab||[]).map(x=>PV_CORTO[x.id].toLowerCase()+' (sin trabazón en la junta)'));
+      if(d2.length) b+=h.sello(null,'Verificaciones que dependen de una hipótesis: '+d2.join('; ')+'.','Ver la tabla de robustez en el capítulo de verificación por flexión.'); }
     const barra=x=>{ const uso=x.is_cap?(x.ratio>0?1/x.ratio:2):x.ratio, ok=okFila(x), cc=ok?'#1E8449':(x.detalle?'#B9770E':'#C8102E');
       return '<div style="position:relative;height:9px;background:#EDEDED;border-radius:5px;min-width:90px"><div style="position:absolute;left:0;top:0;height:9px;border-radius:5px;background:'+cc+';width:'+Math.min(100,uso*100).toFixed(0)+'%"></div></div>'; };
     b+=h.tbl(['Verificación','Norma','Criterio','Razón','Uso de la capacidad','Estado'],filasRes.map(x=>{ const ok=okFila(x), nr=x.norma||(NORMAS_CP[x.label]||['',''])[0], cr=x.crit||(NORMAS_CP[x.label]||['',''])[1];
-      return h.row(h.td('<b>'+x.label+'</b>'),h.tdg(nr),h.tdg(cr),h.tdv('<b>'+x.ratio.toFixed(2)+'</b>',ok?'color:#1E8449':(x.detalle?'color:#B9770E':'color:#C8102E')),h.td(barra(x)),h.td(h.badge(ok,x.detalle))); }));
+      return h.row(h.td('<b>'+x.label+'</b>'),h.tdg(nr),h.tdg(cr),h.tdv('<b>'+(x.nocalc?'—':x.ratio.toFixed(2))+'</b>',ok?'color:#1E8449':(x.detalle?'color:#B9770E':'color:#C8102E')),h.td(barra(x)),h.td((x.ext&&ok)?h.badgeE:h.badge(ok,x.detalle))); }));
     b+='<p style="font-size:'+fs(7.8)+';color:#6B6F73;margin:-4px 0 6px">«Uso de la capacidad» es la demanda como porcentaje de la capacidad: la barra llena indica el 100 %.</p>';
   }
 
   if(isCp){
     // ── Información para el diseño
-    b+=SEC(num('INFORMACIÓN PARA EL DISEÑO'),true);
+    b+=SEC(num('INFORMACIÓN PARA EL DISEÑO'));
     const li=[];
     li.push('<b>Espesor de losa:</b> '+N(inp.h_cm,1)+' cm.');
-    { const flex=r.fctm*(1.6-inp.h_cm*10/1000)*10.197;
-      li.push('<b>Concreto:</b> '+(inp.MR_esp>0?'módulo de ruptura MR = '+N(inp.MR_esp,0)+' kg/cm² (mínimo); ':'')+'para el cálculo, f′c = '+N(inp.fck*10.197,0)+' kg/cm² ('+(+inp.fck).toFixed(1)+' MPa)'
-        +(inp.MR_esp>0?', cuya resistencia a flexotracción según EC2 y TR-34 es '+N(flex,1)+' kg/cm²'+(flex<=inp.MR_esp*1.05?', coherente con el MR especificado':'. <b>Es mayor que el MR especificado: revise la clase de concreto elegida</b>'):'')+'.'); }
+    { const flex=r.fctm*(1.6-inp.h_cm*10/1000)*10.197, mr9=9*Math.sqrt(inp.fck/PV_PSI_MPA)/PV_KGCM2_PSI;
+      // MR = 9·√f'c (psi) es la relación que usa ACI 360R para pasar de compresión a módulo de ruptura
+      li.push('<b>Concreto:</b> '+(inp.MR_esp>0?'módulo de ruptura MR = '+N(inp.MR_esp,0)+' kg/cm² (mínimo). ':'')+'Para el cálculo de TR-34 se usa la resistencia a compresión f′c = '+N(inp.fck*10.197,0)+' kg/cm² ('+(+inp.fck).toFixed(1)+' MPa)'
+        +(inp.MR_esp>0?(Math.abs(mr9-inp.MR_esp)<=inp.MR_esp*0.06?', que corresponde a ese módulo de ruptura según la relación MR = 9√f′c en psi ('+N(mr9,1)+' kg/cm²)':'. <b>Con MR = 9√f′c esa compresión equivale a '+N(mr9,1)+' kg/cm², distinto del MR especificado: revise la clase de concreto elegida</b>')
+          +'. Para ese concreto, TR-34 estima una resistencia media a flexotracción de '+N(flex,1)+' kg/cm². El concreto debe especificarse y controlarse en obra con las dos resistencias: MR y f′c':'')+'.'); }
     li.push('<b>Refuerzo:</b> macrofibra sintética estructural Fibra Plus 54 mm, '+inp.dosis.toFixed(1)+' kg/m³.');
     li.push('<b>Juntas:</b> paños de '+inp.Lx_cm+' × '+inp.Ly_cm+' cm.');
     if(inp.g6_activa&&r.dov&&r.dov.alts.length) li.push('<b>Dovelas en juntas de construcción:</b> '+r.dov.alts.map(o=>o.desc.charAt(0).toLowerCase()+o.desc.slice(1)).join('; o ')+'.');
@@ -32218,11 +32487,11 @@ function pvComponer(c){
     b+='<ul style="font-size:'+fs(9.2)+';color:#1A1A1A;line-height:1.9;margin:6px 0 10px;padding-left:16px">'+li.map(x=>'<li>'+x+'</li>').join('')+'</ul>';
     const pr=corte('PARÁMETROS DE DISEÑO'); if(pr&&!hayPav) b+=pr.html;
     // ── Método
-    b+=SEC(num('MÉTODO DE CÁLCULO'),true)+pvMetodo(inp,r,h);
+    b+=SEC(num('MÉTODO DE CÁLCULO'))+pvMetodo(inp,r,h);
     if(H.winkler) b+=SEC(num('COEFICIENTE DE WINKLER DEL TERRENO'))+H.winkler;
-    if(H.vehiculo||H.transito){ b+=SEC(num('CARGAS DE DISEÑO'),true); if(H.vehiculo) b+=h.sub('Vehículo de diseño')+H.vehiculo; if(H.transito) b+=h.sub('Tránsito de diseño en ejes equivalentes')+H.transito+pvTransitoGraf(r.tr,h); }
+    if(H.vehiculo||H.transito){ b+=SEC(num('CARGAS DE DISEÑO')); if(H.vehiculo) b+=h.sub('Vehículo de diseño')+H.vehiculo; if(H.transito) b+=h.sub('Tránsito de diseño en ejes equivalentes')+H.transito+pvTransitoGraf(r.tr,h); }
     const ch=corte('PROPIEDADES DEL HORMIGÓN'), cf=corte('CAPACIDAD DE SECCIÓN FRC');
-    b+=SEC(num('CONCRETO REFORZADO CON FIBRA PLUS 54 mm: PARÁMETROS DE CÁLCULO'),true);
+    b+=SEC(num('CONCRETO REFORZADO CON FIBRA PLUS 54 mm: PARÁMETROS DE CÁLCULO'));
     b+=h.par('Las resistencias residuales f<sub>R1</sub> a f<sub>R4</sub> provienen del ensayo de viga entallada EN 14651 para la dosis indicada, según los datos del fabricante. Con ellas se calcula el momento que la sección sigue resistiendo después de fisurarse (M<sub>p</sub>), que se suma al momento de fisuración del concreto (M<sub>n</sub>).');
     b+=h.tbl(['Resistencia residual','Abertura de fisura (CMOD)','Valor (MPa)'],[
       h.row(h.td('f<sub>R1</sub>'),h.td('0.5 mm'),h.tdv(r.fR1.toFixed(2))),h.row(h.td('f<sub>R2</sub>'),h.td('1.5 mm'),h.tdv(r.fR2.toFixed(2))),
@@ -32233,23 +32502,23 @@ function pvComponer(c){
     b+=pvFibra(inp,r,h);
     const cx=c.cortes.filter(k=>limpio(k.t).indexOf('COMPROBACIONES DE FLEXIÓN')===0)[0];
     if(H.flexion||(cx&&cx.html.trim())){
-      b+=SEC(num('VERIFICACIÓN POR FLEXIÓN, TR-34'),true);
+      b+=SEC(num('VERIFICACIÓN POR FLEXIÓN, TR-34'));
       if(H.flexion) b+=H.flexion;
-      if(cx&&cx.html.trim()) b+=(H.flexion?h.sub('Otras cargas del proyecto'):'')+cx.html;
+      if(cx&&cx.html.trim()) b+=(H.flexion?h.sub('Otras cargas del proyecto'):'')+cx.html+pvSinFibra(inp,r,h);
     }
-    if(H.dovelas) b+=SEC(num('TRANSFERENCIA DE CARGA EN JUNTAS Y DOVELAS'),true)+H.dovelas;
-    if(H.aashto) b+=SEC(num('VERIFICACIÓN DEL ESPESOR POR AASHTO 93'),true)+H.aashto;
+    if(H.dovelas) b+=SEC(num('TRANSFERENCIA DE CARGA EN JUNTAS Y DOVELAS'))+H.dovelas;
+    if(H.aashto) b+=SEC(num('VERIFICACIÓN DEL ESPESOR POR AASHTO 93'))+H.aashto;
     const cj=corte('VERIFICACIÓN DE JUNTAS');
-    b+=SEC(num('JUNTAS'),true);
+    b+=SEC(num('JUNTAS'));
     if(H.juntas) b+=H.juntas;
     if(cj) b+=(H.juntas?h.sub('Revisión general de juntas, ACI 360R-10'):'')+cj.html;
     b+=pvDetallesJuntas(inp,r,h);
-    if(sens) b+=SEC(num('ANÁLISIS DE SENSIBILIDAD'),true)+sens;
+    if(sens) b+=SEC(num('ANÁLISIS DE SENSIBILIDAD'))+sens;
     b+=SEC(num('RECOMENDACIONES DE CONSTRUCCIÓN'))+pvRecomendaciones(inp,r,h,true);
-    const cg=corte('GRÁFICOS'); if(cg) b+=SEC(num('GRÁFICOS DE RESPALDO'),true)+cg.html;
+    const cg=corte('GRÁFICOS'); if(cg) b+=SEC(num('GRÁFICOS DE RESPALDO'))+cg.html;
   }else{
-    c.cortes.forEach(k=>{ if(!/^NOTAS/.test(k.t)) b+=SEC(num(limpio(k.t)),/GRÁFICOS|ANÁLISIS COMPARATIVO/.test(k.t))+k.html; });
-    b+=SEC(num('FIBRA: CANTIDADES Y RECOMENDACIONES DE CONSTRUCCIÓN'),true)+pvFibra(inp,r,h)+pvRecomendaciones(inp,r,h,false);
+    c.cortes.forEach(k=>{ if(!/^NOTAS/.test(k.t)) b+=SEC(num(limpio(k.t)))+k.html; });
+    b+=SEC(num('FIBRA: CANTIDADES Y RECOMENDACIONES DE CONSTRUCCIÓN'))+pvFibra(inp,r,h)+pvRecomendaciones(inp,r,h,false);
   }
 
   // ── Criterio, simbología y bibliografía
@@ -32275,9 +32544,24 @@ function pvComponer(c){
     .concat(inp.g8_activa?['Bowles, J. E. (1996). <i>Foundation Analysis and Design</i>, 5ª edición. McGraw-Hill.','Portland Cement Association (1984). <i>Thickness Design for Concrete Highway and Street Pavements</i>. ASTM D1196, ensayo de placa.']:[])
     :['Steel Deck Institute. <i>ANSI/SDI C1.0, Standard for Composite Steel Floor Deck</i>.','CEN. EN 1992-1-1, <i>Eurocódigo 2</i>. EN 14651 y EN 14889-2. ASTM C1116/C1116M.','The Concrete Society (2013). <i>Technical Report 34</i>, 4ª edición.'];
   b+=h.sub('Bibliografía')+'<ol style="font-size:'+fs(8.8)+';color:#3D3D3D;line-height:1.75;margin:2px 0 10px;padding-left:18px">'+bib.map(x=>'<li>'+x+'</li>').join('')+'</ol>';
-  b+=SEC(num('ANEXO: DATOS DE ENTRADA'),true)+pvAnexoDatos(inp,r,h,isCp);
-  if(notas) b+=SEC(notas.t)+notas.html;
-  b+=firma;
+  b+=SEC(num('ANEXO: DATOS DE ENTRADA'))+pvAnexoDatos(inp,r,h,isCp);
+  // las notas y la firma van juntas, para que la firma no quede sola en una hoja
+  b+='<div style="page-break-inside:avoid;break-inside:avoid">'+(notas?SEC(notas.t)+notas.html:'')+firma+'</div>';
+  // ── Contenido: lista de capítulos con lo que trae cada uno
+  const queTrae=[['PRESENTACIÓN','Qué se verifica, con cuáles normas y cómo leer el documento.'],['RESUMEN DE RESULTADOS','Todas las verificaciones en una sola tabla, con su razón de cumplimiento.'],
+    ['INFORMACIÓN PARA EL DISEÑO','Datos de la losa, el concreto, el terreno, las cargas y el tránsito.'],['MÉTODO DE CÁLCULO','Cómo falla una losa sobre terreno y qué resiste la sección.'],
+    ['COEFICIENTE DE WINKLER','Rigidez del apoyo a partir de la capacidad admisible del terreno y de la base.'],['CARGAS DE DISEÑO','Vehículo, área de contacto, factores de carga, nivel de seguridad y tránsito.'],
+    ['CONCRETO REFORZADO','Resistencias residuales de la fibra, propiedades del concreto y momentos resistentes.'],['VERIFICACIÓN POR FLEXIÓN','Capacidad en el centro, los bordes, las juntas y las esquinas frente a la carga de diseño.'],
+    ['TRANSFERENCIA DE CARGA','Dovelas: reparto de la carga, aplastamiento del concreto y capacidad de la junta.'],['VERIFICACIÓN DEL ESPESOR','Espesor que pide AASHTO 93 para el tránsito de diseño, y su sensibilidad.'],
+    ['JUNTAS','Separación máxima, tipos de junta y detalles constructivos.'],['ANÁLISIS DE SENSIBILIDAD','Cómo cambia el resultado con el espesor, la dosis de fibra y el terreno.'],
+    ['RECOMENDACIONES','Prácticas de obra de las que depende que el resultado corresponda al cálculo.'],['GRÁFICOS','Gráficos de capacidad, cumplimiento y comportamiento del material.'],
+    ['CRITERIO DE DIMENSIONAMIENTO','Fundamento del método, significado de los símbolos y referencias.'],['ANEXO','Todos los datos de entrada, para reproducir el cálculo.'],
+    ['FIBRA','Cantidad de fibra y recomendaciones de obra.'],['TABLA RESUMEN','Todas las verificaciones en una sola tabla.'],['EQUIVALENCIA','Fibra frente a la malla electrosoldada.'],['VERIFICACIÓN DE JUNTAS','Separación y forma de los paños.']];
+  const propio=t=>{ let x=t.charAt(0)+t.slice(1).toLowerCase(); [['tr-34','TR-34'],['aashto','AASHTO'],['winkler','Winkler'],['fibra plus','Fibra Plus'],['frc','FRC'],['sdi','SDI'],['aci','ACI']].forEach(k=>{ x=x.replace(new RegExp('(^|[^a-záéíóúñ])'+k[0]+'(?![a-záéíóúñ])','g'),'$1'+k[1]); }); return x; };
+  const tocHtml='<div style="background:#3D3D3D;color:#fff;padding:7px 14px;font-size:'+fs(9.8)+';font-weight:800;margin:14px 0 8px;letter-spacing:.06em;border-radius:3px;page-break-after:avoid;break-after:avoid">CONTENIDO</div>'
+    +'<table style="width:100%;border-collapse:collapse;margin:0 0 4px;page-break-inside:avoid">'+toc.map(x=>{ const d=(queTrae.filter(k=>x[1].indexOf(k[0])===0)[0]||['',''])[1];
+      return '<tr><td style="width:24px;padding:4px 0;font-size:'+fs(9)+';font-weight:800;color:#C8102E;vertical-align:top;border-bottom:1px solid #EEE">'+x[0]+'</td><td style="width:43%;padding:4px 10px 4px 0;font-size:'+fs(9)+';font-weight:700;color:#1A1A1A;vertical-align:top;border-bottom:1px solid #EEE">'+propio(x[1])+'</td><td style="padding:4px 0;font-size:'+fs(8.4)+';color:#6B6F73;vertical-align:top;border-bottom:1px solid #EEE">'+d+'</td></tr>'; }).join('')+'</table>';
+  b=b.replace('<!--PVTOC-->',tocHtml);
   return fin(b,1.1);
 }
 // Numera las figuras en el orden en que quedan en el documento.
@@ -32326,7 +32610,7 @@ async function exportPDF(mod, S, r) {
     ?`<span style="background:#E8F5E9;color:#1E6B3C;padding:1px 8px;border-radius:8px;font-weight:700;font-size:calc(8px*var(--fs,1));border:1px solid #A5D6A7">✔ CUMPLE</span>`
     :`<span style="background:#FFEBEE;color:#C8102E;padding:1px 8px;border-radius:8px;font-weight:700;font-size:calc(8px*var(--fs,1));border:1px solid #EF9A9A">✘ NO CUMPLE</span>`;
   const imgTag = (b64,cap,w='100%')=>b64
-    ?`<div style="margin:6px 0 12px;page-break-inside:avoid"><img src="${b64}" style="width:${w};border:1px solid #EEE;border-radius:4px;display:block" /><p style="font-size:calc(7.5px*var(--fs,1));color:#939598;text-align:center;margin:3px 0 0;font-style:italic">${cap}</p></div>`
+    ?`<div style="margin:6px 0 12px;page-break-inside:avoid"><img src="${b64}" style="width:${w};border:1px solid #EEE;border-radius:4px;display:block;margin:0 auto" /><p style="font-size:calc(7.5px*var(--fs,1));color:#939598;text-align:center;margin:3px 0 0;font-style:italic">${cap}</p></div>`
     :`<div style="background:#F8F8F8;border:1px dashed #DDD;border-radius:4px;height:32px;display:flex;align-items:center;justify-content:center;margin:6px 0;font-size:calc(8px*var(--fs,1));color:#BBB">${cap}</div>`;
 
   // ── Leyenda normativa (extracto de norma) ────────────────────────────────
@@ -32473,7 +32757,7 @@ async function exportPDF(mod, S, r) {
       <line x1="261" y1="55" x2="269" y2="55" stroke="#1B4E8A" stroke-width="1"/>
       <text x="275" y="38" text-anchor="middle" font-size="7.5" fill="#1B4E8A" font-weight="bold" font-family="Arial" transform="rotate(90,275,38)">Ly = ${Ly} cm</text>
       <!-- Lmax ACI label -->
-      <text x="140" y="120" text-anchor="middle" font-size="7" fill="#58595B" font-family="Arial">Juntas aserradas 6–12h post-colado · Prof. ≥ h/3 (TR-34 §11.4)</text>
+      <text x="140" y="120" text-anchor="middle" font-size="7" fill="#58595B" font-family="Arial">Juntas aserradas 4–12 h después del acabado; profundidad ≥ h/3</text>
       <text x="140" y="132" text-anchor="middle" font-size="7" fill="#939598" font-family="Arial">Lmáx ACI = 36×h = ${Lmax_aci.toFixed(0)} cm (ACI 360R-10 §7.3.3)</text>
       <text x="140" y="145" text-anchor="middle" font-size="7.5" fill="${Lx<=Lmax_aci&&Ly<=Lmax_aci?'#1E8449':'#C8102E'}" font-weight="bold" font-family="Arial">${Lx<=Lmax_aci&&Ly<=Lmax_aci?'✔ Espaciamiento dentro del límite ACI':'✘ Excede límite ACI — revisar'}</text>
     </svg>`;
@@ -32652,9 +32936,9 @@ async function exportPDF(mod, S, r) {
       row(td('σr4 = 0.37 × fR4'),td(`0.37 × ${r.fR4.toFixed(4)}`,'color:#58595B;font-size:calc(8.5px*var(--fs,1))'),tdv(r.sr4.toFixed(4)),td('MPa')),
       row(td('Mn = fctd,fl × h²/6'),td(`${r.fctd_fl.toFixed(4)}×${inp.h_cm*10}²/6`,'color:#58595B;font-size:calc(8.5px*var(--fs,1))'),tdv(r.Mn.toFixed(2)),td('N·mm/mm')),
       row(td('Mp = (h²/γc)×(0.29σr4+0.16σr1)'),td(`h=${inp.h_cm*10}mm γc=${inp.yc}`,'color:#58595B;font-size:calc(8.5px*var(--fs,1))'),tdv(r.Mp.toFixed(2)),td('N·mm/mm')),
-      row(td('Re3 = Mp/Mn (inf.)'),td(`${r.Mp.toFixed(2)}/${r.Mn.toFixed(2)}`,'color:#58595B;font-size:calc(8.5px*var(--fs,1))'),tdv((r.Re3*100).toFixed(2)+'%','color:#E67E22'),td('')),
+      row(td('Re3 = Mp/Mn (inf.)'),td(`${r.Mp.toFixed(2)}/${r.Mn.toFixed(2)}`,'color:#58595B;font-size:calc(8.5px*var(--fs,1))'),tdv((r.Re3*100).toFixed(2)+'%'),td('')),
     ]);
-    body+=normaBox('TR-34 §6.4 — Momentos Resistentes de Sección FRC','Mn es el momento resistente negativo (hogging) calculado con la resistencia a tracción de diseño del hormigón. Mp es el momento resistente positivo (sagging) calculado con las resistencias residuales de la fibra. La relación Re3 = Mp/Mn ≥ 10% garantiza ductilidad mínima para redistribución de momentos (recomendación, no criterio de rechazo).','#2E7D32')
+    body+=normaBox('TR-34 §6.4 — Momentos Resistentes de Sección FRC','Mn es el momento resistente negativo calculado con la resistencia a tracción de diseño del hormigón. Mp es el momento resistente positivo calculado con las resistencias residuales de la fibra. TR-34 sec. 7.4 pide que Mp sea al menos el 50 % de Mn para aplicar el método de líneas de rotura contando el aporte de la fibra. Con macrofibra sintética a dosis usuales la relación es menor; por eso el resultado se presenta también sin ese aporte.','#2E7D32')
     +normaBox('EN 14651 / UNI 14651 — Ensayo de Caracterización FRC','Los valores fR1 y fR4 se obtienen del ensayo de viga entallada a 3 puntos. fR1 corresponde al CMOD de 0.5mm (post-fisuración inmediata) y fR4 al CMOD de 3.5mm (capacidad residual última). La relación fR4/fR1 clasifica el comportamiento: <0.5 = softening, >1.0 = hardening.','#1B4E8A');
 
     // ── SEC 4: COMPROBACIONES ────────────────────────────────────────────
@@ -32741,8 +33025,8 @@ async function exportPDF(mod, S, r) {
     body+=tbl(['Comprobación','Normativa','Ratio','Estado'],cpR2.map((fila)=>{
       const {label,ratio,is_cap}=fila;
       const ok=is_cap?ratio>=1:ratio<=1;
-      const est=(!ok&&fila.detalle)?`<span style="background:#FEF5E7;color:#B9770E;padding:1px 8px;border-radius:8px;font-weight:700;font-size:calc(8px*var(--fs,1));border:1px solid #F5CBA7">! REQUIERE DETALLE</span>`:ok_badge(ok);
-      return row(td(label),td(fila.norma||(NORMAS_CP[label]||[''])[0],'color:#939598;font-size:calc(8.5px*var(--fs,1))'),tdv(ratio.toFixed(3),ok?'color:#1E8449':(fila.detalle?'color:#B9770E':'color:#C8102E')),td(est));
+      const est=(ok&&fila.ext)?`<span style="background:#F2F2F2;color:#58595B;padding:1px 8px;border-radius:8px;font-weight:700;font-size:calc(8px*var(--fs,1));border:1px solid #CFCFCF">ESTIMACIÓN</span>`:(!ok&&fila.detalle)?`<span style="background:#FEF5E7;color:#B9770E;padding:1px 8px;border-radius:8px;font-weight:700;font-size:calc(8px*var(--fs,1));border:1px solid #F5CBA7">! REQUIERE DETALLE</span>`:ok_badge(ok);
+      return row(td(label),td(fila.norma||(NORMAS_CP[label]||[''])[0],'color:#939598;font-size:calc(8.5px*var(--fs,1))'),tdv(fila.nocalc?'—':ratio.toFixed(3),ok?'color:#1E8449':(fila.detalle?'color:#B9770E':'color:#C8102E')),td(est));
     }));
 
     // ── SEC 7: GRÁFICOS ──────────────────────────────────────────────────
@@ -32751,7 +33035,7 @@ async function exportPDF(mod, S, r) {
     body+=`<div>${imgTag(imgStrain,'Fig. 5 — Diagramas Tensión-Deformación (Strain Softening / Hardening)','100%')}</div>`;
     body+=`<div>${imgTag(imgFrc,'Fig. 6 — Curva fR vs CMOD · Fibra Plus 54mm · EN 14651 / UNI 14651','100%')}</div>`;
     body+=`</div>`;
-    body+=imgTag(imgBars,'Fig. 7 — Ratios de Aprovechamiento · Resumen de Cumplimiento (< 100% = CUMPLE)','100%');
+    { const nb=cpRows(r,inp).length; body+=imgTag(imgBars,'Fig. 7 — Ratios de Aprovechamiento · Resumen de Cumplimiento (< 100% = CUMPLE)',nb>18?'58%':nb>12?'74%':'100%'); }
     body+=`<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">`;
     body+=`<div>${imgTag(imgPuAl,'Fig. 8 — Capacidad de la Losa vs Parámetro a/ℓ (TR-34 §7.3)','100%')}</div>`;
     body+=`<div>${imgTag(imgPuDos,'Fig. 9 — Sensibilidad: Capacidad Pu vs Dosificación de Fibra','100%')}</div>`;
@@ -32849,7 +33133,7 @@ async function exportPDF(mod, S, r) {
       row(td('Dosif. ≥ 2.4 kg/m³ (temperatura)'),td('ANSI-DSI C1.0 §2.4'),td(inp.dosis.toFixed(1)+' kg/m³','color:#58595B;font-size:calc(8.5px*var(--fs,1))'),tdv(inp.dosis.toFixed(1)+' kg/m³',r.cumple_ANSI_DSI?'color:#1E8449':'color:#C8102E'),td(ok_badge(r.cumple_ANSI_DSI))),
     ]);
     body+=normaBox('Alcance del análisis — Entrepiso Metaldeck con Fibra Sintética','La fibra FibraPlus54 actúa como refuerzo de temperatura y retracción en la losa de compresión sobre metaldeck (ANSI-DSI C1.0 §2.4). El diseño estructural a flexión corresponde al sistema de viguetas/vigas del entrepiso, no a la losa de concreto. Las verificaciones presentadas cubren cortante en la losa, deflexión de servicio y equivalencia con malla de temperatura.','#2E7D32')
-    +normaBox('EC2 §7.4.1 — Control de Deformaciones (ELS)','La deflexión se verifica con la sección bruta no fisurada (hipótesis conservadora). Límite L/360 para daño a elementos no estructurales. Para losas colaborantes, la contribución del metaldeck puede reducir δ real. El ingeniero responsable debe evaluar según uso.','#1B4E8A');
+    +normaBox('EC2 §7.4.1 — Control de Deformaciones (ELS)','La deflexión se verifica con la sección bruta no fisurada (hipótesis simplificada: no considera la fisuración ni la fluencia). Límite L/360 para daño a elementos no estructurales. Para losas colaborantes, la contribución del metaldeck puede reducir δ real. El ingeniero responsable debe evaluar según uso.','#1B4E8A');
 
     body+=sec('6. GRÁFICOS');
     body+=`<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px">`;
@@ -32872,14 +33156,14 @@ async function exportPDF(mod, S, r) {
   body+=sec('NOTAS Y AVISO LEGAL');
   const notas=isCp?[
     'Los valores fR1 y fR4 se obtienen de ensayos UNI 14651 / EN 14651 facilitados por el fabricante del producto Fibra Plus 54mm.',
-    'Juntas de contracción aserradas dentro de las 6-12 horas después del colado, profundidad mínima h/3 (TR-34 §11.4).',
+    'Juntas de contracción aserradas entre 4 y 12 horas después del acabado, tan pronto el concreto lo permita; profundidad mínima h/3.',
     'Paneles cuadrados o rectangulares con ratio Lmax/Lmin ≤ 1.5 (TR-34 §11.10). Separación máxima según ACI 360R-10: 36×h.',
     'El módulo de balasto k debe determinarse mediante ensayo de placa de carga in situ (ASTM D1196). Los valores asumidos son orientativos.',
     'CONCRE queda eximida de responsabilidad por el uso de este informe sin validación del profesional responsable del proyecto.',
   ]:[
     'Los valores fR1 y fR4 se obtienen de ensayos UNI 14651 / EN 14651 facilitados por el fabricante del producto Fibra Plus 54mm.',
     'Re3 es un indicador informativo de ductilidad de la fibra (TR-34 §6.3.2). La fibra actúa como refuerzo de temperatura/retracción en la losa de metaldeck (ANSI-DSI C1.0 §2.4).',
-    'La deflexión se calcula con la sección bruta no fisurada (hipótesis conservadora). El metaldeck puede contribuir a rigidizar la losa.',
+    'La deflexión se calcula con la sección bruta no fisurada (hipótesis simplificada: no considera la fisuración ni la fluencia). El metaldeck puede contribuir a rigidizar la losa.',
     'El criterio Re3 vs malla de referencia (ANSI-DSI C1.0 §2.4.B) aplica únicamente cuando la fibra sustituye completamente la malla electrosoldada.',
     'CONCRE queda eximida de responsabilidad por el uso de este informe sin validación del profesional responsable del proyecto.',
   ];
@@ -32894,7 +33178,7 @@ async function exportPDF(mod, S, r) {
   toast.remove();
   const html=`<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>CONCRE — ${refText}</title>
   <style>*{box-sizing:border-box}body{font-family:Arial,sans-serif;margin:12mm 14mm 10mm;color:#3D3D3D;background:#fff;font-size:calc(9px*var(--fs,1))}
-  @media print{.no-print{display:none!important}body{margin:8mm 10mm 8mm}@page{margin:10mm;size:A4}table{page-break-inside:avoid}tr{page-break-inside:avoid}svg{page-break-inside:avoid}}
+  @media print{.no-print{display:none!important}body{margin:8mm 10mm 8mm}@page{margin:10mm;size:A4}table{page-break-inside:auto}tr{page-break-inside:avoid;break-inside:avoid}svg{page-break-inside:avoid;break-inside:avoid}p{orphans:2;widows:2}}
   img{max-width:100%;height:auto}table{width:100%}
   </style></head><body>
   <div class="no-print" style="background:#C8102E;color:#fff;padding:10px 20px;font-weight:700;display:flex;justify-content:space-between;align-items:center;position:fixed;top:0;left:0;right:0;z-index:999;font-size:calc(13px*var(--fs,1))">
@@ -33304,12 +33588,12 @@ function pvSidebar(sb,cp,recalc,kI){
     num(body,'Distancia entre ejes del grupo (cm)','g5_dejes_cm',{step:5},'Tándem o trídem: 120 a 130 cm.');
     ref.nej=num(body,'Ejes en el grupo','g5_nejes',{step:1,min:1},'1 simple, 2 tándem, 3 trídem.');
     num(body,'Factor dinámico γ','g5_gdin',{step:0.05,min:1,max:3},'TR-34: 1.6 para cargas dinámicas. Ya incluye frenado y giro.');
-    num(body,'Factor adicional (opcional)','g5_gfren',{step:0.05,min:1,max:3},'TR-34 no lo pide: el 1.6 ya cubre frenado y giro. Deje 1.0 para diseñar con la norma.');
-    num(body,'Factor de comparación (informativo)','g5_gcomp',{step:0.05,min:1,max:3},'Solo agrega al informe una columna de sensibilidad con la carga aumentada. No cambia el resultado. Con 1.0 no se muestra.');
+    num(body,'Factor adicional por frenado y aceleración (opcional)','g5_gfren',{step:0.05,min:1,max:3},'TR-34 no lo pide: el 1.6 ya cubre frenado y giro. Con 1.0 se diseña con la norma. Con otro valor (por ejemplo 1.4) el diseño queda más conservador que la norma; se aplica a un eje, no a varios ejes a la vez.');
+    num(body,'Factor de comparación (informativo)','g5_gcomp',{step:0.05,min:1,max:3},'Solo agrega al informe una columna con la razón que resultaría al multiplicar la carga por este factor (1.4 da el factor total 2.24). No cambia el resultado. Con 1.0 no se muestra.');
     num(body,'Trabazón en junta aserrada (%)','g5_agg_pct',{step:1,min:0,max:50},'TR-34 §7.9: 15 % con la junta poco abierta. Sin trabazón: 0.');
     body.appendChild(nota('<b>Revisiones</b>'));
-    [['g5_interior','Centro de losa'],['g5_borde','Borde libre'],['g5_junta','Junta aserrada'],['g5_envol','Borde con huella de 1 llanta (envolvente)'],['g5_eje_chk','Eje completo'],['g5_grupo','Dos ejes consecutivos'],['g5_esquina','Esquina libre'],['g5_punz','Punzonamiento']]
-      .forEach(([k,l])=>body.appendChild(_tog(l,cp[k],v=>{cp[k]=v;recalc();}).el));
+    [['g5_interior','Centro de losa'],['g5_borde','Borde libre'],['g5_junta','Junta aserrada'],['g5_envol','Borde con huella de 1 llanta (envolvente)'],['g5_eje_chk','Eje completo'],['g5_grupo','Dos ejes consecutivos'],['g5_multi','Varias ruedas sobre borde o junta'],['g5_ext','Tres ejes (estimación, la norma no da fórmula)'],['g5_esquina','Esquina libre'],['g5_punz','Punzonamiento']]
+      .forEach(([k,l])=>body.appendChild(_tog(l,cp[k]!==false&&!!(cp[k]===undefined?(k==='g5_multi'||k==='g5_ext'):cp[k]),v=>{cp[k]=v;recalc();}).el));
   }));
 
   // ── g7 · Tránsito y AASHTO 93
@@ -33429,6 +33713,7 @@ function pvPanelResultados(cp,r){
   }
   const H=pvHtml(cp,r), t=(x)=>'<div style="background:#3D3D3D;color:#fff;padding:6px 12px;font-weight:800;font-size:calc(9.5px*var(--fs,1));letter-spacing:.05em;border-radius:3px;margin:14px 0 7px">'+x+'</div>';
   let h='';
+  if(r.pv_err&&r.pv_err.length) h+='<div style="background:#FFEBEE;border:1px solid #EF9A9A;color:#C8102E;border-radius:6px;padding:8px 12px;margin:6px 0;font-size:calc(9.5px*var(--fs,1));font-weight:700">Bloques encendidos que no se pudieron calcular:<br>'+r.pv_err.map(e=>pvEsc(e.bloque+': '+e.msg)).join('<br>')+'</div>';
   if(H.winkler) h+=t('COEFICIENTE DE WINKLER DEL TERRENO')+H.winkler;
   if(H.vehiculo) h+=t('VEHÍCULO DE DISEÑO')+H.vehiculo;
   if(H.flexion) h+=t('VERIFICACIÓN POR FLEXIÓN BAJO EL CAMIÓN — TR-34')+H.flexion;
@@ -33437,7 +33722,7 @@ function pvPanelResultados(cp,r){
   if(H.aashto) h+=t('ESPESOR POR AASHTO 93')+H.aashto;
   if(H.juntas) h+=t('JUNTAS DE PAVIMENTO — ACI 330.2R')+H.juntas;
   d.style.cssText='zoom:1.3;background:#fff;padding:4px 2px';
-  d.innerHTML=pvFiguras(h);
+  d.innerHTML=pvLimpiar(pvFiguras(h));
   return d;
 }
 
@@ -34068,7 +34353,7 @@ function initFibraPlus54(){
     else if(i===5){
       const d=_div('');d.id=_uid('rd');pane.appendChild(d);
       setTimeout(()=>plotRe3Dosis(S.cp.h_cm,S.cp.fck,S.cp.yc,d.id,true),60);
-      pane.appendChild(_div('norma-box',['<b>TR-34 §6.3.2:</b> Re3 ≥ 10% es una recomendación para garantizar ductilidad suficiente en la redistribución de momentos. FibraPlus54 en dosificaciones comerciales (2.5–6.0 kg/m³) opera en zona strain-softening (Re3: 3.8–8.4%). El diseño es válido cuando los ratios Pu/Pd ≥ 1.0 se cumplen.']));
+      pane.appendChild(_div('norma-box',['<b>TR-34 sec. 7.4:</b> la guía pide que Mp sea al menos el 50 % de Mn para aplicar el método de líneas de rotura contando el aporte de la fibra. Con macrofibra sintética a dosis usuales (2.3–6.0 kg/m³) la relación queda por debajo. El informe muestra por eso también el resultado sin el aporte de la fibra.']));
     }
     else if(i===3){
       const d=_div('');d.id=_uid('pd');pane.appendChild(d);
