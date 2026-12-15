@@ -57,9 +57,9 @@ const ICONIC = JSON.parse(fs.readFileSync('/home/claude/fp/iconic.json', 'utf8')
   out.resumen = await p.evaluate(async () => { const t = [...document.querySelectorAll('#sec-fibraplus .fp-modpane.active *')].find(x => x.children.length === 0 && /Resumen$/.test(x.textContent)); t.click(); await new Promise(r => setTimeout(r, 900)); return [...document.querySelectorAll('#sec-fibraplus .fp-modpane.active table.vt tr')].map(tr => [...tr.children].map(c => c.textContent.trim()).filter((x, i) => i === 0 || i >= 3).join(' · ')); });
   await p.screenshot({ path: path.join(SAL, 'pantalla_iconic_resumen.png'), fullPage: true });
   const dI = await informe('iconic_detallado', 'detallado', '#sec-fibraplus .fp-modpane.active');
-  out.iconic_det = { portada: /Memoria de cálculo de pavimento de concreto/.test(dI.txt), secciones: (dI.txt.match(/^\d+\. [A-ZÁÉÍÓÚÑ0-9,—\- ]{6,}/gm) || []), figs: (dI.txt.match(/Fig\. \d+ —/g) || []).length, sahe: /sahe/i.test(dI.html) };
+  out.iconic_det = { portada: /Memoria de cálculo de pavimento de concreto/.test(dI.txt), secciones: (dI.txt.match(/^\d+\. [A-ZÁÉÍÓÚÑ0-9,—\- ]{6,}/gm) || []), figs: (dI.txt.match(/Figura \d+\./g) || []).length, sahe: /sahe/i.test(dI.txt), simbolos: (dI.txt.match(/§| — | · /g) || []).length };
   const tI = await informe('iconic_tradicional', 'tradicional', '#sec-fibraplus .fp-modpane.active');
-  out.iconic_trad = { secciones: (tI.txt.match(/^\d+\. [A-ZÁÉÍÓÚÑ0-9,—\- ]{6,}/gm) || []), sahe: /sahe/i.test(tI.html) };
+  out.iconic_trad = { secciones: (tI.txt.match(/^\d+\. [A-ZÁÉÍÓÚÑ0-9,—\- ]{6,}/gm) || []), sahe: /sahe/i.test(tI.txt) };
   // 3) Guardar el proyecto: debe ir completo a la nube
   await p.evaluate(async () => { [...document.querySelectorAll('#sec-fibraplus .fp-modpane.active button')].find(x => /Guardar proyecto|Guardar cambios/.test(x.textContent)).click(); await new Promise(r => setTimeout(r, 600)); });
   const g = guard.map(x => JSON.parse(x)).filter(x => x.row && x.row.clave === 'fp54_proyectos').pop();

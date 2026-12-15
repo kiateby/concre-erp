@@ -5,7 +5,7 @@ const fs = require('fs'), path = require('path');
 const s = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 const i = s.indexOf('// ── TABLA FRC (UNI 14651 / EN 14651)'), j = s.indexOf('// ── PALETA ──');
 const i2 = s.indexOf('const PV_DOV_ACI='), j2 = s.indexOf('// ── Piezas HTML ──');
-const M = new Function(s.slice(i, j) + '\n' + s.slice(i2, j2) + '\nreturn {calcularCp,pvDefaults,pvLogW18,pvInvNorm,pvKCombinadoPCA,pvPuMulti,pvFribergReparto,pvFribergSigma,pvJuntasACI330,pvFilasResumen,puInterior,puBordeRaw,puEsquinaRaw};')();
+const M = new Function(s.slice(i, j) + '\n' + s.slice(i2, j2) + '\nreturn {calcularCp,pvDefaults,pvLogW18,pvInvNorm,pvKCombinadoPCA,pvPuMulti,pvFribergReparto,pvFribergSigma,pvJuntasACI330,pvFilasResumen,pvDovelasAuto,puInterior,puBordeRaw,puEsquinaRaw};')();
 let ok = 0, mal = 0;
 const t = (n, c, d) => { if (c) ok++; else { mal++; console.log('  ✘ ' + n + (d !== undefined ? '  →  ' + d : '')); } };
 const cerca = (a, b, tol) => Math.abs(a - b) <= tol;
@@ -52,34 +52,42 @@ const base = { dosis: 2.5, h_cm: 15, k: 0.098, v: 0.20, borde_pct: 15, esq_pct: 
   t('centro, a=109.02: 220.7 kN', cerca(M.puInterior(3830, 16390, 109.02, 809.44), 220.72, 0.2), M.puInterior(3830, 16390, 109.02, 809.44));
   t('borde, a=109.02: 116.6 kN', cerca(M.puBordeRaw(3830, 16390, 109.02, 809.44), 116.61, 0.2), M.puBordeRaw(3830, 16390, 109.02, 809.44)); }
 
-// 5. Winkler — Bowles y tabla PCA
+// 5. Winkler: Bowles y tabla PCA
 { t('PCA: k=100 pci con 6 in de base → 140', M.pvKCombinadoPCA(100, 6) === 140);
   t('PCA: k=200 pci con 9 in de base → 270', M.pvKCombinadoPCA(200, 9) === 270);
   t('PCA: sin base no mejora', M.pvKCombinadoPCA(150, 0) === 150);
   t('ACI 330.2R: 18 cm → 450 cm; 12.5 cm → 380 cm; 10 cm → 300 cm', M.pvJuntasACI330(18) === 450 && M.pvJuntasACI330(12.5) === 380 && M.pvJuntasACI330(10) === 300); }
 
-// 6. Caso Iconic completo
-{ const inp = Object.assign({}, base, M.pvDefaults(), { dosis: 3, h_cm: 18, k: 0.03924, borde_pct: 0, esq_pct: 0, Lx_cm: 350, Ly_cm: 400, fck: 35, MR_esp: 45,
+// 6. Caso Iconic completo: factor de norma 1.6, k calculado (4.46 kg/cm³), fR del fabricante a 3.0 kg/m³
+{ const inp = Object.assign({}, base, M.pvDefaults(), { dosis: 3, h_cm: 18, k: 0.04375, borde_pct: 0, esq_pct: 0, Lx_cm: 350, Ly_cm: 400, fck: 35, MR_esp: 45,
     g1_activa: false, g2_activa: false, g3_activa: false, g4_activa: false, g5_activa: true, g6_activa: true, g7_activa: true, g8_activa: true,
-    g7_anios_const: 5, g7_anio: 2025, g7_W18_manual: 723322, g8_k_adopt: 4 });
-  inp.g7_veh[5].nc = 85; inp.g7_veh[1].no = 102; inp.g7_veh[6].no = 32; inp.g6_alts[1].on = true; inp.g6_alts[2].on = true;
+    g7_anios_const: 5, g7_anio: 2025, g7_W18_manual: 723322, g6_auto: false });
+  inp.g7_veh[5].nc = 85; inp.g7_veh[1].no = 102; inp.g7_veh[6].no = 32; inp.g6_alts[1].on = true;
   const r = M.calcularCp(inp), v = r.veh, f = id => v.filas.filter(x => x.id === id)[0];
+  t('fabricante a 3.0 kg/m³: fR1 1.10, fR3 0.98, fR4 0.99', r.fR1 === 1.10 && r.fR3 === 0.98 && r.fR4 === 0.99, [r.fR1, r.fR3, r.fR4].join());
   t('Iconic: 2 625 kg por llanta y 375 cm² de contacto', v.Pll === 2625 && cerca(v.Ac, 375, 0.01));
   t('Iconic: el par actúa como una sola carga (35 ≤ 36 cm)', v.combinada === true);
-  t('Iconic: Pd = 115.37 kN (γ = 2.24) y 82.40 kN (γ = 1.6)', cerca(v.Pd, 115.37, 0.01) && cerca(v.Pd_n, 82.40, 0.01), v.Pd + ' / ' + v.Pd_n);
-  t('Iconic: envolvente de borde ≈ 1.01, como la memoria de referencia', cerca(f('env').rat, 1.01, 0.006), f('env').rat);
-  t('Iconic: borde con área combinada > envolvente', f('borde').rat > f('env').rat && cerca(f('borde').rat, 1.33, 0.01), f('borde').rat);
+  t('Iconic: Pd = 82.40 kN con el factor de norma 1.6', cerca(v.Pd, 82.40, 0.01) && v.gama === 1.6, v.Pd);
+  t('Iconic: la columna de comparación usa 1.4 más de carga', cerca(f('borde').rat_c, f('borde').rat / 1.4, 1e-9) && f('grupo').rat_c === null);
+  t('Iconic: todas las ubicaciones cumplen, incluida la esquina libre', v.filas.every(x => x.rat >= 1), v.filas.map(x => x.id + ' ' + x.rat.toFixed(2)).join(' '));
   t('Iconic: junta aserrada = borde / 0.85', cerca(f('jctrl').Pu, f('borde').Pu / 0.85, 0.01));
   t('Iconic: esquina libre no depende de la dosis', cerca(M.calcularCp(Object.assign({}, inp, { dosis: 6 })).veh.Pu_esq, v.Pu_esq, 1e-9));
   t('Iconic: esquina libre < borde < centro', v.Pu_esq < v.Pu_borde && v.Pu_borde < v.Pu_int);
   t('Iconic: la capacidad en junta nunca supera la del centro ni transfiere más del 50 %', r.dov.alts.every(o => o.Pu_jconst <= v.Pu_int + 1e-9 && o.Pu_jconst <= 2 * v.Pu_borde + 1e-9));
+  t('Iconic: dos alternativas de dovela, lisa #8 a 30 y placa a 45', r.dov.alts.length === 2 && r.dov.alts[0].sep === 300 && r.dov.alts[1].sep === 450 && r.dov.alts[1].solapa === false);
   t('Iconic: tránsito de la tabla = 751 145 ejes', cerca(r.tr.W18_calc, 751145.36, 0.5), r.tr.W18_calc);
   t('Iconic: se usa el valor del diseñador, 723 322', r.tr.W18 === 723322 && r.tr.manual === true);
   t('Iconic: AASHTO pide menos de 18 cm', r.tr.aashto.h_req < 18 && r.tr.aashto.h_req > 17, r.tr.aashto.h_req);
-  t('Iconic: Winkler 3.00 (subrasante) y 4.46 kg/cm³ (con base)', cerca(r.wk.ks, 3.0, 0.001) && cerca(r.wk.kc, 4.46, 0.01), r.wk.ks + ' / ' + r.wk.kc);
-  t('Iconic: placa a 35 cm traslapa perímetros; a 45 cm no', r.dov.alts[2].solapa === true && r.dov.alts[1].solapa === false);
+  t('Iconic: Winkler 3.00 (subrasante) y 4.46 kg/cm³ (con base); el diseño usa el calculado', cerca(r.wk.ks, 3.0, 0.001) && cerca(r.wk.kc, 4.46, 0.01) && r.wk.calculado === true, r.wk.ks + ' / ' + r.wk.kc);
   const filas = M.pvFilasResumen(r, inp);
-  t('Iconic: todo cumple salvo la esquina libre, que queda como detalle', filas.filter(x => !(x.is_cap ? x.ratio >= 1 : x.ratio <= 1)).every(x => x.detalle) && filas.filter(x => x.detalle).length === 1);
+  t('Iconic: todas las filas del resumen cumplen', filas.every(x => (x.is_cap ? x.ratio >= 1 : x.ratio <= 1)), filas.filter(x => !(x.is_cap ? x.ratio >= 1 : x.ratio <= 1)).map(x => x.label).join());
 }
+// 7. Dovelas automáticas según el espesor
+{ const a15 = M.pvDovelasAuto(15), a18 = M.pvDovelasAuto(18), a25 = M.pvDovelasAuto(25);
+  t('auto 15 cm: Ø19 a 30 y placa 6.4 a 45', a15[0].d_mm === 19.1 && a15[0].sep_cm === 30 && a15[1].t_mm === 6.4 && a15[1].sep_cm === 45);
+  t('auto 18 cm: Ø25.4 a 30 y placa 9.5 a 45', a18[0].d_mm === 25.4 && a18[1].t_mm === 9.5 && a18[1].sep_cm === 45);
+  t('auto 25 cm: Ø31.8 a 30 y placa 19 a 50', a25[0].d_mm === 31.8 && a25[1].t_mm === 19 && a25[1].sep_cm === 50);
+  const r = M.calcularCp(Object.assign({}, base, M.pvDefaults(), { h_cm: 18, fck: 35, g5_activa: true, g6_activa: true }));
+  t('con «auto» encendido se verifican las dos dovelas de la tabla', r.dov.auto === true && r.dov.alts.length === 2); }
 console.log((mal ? '✘ ' : '✔ ') + ok + ' correctas' + (mal ? ', ' + mal + ' con error' : ''));
 process.exit(mal ? 1 : 0);
