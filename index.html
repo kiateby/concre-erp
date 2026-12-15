@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261215100000';
+var APP_BUILD='20261215110000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -43537,8 +43537,9 @@ function cRueda(x, extra) {
 }
 function cPuntual(x, extra) {
   // γF 1.5: TR34 reserva el 1.2 para racking BIEN DEFINIDO. Las cargas puntuales de equipo,
-  // elevadores, gatos y columnas son «otras cargas» y llevan 1.5.
-  return Object.assign({ tipo: 'rack', nombre: x.nombre, P_kg: x.P, x_cm: x.x, y_cm: x.y, gF: 1.5, est: x.est, nota: x.nota, ayuda: x.ayuda, ubic: { interior: true, borde: true, esquina: true } }, extra || {});
+  // elevadores, gatos y columnas son «otras cargas» y llevan 1.5. Si la carga trae su propio γF (las
+  // patas de rack: 1.2, TR34 4ª ed. sec. 7.2), se respeta: antes se pisaba con 1.5.
+  return Object.assign({ tipo: 'rack', nombre: x.nombre, P_kg: x.P, x_cm: x.x, y_cm: x.y, gF: x.gF != null ? x.gF : 1.5, est: x.est, nota: x.nota, ayuda: x.ayuda, ubic: { interior: true, borde: true, esquina: true } }, extra || {});
 }
 // Prefijo común de la explicación de una carga uniforme, para el usuario común.
 const A = 'Carga «uniforme»: es el peso repartido por metro cuadrado en toda el área, sin contar los puntos de apoyo. ';
