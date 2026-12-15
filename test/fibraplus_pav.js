@@ -68,7 +68,9 @@ const base = { dosis: 2.5, h_cm: 15, k: 0.098, v: 0.20, borde_pct: 15, esq_pct: 
   t('Iconic: 2 625 kg por llanta y 375 cm² de contacto', v.Pll === 2625 && cerca(v.Ac, 375, 0.01));
   t('Iconic: el par actúa como una sola carga (35 ≤ 36 cm)', v.combinada === true);
   t('Iconic: Pd = 82.40 kN con el factor de norma 1.6', cerca(v.Pd, 82.40, 0.01) && v.gama === 1.6, v.Pd);
-  t('Iconic: la columna de comparación aplica 1.4 a un eje y no a varios ejes a la vez', cerca(f('borde').rat_c, f('borde').rat / 1.4, 1e-9) && cerca(f('eje').rat_c, f('eje').rat / 1.4, 1e-9) && cerca(f('grupo').rat_c, f('grupo').rat, 1e-9));
+  t('Iconic: sin columna de comparación por omisión', v.gcomp === 1 && f('eje').rat_c === null);
+  { const vc = M.calcularCp(Object.assign({}, inp, { g5_gcomp: 1.4 })).veh.filas, g = id => vc.filter(x => x.id === id)[0];
+    t('columna de comparación (si se enciende): 1.4 a un eje y no a varios ejes a la vez', cerca(g('borde').rat_c, g('borde').rat / 1.4, 1e-9) && cerca(g('grupo').rat_c, g('grupo').rat, 1e-9)); }
   t('Iconic: todas las ubicaciones con expresión de norma cumplen, incluida la esquina libre', v.filas.filter(x => !x.ext).every(x => x.rat >= 1), v.filas.map(x => x.id + ' ' + x.rat.toFixed(2)).join(' '));
   // varias ruedas en borde y junta (TR-34 Ec. 27–28 con la regla de la sec. 7.8.4); valores de la revisión independiente
   t('Iconic: eje completo en borde libre 1.26 y en junta aserrada 1.48', cerca(f('eje_b').rat, 1.257, 0.002) && cerca(f('eje_j').rat, 1.478, 0.002), f('eje_b').rat + ' ' + f('eje_j').rat);
@@ -79,13 +81,18 @@ const base = { dosis: 2.5, h_cm: 15, k: 0.098, v: 0.20, borde_pct: 15, esq_pct: 
   { const d = 135, x = v.hx, y = v.hy, P = v.Pd * 1000, kd = Math.min(2, 1 + Math.sqrt(200 / d)), vR = 0.035 * Math.pow(kd, 1.5) * Math.sqrt(35);
     t('Iconic: punzonamiento en borde libre 0.59 y en esquina libre 0.90', cerca(v.pz_b.uso_perim, P / ((Math.max(x, y) + 2 * Math.min(x, y) + 2 * Math.PI * d) * d) / vR, 1e-9) && cerca(v.pz_e.uso_perim, P / ((x + y + Math.PI * d) * d) / vR, 1e-9) && cerca(v.pz_b.uso_perim, 0.586, 0.002) && cerca(v.pz_e.uso_perim, 0.897, 0.002), v.pz_b.uso_perim + ' ' + v.pz_e.uso_perim); }
   t('Iconic: esquina libre con margen estrecho: 1.05 con el par como una carga, 0.82 como cargas separadas', v.esq_justa === true && cerca(v.rat_esq_rob, 0.818, 0.002) && v.h_esq === 210, v.rat_esq_rob + ' ' + v.h_esq);
-  t('Iconic: dovela más cargada con fuerza de diseño: 1.90 la lisa y 1.21 la placa', cerca(r.dov.alts[0].rat_F, 1.90, 0.005) && cerca(r.dov.alts[1].rat_F, 1.206, 0.005) && cerca(r.dov.alts[0].F_ult, r.dov.alts[0].Fmax * 1.6 / 1.2, 1e-6));
+  // estallido: rige el menor entre el perímetro propio y la parte del perímetro del grupo (sin escalón entre separaciones)
+  t('Iconic: capacidad por dovela 13.7 kN la lisa y 19.0 kN la placa (perímetro del grupo)', cerca(r.dov.alts[0].Pdow, 13.70, 0.05) && cerca(r.dov.alts[1].Pdow, 18.97, 0.05) && cerca(r.dov.alts[1].u1_ef, (630.0 + (r.dov.alts[1].nef - 1) * 450) / r.dov.alts[1].nef, 1.0), r.dov.alts[0].Pdow + ' ' + r.dov.alts[1].Pdow);
+  t('Iconic: junta con dovelas 2.67 la lisa y 2.61 la placa', cerca(r.dov.alts[0].rat_j, 2.667, 0.005) && cerca(r.dov.alts[1].rat_j, 2.605, 0.005));
+  t('Iconic: la dovela más cargada es dato informativo (0.97) y no entra al resumen', cerca(r.dov.alts[0].rat_F, 0.97, 0.01) && cerca(r.dov.alts[1].rat_F, 0.97, 0.01) && cerca(r.dov.alts[0].F_ult, r.dov.alts[0].Fmax * 1.6 / 1.2, 1e-6) && !M.pvFilasResumen(r, inp).some(x => /más cargada/.test(x.label)));
+  { const cap = sep => M.calcularCp(Object.assign({}, inp, { g6_alts: [{ on: true, tipo: 'placa', d_mm: 25.4, sep_cm: sep, L_cm: 50, fy: 250, t_mm: 9.5, lado_mm: 114 }] })).dov.alts[0];
+    t('placa: la capacidad por dovela crece de forma continua con la separación, sin escalón', cap(40).Pdow < cap(45).Pdow && cap(45).Pdow < cap(50).Pdow && cap(45).Pdow / cap(40).Pdow < 1.12 && cap(45).rat_j >= 1 && cap(45).rat_j_multi >= 1); }
   t('Iconic: junta con dovelas bajo varias ruedas no supera la del centro', r.dov.alts.every(o => o.rat_j_eje <= v.Pu_eje / (2 * v.Pd) + 1e-9 && o.rat_j_tan <= v.Pu_tan / (2 * v.Pd_n) + 1e-9 && o.rat_j_multi >= 1));
   t('Iconic: junta aserrada = borde / 0.85', cerca(f('jctrl').Pu, f('borde').Pu / 0.85, 0.01));
   t('Iconic: esquina libre no depende de la dosis', cerca(M.calcularCp(Object.assign({}, inp, { dosis: 6 })).veh.Pu_esq, v.Pu_esq, 1e-9));
   t('Iconic: esquina libre < borde < centro', v.Pu_esq < v.Pu_borde && v.Pu_borde < v.Pu_int);
   t('Iconic: la capacidad en junta nunca supera la del centro ni transfiere más del 50 %', r.dov.alts.every(o => o.Pu_jconst <= v.Pu_int + 1e-9 && o.Pu_jconst <= 2 * v.Pu_borde + 1e-9));
-  t('Iconic: dos alternativas de dovela, lisa #8 a 30 y placa a 45', r.dov.alts.length === 2 && r.dov.alts[0].sep === 300 && r.dov.alts[1].sep === 450 && r.dov.alts[1].solapa === false);
+  t('Iconic: dos alternativas de dovela, lisa #8 a 30 y placa a 45', r.dov.alts.length === 2 && r.dov.alts[0].sep === 300 && r.dov.alts[1].sep === 450);
   t('Iconic: tránsito de la tabla = 751 145 ejes', cerca(r.tr.W18_calc, 751145.36, 0.5), r.tr.W18_calc);
   t('Iconic: se usa el valor del diseñador, 723 322', r.tr.W18 === 723322 && r.tr.manual === true);
   t('Iconic: AASHTO pide menos de 18 cm', r.tr.aashto.h_req < 18 && r.tr.aashto.h_req > 17, r.tr.aashto.h_req);

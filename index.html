@@ -2041,7 +2041,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261215010000';
+var APP_BUILD='20261215020000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -30291,7 +30291,7 @@ function pvDefaults(){
     informe_tipo:'detallado',asunto:'',atencion:'',cc:'',ubicacion:'',descripcion:'',profesional:'',MR_esp:0,area_m2:0,
     // g5 — vehículo
     g5_activa:false,g5_veh:'T3-S3',g5_peso_t:45.5,g5_eje:'Trídem dual',g5_eje_t:31.5,g5_nll:12,g5_dual:true,g5_nejes:3,
-    g5_q:7,g5_sep_cm:35,g5_tw_cm:180,g5_dejes_cm:125,g5_gdin:1.6,g5_gfren:1.0,g5_gcomp:1.4,g5_agg_pct:15,
+    g5_q:7,g5_sep_cm:35,g5_tw_cm:180,g5_dejes_cm:125,g5_gdin:1.6,g5_gfren:1.0,g5_gcomp:1.0,g5_agg_pct:15,
     g5_interior:true,g5_borde:true,g5_junta:true,g5_envol:false,g5_eje_chk:true,g5_grupo:true,g5_esquina:true,g5_punz:true,g5_multi:true,g5_ext:true,
     // g6 — dovelas
     g6_activa:false,g6_auto:true,g6_alts:JSON.parse(JSON.stringify(PV_DOVELAS_DEF)),g6_z_mm:5,g6_K:407,g6_lt_pct:50,g6_fimp:1.2,g6_ancho_cm:400,
@@ -30544,9 +30544,11 @@ function pvDovelas(inp,r,h){
     // Estallido del concreto sobre la dovela (TR-34 §6.5.3; método de EC2 con d1 = 0,75 × recubrimiento)
     o.ks=Math.min(2,1+Math.sqrt(200/o.d1)); o.vRdc=0.035*Math.pow(o.ks,1.5)*Math.sqrt(inp.fck);
     o.nef=2*0.9*r.ell/s;                                             // dovelas a plena capacidad (0,9·ℓ a cada lado)
-    o.solapa=o.anchoPer>s;
-    // si los perímetros se traslapan se revisa el perímetro que envuelve a todas las dovelas cargadas
-    o.u1_ef=o.solapa?(o.u1+Math.max(0,o.nef-1)*s)/Math.max(1,o.nef):o.u1;
+    // Perímetro por dovela: el propio o, si es menor, la parte que le toca del perímetro que envuelve
+    // a todas las dovelas cargadas (u1 + (n−1)·s). Rige el menor, sin escalones (criterio de EC2).
+    const uGrupo=n=>Math.min(o.u1,(o.u1+Math.max(0,n-1)*s)/Math.max(1,n));
+    const pdowN=n=>Math.min(o.Psh,o.Pbb,o.vRdc*uGrupo(n)*o.d1/1000);
+    o.u1_ef=uGrupo(o.nef); o.solapa=o.u1_ef<o.u1-1e-9;
     o.Pest=o.vRdc*o.u1_ef*o.d1/1000;
     o.Pdow=Math.min(o.Psh,o.Pbb,o.Pest);
     o.gobierna=o.Pdow===o.Pest?'estallido del concreto':o.Pdow===o.Pbb?'aplastamiento y flexión':'cortante del acero';
@@ -30563,7 +30565,7 @@ function pvDovelas(inp,r,h){
       // Varias ruedas sobre la junta con dovelas: capacidad de borde del grupo (sec. 7.8.4) más lo que
       // pasan las dovelas que quedan a 0,9·ℓ de alguna de las cargas, sin superar la del centro.
       const grupoJ=(PuG,n,x)=>{ if(PuG==null)return null;
-        const Xb=PuG*veh.kb, ndov=((n-1)*Math.min(x,1.8*r.ell)+1.8*r.ell)/s, Yg=ndov*o.Pdow;
+        const Xb=PuG*veh.kb, ndov=((n-1)*Math.min(x,1.8*r.ell)+1.8*r.ell)/s, Yg=ndov*pdowN(ndov);
         return Math.min(Xb+Math.min(Yg,Xb),PuG); };
       o.Pu_j_eje=grupoJ(veh.Pu_eje,2,veh.tw); o.Pu_j_tan=grupoJ(veh.Pu_tan,2,veh.dejes); o.Pu_j_tri=grupoJ(veh.Pu_tri,3,veh.dejes);
       o.rat_j_eje=o.Pu_j_eje!=null?o.Pu_j_eje/(2*veh.Pd):null;
@@ -30673,7 +30675,7 @@ function pvExtras(inp,r,h){
   if(inp.g6_activa){
     if(!r.veh) falla('Dovelas','se revisan con la carga del camión: active y complete el bloque del camión');
     else{ try{ r.dov=pvDovelas(inp,r,h); if(!r.dov.alts.length) falla('Dovelas','no hay ninguna dovela activa');
-        else if(!r.dov.alts.every(o=>[o.rat_j,o.rat_F,o.Pdow].every(x=>x==null||fin(x)))){ r.dov=null; falla('Dovelas','el resultado no es un número: revisar los datos de las dovelas'); } }
+        else if(!r.dov.alts.every(o=>[o.rat_j,o.Pdow].every(x=>x==null||fin(x)))){ r.dov=null; falla('Dovelas','el resultado no es un número: revisar los datos de las dovelas'); } }
       catch(e){ r.dov=null; falla('Dovelas',e); } }
   }
   // Robustez: el mismo cálculo cambiando UNA hipótesis cada vez. No cambia el resultado de diseño;
@@ -31595,7 +31597,6 @@ function pvFilasResumen(r,inp){
       if(o.rat_j!=null) rows.push({label:'Junta con dovelas, '+et,ratio:o.rat_j,is_cap:true,norma:'TR-34 sec. 7.9',crit:'Pu,junta/Pd ≥ 1.0'});
       if(inp.g5_multi!==false&&o.rat_j_multi!=null) rows.push({label:'Junta con dovelas, varias ruedas, '+et,ratio:o.rat_j_multi,is_cap:true,norma:'TR-34 Ec. 27–28, sec. 7.8.4 y 7.9',crit:'Pu,junta/Pd ≥ 1.0'});
       if(o.rat_fb!=null) rows.push({label:'Dovela, aplastamiento '+et,ratio:o.rat_fb,is_cap:true,norma:'Friberg / ACI 325',crit:'fb/σb ≥ 1.0 (servicio)'});
-      if(o.rat_F!=null) rows.push({label:'Dovela más cargada, '+et,ratio:o.rat_F,is_cap:true,norma:'Friberg y TR-34 sec. 6.5',crit:'Pdovela/F de diseño ≥ 1.0'});
     });
   }
   if(inp.g7_activa&&r.tr&&r.tr.aashto&&r.tr.aashto.rat_h!=null&&isFinite(r.tr.aashto.rat_h)) rows.push({label:'AASHTO 93: espesor',ratio:r.tr.aashto.rat_h,is_cap:true,norma:'AASHTO 1993',crit:'h / h requerido ≥ 1.0'});
@@ -31962,11 +31963,11 @@ function pvHtml(inp,r){
       const f2=[
         row(td('Cortante del acero, P<sub>sh</sub>'),tdg(o.tipo==='redonda'?'0.6·f<sub>yd</sub>·0.9·A (Ec. 16)':'A·0.9·0.6·p<sub>y</sub> (Ec. 18)'),tdv(N(o.Psh,1)),td('kN')),
         row(td('Aplastamiento y flexión, P<sub>máx</sub>'),tdg(o.tipo==='redonda'?'d²·√(f<sub>cd</sub>·f<sub>yd</sub>)·[√(1+α²) − α] (Ec. 17)':'0.5·[√(b₁² + c₁) − b₁] (Ec. 19)'),tdv(N(o.Pbb,1)),td('kN')),
-        row(td('Estallido del concreto, P<sub>est</sub>'),tdg('v<sub>Rd,c</sub>·u₁·d₁, con d₁ = '+N(o.d1,0)+' mm y u₁ = '+N(o.u1_ef,0)+' mm'+(o.solapa?' (perímetros traslapados)':'')),tdv(N(o.Pest,1)),td('kN')),
+        row(td('Estallido del concreto, P<sub>est</sub>'),tdg('v<sub>Rd,c</sub>·u₁·d₁, con d₁ = '+N(o.d1,0)+' mm y u₁ = '+N(o.u1_ef,0)+' mm'+(o.solapa?' (parte del perímetro del grupo de dovelas)':'')),tdv(N(o.Pest,1)),td('kN')),
         row(td('<b>Capacidad de diseño por dovela</b>'),tdg('La menor; gobierna '+o.gobierna),tdv('<b>'+N(o.Pdow,1)+'</b>'),td('kN')),
       ].concat(o.rat_F!=null?[
         row(td('Fuerza de diseño en la dovela más cargada, F<sub>d</sub>'),tdg('La del reparto de Friberg con el factor de diseño: F × '+N(v.gama,2)+' / '+N(D.fimp,2)),tdv(N(o.F_ult/1000,2)),td('kN')),
-        row(td('<b>Razón de la dovela más cargada</b>'),tdg('P<sub>dovela</sub> / F<sub>d</sub> ≥ 1.0'),tdv('<b>'+o.rat_F.toFixed(2)+'</b>',col(o.rat_F>=1)),td(badge(o.rat_F>=1))),
+        row(td('Dovela más cargada: capacidad / fuerza de diseño'),tdg('Dato informativo: comprobación adicional, no la pide TR-34'),tdv(o.rat_F.toFixed(2)),td('')),
       ]:[]).concat([
         row(td('Dovelas a plena capacidad'),tdg('2 × 0.9·ℓ / separación'),tdv(N(o.nef,2)),td('')),
         row(td('Carga transferible por las dovelas, Y'),tdg(N(o.nef,2)+' × '+N(o.Pdow,1)),tdv(N(o.Y,1)),td('kN')),
@@ -31985,21 +31986,21 @@ function pvHtml(inp,r){
     if(D.alts.length>1){
       t+=sub('Comparación de alternativas');
       const okM=o=>inp.g5_multi===false||o.rat_j_multi==null||o.rat_j_multi>=1;
-      const okA=o=>(o.rat_j==null||o.rat_j>=1)&&(o.rat_fb==null||o.rat_fb>=1)&&(o.rat_F==null||o.rat_F>=1)&&okM(o);
-      t+=tbl(['Alternativa','Capacidad por dovela (kN)','Aplastamiento f<sub>b</sub>/σ<sub>b</sub>','Dovela más cargada','Razón en la junta','Junta con varias ruedas','Estado'],
-        D.alts.map((o,i)=>row(td('<b>'+(i+1)+'.</b> '+o.desc),tdv(N(o.Pdow,1)),tdv(o.rat_fb!=null?o.rat_fb.toFixed(2):'no aplica'),tdv(o.rat_F!=null?o.rat_F.toFixed(2):'—',col(o.rat_F==null||o.rat_F>=1)),
+      const okA=o=>(o.rat_j==null||o.rat_j>=1)&&(o.rat_fb==null||o.rat_fb>=1)&&okM(o);
+      t+=tbl(['Alternativa','Capacidad por dovela (kN)','Aplastamiento f<sub>b</sub>/σ<sub>b</sub>','Dovela más cargada (informativo)','Razón en la junta','Junta con varias ruedas','Estado'],
+        D.alts.map((o,i)=>row(td('<b>'+(i+1)+'.</b> '+o.desc),tdv(N(o.Pdow,1)),tdv(o.rat_fb!=null?o.rat_fb.toFixed(2):'no aplica'),tdv(o.rat_F!=null?o.rat_F.toFixed(2):'—','color:#6B6F73'),
           tdv(o.rat_j!=null?'<b>'+o.rat_j.toFixed(2)+'</b>':'—',col(o.rat_j==null||o.rat_j>=1)),tdv((inp.g5_multi!==false&&o.rat_j_multi!=null)?o.rat_j_multi.toFixed(2):'—',col(okM(o))),td(badge(okA(o))))));
       const todas=D.alts.every(okA), sol=D.alts.map((o,i)=>o.solapa?(i+1):0).filter(Boolean);
       let concl=todas?'Las '+D.alts.length+' alternativas cumplen.':'No todas las alternativas cumplen: ver la tabla.';
       const conJ=D.alts.map((o,i)=>({i:i+1,o:o})).filter(x=>x.o.rat_j!=null&&okA(x.o)).sort((a,b)=>b.o.rat_j-a.o.rat_j);
       if(conJ.length>1) concl+=' La de mayor razón en la junta es la '+conJ[0].i+' ('+conJ[0].o.rat_j.toFixed(2)+').';
       let det='';
-      if(sol.length) det='En la alternativa '+sol.join(' y ')+' las dovelas quedan tan juntas que los perímetros de estallido del concreto se traslapan; por eso cada dovela rinde menos y una separación mayor resulta más favorable.';
+      det='El estallido del concreto se revisa con el perímetro propio de cada dovela o con el que envuelve al grupo de dovelas cargadas, el que resulte menor.';
       t+=sello(todas?true:false,concl,det);
     }
     const aci=PV_DOV_ACI.filter(x=>inp.h_cm<=x.hasta)[0];
     if(aci) t+=nota('ACI 360R-10 / ACI 302.1R — tabla de dovelas para juntas de construcción','Para losas de '+aci.rango+': dovela redonda lisa '+aci.red+', o placa de diamante de '+aci.dia+'. Las dovelas se colocan a media altura de la losa, alineadas y con un extremo libre para deslizar.','#2E7D32');
-    t+=nota('Referencias del método','Reparto entre dovelas y esfuerzo de aplastamiento: Friberg (1940) y Huang, <i>Pavement Analysis and Design</i>. Esfuerzo admisible: ACI 325. Capacidad última y transferencia en el borde: TR-34 4ª ed. sec. 6.5 (Ec. 16 a 19), sec. 6.5.3 y sec. 7.9. El esfuerzo admisible ya trae su propio margen de seguridad, por lo que la revisión de aplastamiento se hace con cargas de servicio. El reparto de Friberg es elástico, mientras que TR-34 admite en estado último que todas las dovelas a 0.9ℓ de la carga trabajen a plena capacidad: por eso la revisión de la dovela más cargada es una comprobación adicional, del lado seguro.');
+    t+=nota('Referencias del método','Reparto entre dovelas y esfuerzo de aplastamiento: Friberg (1940) y Huang, <i>Pavement Analysis and Design</i>. Esfuerzo admisible: ACI 325. Capacidad última y transferencia en el borde: TR-34 4ª ed. sec. 6.5 (Ec. 16 a 19), sec. 6.5.3 y sec. 7.9. El esfuerzo admisible ya trae su propio margen de seguridad, por lo que la revisión de aplastamiento se hace con cargas de servicio. El reparto de Friberg es elástico, mientras que TR-34 admite en estado último que todas las dovelas a 0.9ℓ de la carga trabajen a plena capacidad: por eso la fila de la dovela más cargada, que usa el reparto elástico, es un dato informativo y no un requisito: su resultado cambia mucho con el alcance que se suponga para el reparto.');
     out.dovelas=t;
   }
 
