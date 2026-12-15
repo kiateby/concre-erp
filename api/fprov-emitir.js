@@ -35,10 +35,18 @@ const solo = (v) => String(v == null ? '' : v).replace(/\D/g, '');
 const hoyCR = () => new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 10);
 const dmy = (iso) => String(iso || '').slice(0, 10).split('-').reverse().join('/');
 
-// Actividad económica: Hacienda la entrega como «4390.0» o «561001». GTI la
-// quiere con el decimal y el motor se lo agrega, así que aquí van solo los dígitos
-// de antes del punto (si no, «4390.0» se volvería «43900»).
-function actividadLimpia(a) { return solo(String(a == null ? '' : a).split('.')[0]); }
+// Actividad económica: Hacienda la entrega como «4390.0», «5221.9» o «561001». GTI la
+// quiere con el decimal y el motor le agrega «.0» cuando no lo trae. Por eso:
+//   · «4390.0» → «4390» (el motor lo devuelve a «4390.0», como siempre);
+//   · «5221.9» → «5221.9»: el decimal distinto de cero es parte del código y se conserva.
+//     Antes se cortaba y se enviaba «5221.0», que Hacienda no reconoce para ese proveedor
+//     («código de actividad económica del receptor inválido»; peajes de Autopistas del Sol, 15-dic-2026).
+function actividadLimpia(a) {
+  const t = String(a == null ? '' : a).trim();
+  const m = t.match(/^(\d+)\.(\d+)$/);
+  if (m) return /[1-9]/.test(m[2]) ? m[1] + '.' + m[2] : m[1];
+  return solo(t.split('.')[0]);
+}
 
 // 9 dígitos = física, 10 = jurídica, 11-12 = DIMEX (el simplificado casi siempre es física)
 function tipoIdent(dig) {
