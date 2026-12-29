@@ -2042,7 +2042,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261229190000';
+var APP_BUILD='20261229210000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -4541,6 +4541,111 @@ var PLV = (function () {
     return { w: Math.round(w), h: Math.round(h), grupos: grupos, cadenas: cadenas, contorno: contorno, truncado: truncado, dobles: dobles };
   }
 
+  // ══ LECTURA SIN IA (29-dic-2026, pedido de Kia: «el sistema no llega al número correcto de juntas») ══
+  // 1) JUNTAS POR SU RÓTULO: cuando el plano escribe el código de la junta como TEXTO junto a cada línea («JP1», «CT-01»…),
+  //    cada rótulo señala su línea (la más cercana, paralela al texto). El trazo que más rótulos señalan es el de ese código, y se miden
+  //    exactamente las líneas rotuladas (cada raya por separado: de una raya doble se toma una). No depende de lo que la IA vea en la imagen.
+  function _union(iv) { iv = iv.slice().sort(function (a, b) { return a[0] - b[0]; }); var t = 0, c = null; iv.forEach(function (x) { if (!c || x[0] > c[1]) { if (c) t += c[1] - c[0]; c = [x[0], x[1]]; } else c[1] = Math.max(c[1], x[1]); }); if (c) t += c[1] - c[0]; return t; }
+  function juntasPorRotulo(segs, tc, vp) {
+    var labels = [];
+    ((tc && tc.items) || []).forEach(function (it) {
+      var t = String(it.str || '').trim().toUpperCase(); if (!/^[A-Z]{1,3}-?\d{1,2}$/.test(t)) return;
+      var tr = it.transform, q = vp.convertToViewportPoint(tr[4], tr[5]), vert = Math.abs(tr[1]) > Math.abs(tr[0]), fs = Math.hypot(tr[0], tr[1]) || 8, w = it.width || fs * t.length * 0.6;
+      var c = vert ? { x: q[0] + fs * 0.35 * (tr[1] > 0 ? 1 : -1), y: q[1] - (tr[1] > 0 ? w / 2 : -w / 2) } : { x: q[0] + w / 2, y: q[1] - fs * 0.35 };
+      labels.push({ t: t, vert: vert, c: c, fs: fs });
+    });
+    var S = (segs || []).filter(function (x) { return x.b - x.a > 0.5 && !claro(x.pen); }), out = {}, cods = {};
+    labels.forEach(function (l) { cods[l.t] = (cods[l.t] || 0) + 1; });
+    function cercana(l, o, pen, tolP, tolA) {
+      var p0 = l.vert ? l.c.x : l.c.y, a0 = l.vert ? l.c.y : l.c.x, best = null;
+      S.forEach(function (x) { if (x.o !== o || (pen && x.pen !== pen)) return; var d = Math.abs(x.p - p0); if (d > tolP * l.fs || a0 < x.a - tolA * l.fs || a0 > x.b + tolA * l.fs) return; if (!best || d < best.d) best = { x: x, d: d }; });
+      return best && best.x;
+    }
+    Object.keys(cods).forEach(function (code) {
+      if (cods[code] < 3) return;
+      var Ls = labels.filter(function (l) { return l.t === code; }), votos = {};
+      Ls.forEach(function (l) { var x = cercana(l, l.vert ? 'V' : 'H', null, 2.2, 1); if (x) votos[x.o + '|' + x.pen] = (votos[x.o + '|' + x.pen] || 0) + 1; });
+      var top = Object.keys(votos).sort(function (a, b) { return votos[b] - votos[a]; })[0];
+      if (!top || votos[top] < Math.max(3, 0.6 * Ls.length)) return;   // los rótulos no señalan líneas de un mismo trazo: no es una junta (o no se puede saber)
+      var o = top.split('|')[0], pen = top.slice(2), pos = [];
+      Ls.forEach(function (l) { if ((l.vert ? 'V' : 'H') !== o) return; var x = cercana(l, o, pen, 3, 2); if (x) pos.push(Math.round(x.p * 10) / 10); });
+      pos.sort(function (a, b) { return a - b; });
+      var cl = []; pos.forEach(function (p) { var c = cl[cl.length - 1]; if (c && p - c.hi <= 3.6) { c.hi = p; if (c.ps.indexOf(p) < 0) c.ps.push(p); } else cl.push({ lo: p, hi: p, ps: [p] }); });
+      var filas = cl.map(function (c) {   // de la raya doble, la más larga; cada raya con sus tramos exactos
+        var mejor = null;
+        c.ps.forEach(function (p) { var iv = S.filter(function (x) { return x.o === o && x.pen === pen && Math.abs(x.p - p) <= 0.6; }).map(function (x) { return [r1(x.a), r1(x.b)]; }); var u = _union(iv); if (!mejor || u > mejor.u) mejor = { p: p, iv: iv, u: u }; });
+        return [mejor.p, mejor.iv];
+      });
+      // una junta se rotula varias veces a lo largo de su línea; un rótulo por línea es el de otra cosa (tipo de losa en el centro de cada paño, muros…)
+      if (filas.length < 2 || votos[top] / filas.length < 2.5) return;
+      out[code] = { o: o, pen: pen, rotulos: Ls.length, conLinea: votos[top], filas: filas };
+    });
+    return Object.keys(out).length ? out : null;
+  }
+  // metros de un código rotulado, con la zona de su losa (en mm por punto)
+  function medirRotulos(rj, mmPorPt, zona) {
+    if (!rj || !mmPorPt) return null;
+    var Za = zona ? (rj.o === 'H' ? zona.x : zona.y) : null, Zp = zona ? (rj.o === 'H' ? zona.y : zona.x) : null, pt = 0, ptB = 0, n = 0, fuera = 0, HUECO_ROMBO_MM = 2300;
+    rj.filas.forEach(function (f) {
+      if (Zp && (f[0] < Zp.lo || f[0] > Zp.hi)) { fuera++; return; }
+      var iv = f[1].map(function (x) { return Za ? [Math.max(x[0], Za.lo), Math.min(x[1], Za.hi)] : x; }).filter(function (x) { return x[1] > x[0]; });
+      var u = _union(iv); if (u <= 0) return; pt += u; n++;
+      // la junta sigue a través del rombo de cada columna: los huecos cortos (≤ 2,3 m) de una misma fila se cuentan (así se corta y se ponen dovelas)
+      iv.sort(function (a, b) { return a[0] - b[0]; }); var g = [];
+      iv.forEach(function (x) { var l = g[g.length - 1]; if (l && x[0] - l[1] <= HUECO_ROMBO_MM / mmPorPt) l[1] = Math.max(l[1], x[1]); else g.push([x[0], x[1]]); });
+      ptB += g.reduce(function (t, x) { return t + x[1] - x[0]; }, 0);
+    });
+    return n ? { m: ptB * mmPorPt / 1000, neto: pt * mmPorPt / 1000, n: n, fuera: fuera, rotulos: rj.rotulos } : null;
+  }
+  // 2) ROMBOS POR SUS DIAGONALES: los lados de los rombos son rectas a 45°. Cada lado se asigna al cruce de ejes más cercano
+  //    (la columna); 4 lados = rombo completo, 2-3 = medio, 1 = cuarto. El largo de los lados se mide (no se supone 1,5 m).
+  function extraerDiagonales(ol, O, base) {
+    var ctm = (base || [1, 0, 0, 1, 0, 0]).slice(), pila = [], lw = 1, col = '0', out = [], ruta = [];
+    function ap(x, y) { return [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]]; }
+    function esc() { return Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])) || 1; }
+    for (var i = 0; i < ol.fnArray.length && out.length < 20000; i++) {
+      var fn = ol.fnArray[i], a = ol.argsArray[i];
+      if (fn === O.save) pila.push({ ctm: ctm.slice(), lw: lw, col: col });
+      else if (fn === O.restore) { if (pila.length) { var s0 = pila.pop(); ctm = s0.ctm; lw = s0.lw; col = s0.col; } }
+      else if (fn === O.transform) ctm = mul(a, ctm);
+      else if (fn === O.paintFormXObjectBegin) { pila.push({ ctm: ctm.slice(), lw: lw, col: col }); if (a && a[0]) ctm = mul(a[0], ctm); }
+      else if (fn === O.paintFormXObjectEnd) { if (pila.length) { var s2 = pila.pop(); ctm = s2.ctm; lw = s2.lw; col = s2.col; } }
+      else if (fn === O.setLineWidth) lw = a[0];
+      else if (fn === O.setStrokeRGBColor) col = 'rgb:' + Array.prototype.slice.call(a).map(function (v) { return typeof v === 'number' ? Math.round(v * 100) / 100 : v; }).join(',');
+      else if (fn === O.setStrokeGray) col = 'g:' + a;
+      else if (fn === O.constructPath) {
+        var ops = a[0], co = a[1], k = 0, u = null;
+        for (var j = 0; j < ops.length; j++) {
+          var op = ops[j];
+          if (op === O.moveTo) { u = ap(co[k], co[k + 1]); k += 2; }
+          else if (op === O.lineTo) { var q = ap(co[k], co[k + 1]); k += 2; if (u) { var dx = q[0] - u[0], dy = q[1] - u[1], L = Math.hypot(dx, dy); if (L > 5 && Math.abs(Math.abs(dx) - Math.abs(dy)) < 0.08 * L) ruta.push({ x: (u[0] + q[0]) / 2, y: (u[1] + q[1]) / 2, L: L, s: dx * dy > 0 ? 1 : -1 }); } u = q; }
+          else if (op === O.curveTo) { k += 6; } else if (op === O.curveTo2 || op === O.curveTo3) { k += 4; } else if (op === O.rectangle) { k += 4; }
+        }
+      }
+      else if (fn === O.stroke || fn === O.closeStroke) { var pen = (Math.round(lw * esc() * 100) / 100) + '|' + col; ruta.forEach(function (r) { r.pen = pen; out.push(r); }); ruta = []; }
+      else if (fn === O.fill || fn === O.eoFill || fn === O.endPath) ruta = [];
+    }
+    return out;
+  }
+  function rombosPorEjes(diag, rot, penJ) {
+    if (!diag || !diag.length || !rot) return null;
+    var xs = Object.keys(rot.x || {}), ys = Object.keys(rot.y || {}); if (xs.length < 2 || ys.length < 2) return null;
+    var sep = []; [['x', xs], ['y', ys]].forEach(function (e) { var v = e[1].map(function (k) { return rot[e[0]][k]; }).sort(function (a, b) { return a - b; }); for (var i = 1; i < v.length; i++) sep.push(v[i] - v[i - 1]); });
+    var tol = 0.3 * Math.min.apply(null, sep.filter(function (d) { return d > 8; }).concat([1e9]));
+    var porPen = {}; diag.forEach(function (d) { porPen[d.pen] = (porPen[d.pen] || 0) + 1; });
+    var pens = penJ && porPen[penJ] ? [penJ] : Object.keys(porPen).sort(function (a, b) { return porPen[b] - porPen[a]; }).slice(0, 1);
+    var D = diag.filter(function (d) { return pens.indexOf(d.pen) >= 0; }), uno = [];
+    // raya doble: dos lados paralelos pegados (≤ 3,5 pt) y del mismo largo → uno
+    D.forEach(function (d) { if (uno.some(function (e) { return e.s === d.s && Math.abs(e.L - d.L) <= 0.15 * d.L && Math.abs((e.x - d.x) * d.s - (e.y - d.y)) / Math.SQRT2 <= 3.5 && Math.abs((e.x - d.x) + (e.y - d.y) * d.s) / Math.SQRT2 <= 0.3 * d.L; })) return; uno.push(d); });
+    var cols = {};
+    uno.forEach(function (d) {
+      var best = null; xs.forEach(function (lx) { ys.forEach(function (ly) { var dd = Math.hypot(d.x - rot.x[lx], d.y - rot.y[ly]); if (dd < tol && (!best || dd < best.dd)) best = { dd: dd, id: lx + '-' + ly }; }); });
+      if (best) (cols[best.id] = cols[best.id] || []).push(d.L);
+    });
+    var lista = Object.keys(cols).map(function (id) { var Ls = cols[id].sort(function (a, b) { return b - a; }).slice(0, 4); return [id, Ls.length, r1(Ls.reduce(function (t, v) { return t + v; }, 0))]; });
+    return lista.length ? { pen: pens[0], cols: lista } : null;
+  }
+
   // ── ZONA DE LA LOSA POR EJES (29-dic-2026) ──
   // Los rótulos de los ejes (A, B, C… / 1, 2, 3…) vienen como texto dentro de las burbujas: dan la posición de cada eje en el dibujo.
   // Con los ejes de la losa («A-E / 1-7») se sabe qué parte del dibujo es esa losa: las líneas de otra zona (un entrepiso de viguetas al lado)
@@ -4851,7 +4956,7 @@ var PLV = (function () {
     return lin.join('\n');
   }
 
-  return { extraerSegmentos: extraerSegmentos, unirTramos: unirTramos, unirDobles: unirDobles, analizar: analizar, sirve: sirve, esMalla: esMalla, escalaPorCotas: escalaPorCotas, pareceTabla: pareceTabla, escalaMm: escalaMm, ejesConfirman: ejesConfirman, medir: medir, ejesDeTexto: ejesDeTexto, zonaEjes: zonaEjes, marcar: marcar, resumenTexto: resumenTexto, COLORES: COLORES };
+  return { extraerSegmentos: extraerSegmentos, unirTramos: unirTramos, unirDobles: unirDobles, analizar: analizar, sirve: sirve, esMalla: esMalla, escalaPorCotas: escalaPorCotas, pareceTabla: pareceTabla, escalaMm: escalaMm, ejesConfirman: ejesConfirman, medir: medir, juntasPorRotulo: juntasPorRotulo, medirRotulos: medirRotulos, extraerDiagonales: extraerDiagonales, rombosPorEjes: rombosPorEjes, ejesDeTexto: ejesDeTexto, zonaEjes: zonaEjes, marcar: marcar, resumenTexto: resumenTexto, COLORES: COLORES };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = PLV;
 /* PLANOS:VECTOR:FIN */
@@ -5011,7 +5116,7 @@ var PLM = (function () {
     }
     return out;
   }
-  var PRIO = { lineas: -1, cotas: 0, lista: 0, rotulo: 1, geometria: 2 };
+  var PRIO = { rotulos: -2, lineas: -1, cotas: 0, lista: 0, rotulo: 1, geometria: 2 };
   function repr(items) {
     var s = items.slice().sort(function (a, b) { return (PRIO[a.metodo] == null ? 9 : PRIO[a.metodo]) - (PRIO[b.metodo] == null ? 9 : PRIO[b.metodo]); });
     return s[0];
@@ -5073,6 +5178,7 @@ var PLM = (function () {
         sup = md.supuesto;
         lado = /diagon/.test(mt) ? md.d / Math.SQRT2 : md.d;
         if (/diagon/.test(mt)) nota = 'la medida es la diagonal: lado = diagonal ÷ √2';
+        else if (/medid/.test(mt)) nota = 'lado medido en el dibujo';
         else if (/lado/.test(mt)) nota = 'la medida es el lado';
         else { nota = 'el plano no dice si la medida es lado o diagonal: se tomó como lado'; sup = (sup ? sup + '; ' : '') + nota; }
         if (lado > ROMBO_LADO_MAX) { sup = 'la medida leída (' + fx(lado, 2) + ' m por lado) es demasiado grande para el rombo de una columna: se descartó'; lado = null; }
@@ -5132,7 +5238,7 @@ var PLM = (function () {
   // ═════════════════════════════════════════════════════════════════════════
   function consolidar(paginas, decisiones) {
     decisiones = decisiones || {};
-    var rotTexto = {}, losas = [], juntasObs = [], dovelasObs = [], colObs = [], notas = [], descartadas = [], errores = [], incompletas = [], leidas = 0;
+    var lamRombosGeo = {}, rotTexto = {}, losas = [], juntasObs = [], dovelasObs = [], colObs = [], notas = [], descartadas = [], errores = [], incompletas = [], leidas = 0;
     var colEstObs = [], concObs = [], selloObs = [], aislObs = [], refEsqObs = [], tiposJObs = [], excluidas = {};
     var discrepancias = [];
 
@@ -5194,10 +5300,27 @@ var PLM = (function () {
         if (escV && vecP && vecP.rotEjes && s.ejes && PLV_ && PLV_.zonaEjes) {
           var rE = vecP.rotEjes, zz = String(s.ejes).toUpperCase(), rxE = /([A-Z]{1,2}|\d{1,2})'?\s*(?:-|–|A|AL|HASTA)\s*([A-Z]{1,2}|\d{1,2})'?/g, mE, dim = {};
           while ((mE = rxE.exec(zz))) ['x', 'y'].forEach(function (e2) { if (!dim[e2] && rE[e2] && rE[e2][mE[1]] != null && rE[e2][mE[2]] != null) dim[e2] = Math.abs(rE[e2][mE[1]] - rE[e2][mE[2]]) * escV.mmPorPt / 1000; });
-          if (dim.x > 1 && dim.y > 1) L.areaEjes = { m2: dim.x * dim.y, txt: s.ejes, lamina: lam, op: fx(dim.x, 2) + ' m × ' + fx(dim.y, 2) + ' m' };
+          if (dim.x > 1 && dim.y > 1) L.areaEjes = { dx: dim.x, dy: dim.y, m2: dim.x * dim.y, txt: s.ejes, lamina: lam, op: fx(dim.x, 2) + ' m × ' + fx(dim.y, 2) + ' m' };
         }
         var e = num(V(s.espesor_cm)); if (e != null && e > 0) obs(L, 'espesor', { valor: e, lamina: lam, cita: C(s.espesor_cm) });
         var ac = areaRects(s.rectangulos), ar = num(V(s.area_declarada_m2));
+        // cadena de cotas INCOMPLETA (29-dic-2026): una losa de un solo rectángulo, un lado coincide con la distancia entre sus ejes y el otro
+        // se queda corto, y las juntas rotuladas del dibujo cubren todo ese lado → a la cadena leída le falta un tramo: se usa la distancia entre ejes.
+        if (ac && L.areaEjes && L.areaEjes.lamina === lam && vecP && vecP.rotJuntas && (s.rectangulos || []).filter(Boolean).length === 1) (function () {
+          var r0 = s.rectangulos.filter(Boolean)[0], sx = sum((r0.x_m || []).map(num).filter(function (n) { return n > 0; })), sy = sum((r0.y_m || []).map(num).filter(function (n) { return n > 0; }));
+          var dx = L.areaEjes.dx, dy = L.areaEjes.dy;
+          var bb = { x: [1e9, -1e9], y: [1e9, -1e9] };
+          Object.keys(vecP.rotJuntas).forEach(function (c) { var rj = vecP.rotJuntas[c]; rj.filas.forEach(function (f) { f[1].forEach(function (iv) { var ea = rj.o === 'H' ? 'x' : 'y', ep = rj.o === 'H' ? 'y' : 'x'; bb[ea][0] = Math.min(bb[ea][0], iv[0]); bb[ea][1] = Math.max(bb[ea][1], iv[1]); bb[ep][0] = Math.min(bb[ep][0], f[0]); bb[ep][1] = Math.max(bb[ep][1], f[0]); }); }); });
+          var jx = (bb.x[1] - bb.x[0]) * escV.mmPorPt / 1000, jy = (bb.y[1] - bb.y[0]) * escV.mmPorPt / 1000;
+          var cerca = function (a, b) { return Math.abs(a - b) <= 0.03 * b; };
+          [[sx, sy], [sy, sx]].forEach(function (par, i) {
+            if (ac.corregida) return;
+            var a = par[0], b = par[1];   // a ↔ ejes en x, b ↔ ejes en y (o al revés si la IA cambió el orden)
+            if (cerca(a, dx) && b < 0.95 * dy && jy >= 0.97 * dy) ac.corregida = { lado: b, ejes: dy, otro: a, txt: 'el lado de ' + fx(b, 2) + ' m' };
+            else if (cerca(b, dy) && a < 0.95 * dx && jx >= 0.97 * dx) ac.corregida = { lado: a, ejes: dx, otro: b, txt: 'el lado de ' + fx(a, 2) + ' m' };
+          });
+          if (ac.corregida) { var K2 = ac.corregida, v2 = K2.otro * K2.ejes; ac.op = ac.op + ' → a esa cadena de cotas le falta un tramo: ' + K2.txt + ' no llega a la distancia entre los ejes (' + fx(K2.ejes, 2) + ' m, medida en el dibujo) y las juntas del plano cubren todo ese largo; se usa ' + fx(K2.otro, 2) + ' × ' + fx(K2.ejes, 2) + ' = ' + fx(v2, 2) + ' m²'; ac.valor = v2; }
+        })();
         if (ac) obs(L, 'area', { valor: ac.valor, metodo: 'cotas', lamina: lam, op: ac.op, cita: (s.rectangulos || []).map(function (r) { return r && r.cita; }).filter(Boolean).join(' / ') });
         if (ar != null && ar > 0) obs(L, 'area', { valor: ar, metodo: 'rotulo', lamina: lam, cita: C(s.area_declarada_m2) });
         var ref = ac ? ac.valor : (ar != null && ar > 0 ? ar : null);
@@ -5247,6 +5370,19 @@ var PLM = (function () {
         }
         juntasObs.push({ j: j, lamina: lam, vec: vecP, esc: escJ });
       });
+      // rombos MEDIDOS en el dibujo (lados a 45° alrededor de cada cruce de ejes): reemplazan a los que la IA contó en esta lámina
+      var penJuntaDecl = vecP && vecP.rotJuntas && (d.juntas || []).some(function (j) { var k = j && codKey(j.codigo); return k && Object.keys(vecP.rotJuntas).some(function (c) { return codKey(c) === k && vecP.rotJuntas[c].pen === (vecP.rombos && vecP.rombos.pen); }); });
+      if (vecP && vecP.rombos && escV && escV.mmPorPt && penJuntaDecl) {   // solo si el trazo de los rombos es el de una junta que la lámina declara
+        var gr4 = { completa: [], media: [], cuarto: [] };
+        vecP.rombos.cols.forEach(function (c) { var k4 = c[1] >= 4 ? 'completa' : c[1] >= 2 ? 'media' : 'cuarto'; gr4[k4].push(c); });
+        Object.keys(gr4).forEach(function (k4) {
+          var L4 = gr4[k4]; if (!L4.length) return;
+          var lados = L4.reduce(function (t, c) { return t + c[1]; }, 0), largo = L4.reduce(function (t, c) { return t + c[2]; }, 0) * escV.mmPorPt / 1000;
+          var lado = Math.round(largo / lados * 100) / 100;
+          colObs.push({ geo: true, lamina: lam, j: { forma: 'rombo', posicion: k4, dimension: fx(lado, 2) + ' m', dimension_m: lado, medida_tipo: 'lado medido en el dibujo', ubicaciones: L4.map(function (c) { return c[0]; }), id: 'Rombos medidos en el dibujo', cita: L4.length + ' rombo(s): ' + lados + ' lados a 45° medidos en el dibujo (promedio ' + fx(lado, 2) + ' m por lado)' } });
+        });
+        lamRombosGeo[lam] = 1;
+      }
       arr(d.columnas_estructurales).forEach(function (x) { if (x) colEstObs.push({ x: x, lamina: lam }); });
       (d.dovelas || []).forEach(function (j) { if (j) dovelasObs.push({ j: j, lamina: lam }); });
       if (d.texto_juntas) {   // lo que el texto de la lámina dice, leído sin IA: respaldo si la IA no lo registró
@@ -5552,7 +5688,11 @@ var PLM = (function () {
       if (!J.ubicacion && j.ubicacion) J.ubicacion = j.ubicacion;
       if (ck && J.losaId === 'GEN' && L) { J.losaId = L.id; J.losa = L.nombre; }
       J.laminas.push(o.lamina);
-      if (L && (vm || lt)) { J.lamLosa = J.lamLosa || {}; if (!J.lamLosa[o.lamina]) J.lamLosa[o.lamina] = L; }
+      // la junta rotulada como TEXTO en la lámina: se mide sin IA (cada rótulo señala su línea)
+      var rjk = ck && o.vec && o.vec.rotJuntas ? Object.keys(o.vec.rotJuntas).filter(function (c) { return codKey(c) === ck; })[0] : null;
+      var mr = rjk && o.esc && PLV_ && PLV_.medirRotulos ? PLV_.medirRotulos(o.vec.rotJuntas[rjk], o.esc.mmPorPt, o.esc.zona) : null;
+      if (mr) { J.rot = J.rot || {}; if (!J.rot[o.lamina]) J.rot[o.lamina] = { valor: mr.m, op: mr.n + ' línea(s) del dibujo señaladas por ' + mr.rotulos + ' rótulos «' + rjk + '» × ' + fx(o.esc.mmPorPt, 2) + ' mm por punto' + (o.esc.origen ? ' (' + o.esc.origen + ')' : '') + (mr.fuera ? '; ' + mr.fuera + ' línea(s) fuera de los ejes de la losa no se contaron' : '') + ' = ' + fx(mr.neto, 2) + ' ml dibujados; con el paso a través de los rombos de columna = ' + fx(mr.m, 2) + ' ml' }; }
+      if (L && (vm || lt || mr)) { J.lamLosa = J.lamLosa || {}; if (!J.lamLosa[o.lamina]) J.lamLosa[o.lamina] = L; }
       if (vm) { var VI = J.vecIds[o.lamina] = J.vecIds[o.lamina] || { vec: o.vec, esc: o.esc, ids: [] }; gr.forEach(function (g) { VI.ids.push(g); }); }
       var rv = num(j.rotulos_vistos); if (rv != null && rv > 0) J.rotulos += rv;
       if (lt && !(vm && !ck)) {
@@ -5566,10 +5706,15 @@ var PLM = (function () {
       if (sp != null && sp > 0) J.obs.sep.push({ valor: sp, lamina: o.lamina, cita: C(j.separacion_m) || j.cita || '', maxima: /m[aá]x/i.test(String(C(j.separacion_m) || '')) });
     });
     juntas.forEach(function (J) {
-      var lams = {}; Object.keys(J.seg || {}).forEach(function (k) { lams[k] = 1; }); Object.keys(J.vecIds || {}).forEach(function (k) { lams[k] = 1; });
+      var lams = {}; Object.keys(J.seg || {}).forEach(function (k) { lams[k] = 1; }); Object.keys(J.vecIds || {}).forEach(function (k) { lams[k] = 1; }); Object.keys(J.rot || {}).forEach(function (k) { lams[k] = 1; });
       var obsAntes = J.obs.ml.length;
       Object.keys(lams).forEach(function (lam) {
-        var SG = J.seg[lam], VI = J.vecIds[lam], vm = (VI && PLV_) ? PLV_.medir(VI.vec, VI.ids, VI.esc) : null;
+        var SG = J.seg[lam], VI = J.vecIds[lam], vm = (VI && PLV_) ? PLV_.medir(VI.vec, VI.ids, VI.esc) : null, RT = J.rot && J.rot[lam];
+        if (RT) {   // medida por rótulos: manda; lo que eligió la IA solo queda como aviso si se aleja
+          J.obs.ml.push({ valor: RT.valor, metodo: 'rotulos', lamina: lam, cita: '', op: RT.op });
+          if (vm && Math.abs(vm.m - RT.valor) / Math.max(RT.valor, 1e-9) > 0.15) J.avisos.push({ lamina: lam, valor: vm.m, op: 'líneas que eligió la IA: ' + fx(vm.m, 2) + ' ml', lineas: vm.n, medido: RT.valor });
+          return;
+        }
         var cotOp = SG ? (SG.ops.length > 1 ? SG.ops.join(' + ') : SG.ops[0]) + ' = ' + fx(SG.sum, 2) + ' ml' + (SG.ops.length > 1 ? ' (' + SG.ops.length + ' tramos de ' + J.codigo + ')' : '') : '';
         if (vm) {
           var E = VI.esc, porCota = E.fuente === 'cota';
@@ -5695,7 +5840,10 @@ var PLM = (function () {
 
     // ── columnas / rombos / círculos de aislamiento ──
     var cols = [];
+    var hayRombosGeo = Object.keys(lamRombosGeo).length > 0;
     colObs.forEach(function (o) {
+      // donde los rombos se midieron en el dibujo, no se usan los que contó la IA (ni los de láminas de detalle sin ubicaciones)
+      if (!o.geo && hayRombosGeo && formaCol(o.j.forma) === 'rombo' && (lamRombosGeo[o.lamina] || !(o.j.ubicaciones || []).length)) return;
       var c = o.j, forma = formaCol(c.forma), pos = posCol(c.posicion), dim = String(c.dimension || '').trim(), dimDesc = '';
       if (forma === 'rombo') {   // una medida que no es de un rombo de columna (p. ej. la de una zapata de 4 m) no se usa
         var m0 = medidaM({ dimension: c.dimension, dimension_m: c.dimension_m });
@@ -6208,7 +6356,7 @@ var PL_BUCKET = 'documentos';
 var PL_PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js';
 var PL_WORKER = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
 var PL_CONCURRENCIA = 3;
-var PL_VERSION = 8;           // sube cuando cambia lo que se lee de cada lámina: las láminas leídas con una versión vieja se releen
+var PL_VERSION = 9;           // sube cuando cambia lo que se lee de cada lámina: las láminas leídas con una versión vieja se releen
 var PL_MAX_TEXTO = 30000;     // caracteres de texto vectorial que se envían por lámina
 var PL_PX = 1568;             // lado mayor de cada imagen (la IA no distingue más resolución que esto)
 var PL_MM_ZONA = 265;         // lado máximo, en mm de papel, de cada zona ampliada (≈150 ppp: se leen las cotas)
@@ -6554,6 +6702,12 @@ async function _plProcesarPagina(proy, arch, n, doc) {
     try { if (olPag) geo.polis = await _plPoligonos(page, olPag); } catch (eg) { console.warn('polígonos lámina ' + n + ':', eg); }
     try { if (olPag) geo.vec = PLV.analizar(PLV.extraerSegmentos(olPag, pdfjsLib.OPS, vp.transform), vp.width, vp.height); } catch (ev) { console.warn('líneas lámina ' + n + ':', ev); }
     try { if (geo.vec) { var rotE = PLV.ejesDeTexto(await page.getTextContent(), vp); if (rotE) geo.vec.rotEjes = rotE; } } catch (et) { console.warn('ejes lámina ' + n + ':', et); }
+    try { if (geo.vec && olPag) {   // lectura sin IA: juntas por su rótulo de texto y rombos por sus diagonales
+      var tcJ = await page.getTextContent(), segJ = PLV.extraerSegmentos(olPag, pdfjsLib.OPS, vp.transform);
+      var rj = PLV.juntasPorRotulo(segJ, tcJ, vp); if (rj) geo.vec.rotJuntas = rj;
+      var penJ = null; if (rj) { var cnt = {}; Object.keys(rj).forEach(function (c) { cnt[rj[c].pen] = (cnt[rj[c].pen] || 0) + rj[c].rotulos; }); penJ = Object.keys(cnt).sort(function (a, b) { return cnt[b] - cnt[a]; })[0]; }
+      if (geo.vec.rotEjes && penJ) { var rb = PLV.rombosPorEjes(PLV.extraerDiagonales(olPag, pdfjsLib.OPS, vp.transform), geo.vec.rotEjes, penJ); if (rb) geo.vec.rombos = rb; }
+    } } catch (ej2) { console.warn('rótulos/rombos lámina ' + n + ':', ej2); }
     try { if (geo.vec) { var cts = {}; (plano.match(/\b\d{1,3}[.,]\d{2}\b/g) || []).forEach(function (t) { var v = Number(t.replace(',', '.')); if (v >= 0.5 && v <= 120) cts[v] = 1; }); geo.vec.cotasTexto = Object.keys(cts).map(Number).slice(0, 300); } } catch (ec) { /* sin cotas de texto */ }
     fila.geo = geo;
     _plDetalle(key, nombre + ': preparando imágenes…');
@@ -6854,7 +7008,7 @@ function _plPantallaProyecto(root) {
 }
 
 // ─────────────────────────────────────────── informe ──────────────────────
-var PL_MET = { lineas: 'líneas medidas en el dibujo', cotas: 'suma de cotas', lista: 'conteo de ubicaciones', rotulo: 'rótulo del plano', geometria: 'medida en el dibujo', derivado: 'cálculo con datos del plano' };
+var PL_MET = { rotulos: 'líneas rotuladas en el plano, medidas en el dibujo', lineas: 'líneas medidas en el dibujo', cotas: 'suma de cotas', lista: 'conteo de ubicaciones', rotulo: 'rótulo del plano', geometria: 'medida en el dibujo', derivado: 'cálculo con datos del plano' };
 function _plMetTxt(m) { return (m || []).map(function (x) { return PL_MET[x] || x; }).join(' + '); }
 function _plChip(c) {
   return c === 'verde' ? '<span class="chip verde">✔ coinciden</span>' : c === 'rojo' ? '<span class="chip rojo">✖ no coinciden</span>' : c === 'gris' ? '<span class="chip gris">una sola fuente</span>' : '';
