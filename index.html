@@ -2042,7 +2042,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261230020000';
+var APP_BUILD='20261230030000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -37786,9 +37786,10 @@ function renderEditor(b){
           +'<div class="fx-h">Condiciones y notas</div>'
           +campo('Condiciones','<textarea class="fx-i" onchange="FACT.setDoc(\'condiciones\',this.value)">'+_esc(d.condiciones||'')+'</textarea>')
           +'<div style="height:9px"></div>'
-          +campo('Notas internas / adicionales','<textarea class="fx-i" onchange="FACT.setDoc(\'notas\',this.value)">'+_esc(d.notas||'')+'</textarea>')
+          +campo('Notas para la factura (orden de compra, datos que pide el cliente)','<textarea id="fact-notas-txt" class="fx-i" oninput="_factComentCnt()" onchange="FACT.setDoc(\'notas\',this.value)">'+_esc(d.notas||'')+'</textarea>')
           +'<div style="height:9px"></div>'
-          +campo('Texto legal al pie (sale impreso)','<textarea class="fx-i" style="min-height:70px" onchange="FACT.setDoc(\'texto_legal\',this.value)">'+_esc(d.texto_legal||'')+'</textarea>')
+          +campo('Texto al pie (sale en la proforma y en la factura)','<textarea id="fact-legal-txt" class="fx-i" style="min-height:70px" oninput="_factComentCnt()" onchange="FACT.setDoc(\'texto_legal\',this.value)">'+_esc(d.texto_legal||'')+'</textarea>')
+          +'<div id="fact-coment-cnt" style="font-size:calc(11px*var(--fs,1));margin-top:5px;color:var(--text3)">'+_factComentTxt(d.notas, d.texto_legal)+'</div>'
         +'</div>'
         +'<div style="min-width:250px">'
           +'<div class="fx-h">Totales</div>'
@@ -41063,6 +41064,23 @@ function _confirmaFechaVieja(fecha){
   return confirm(aviso+'¿Emitirlo de todas formas?');
 }
 
+// Las notas y el texto al pie viajan a la factura electrónica como «Comentarios» (GTI los imprime en el PDF).
+// GTI recibe hasta 500 caracteres: se avisa antes de que se corte una orden de compra.
+var FACT_MAX_COMENT = 500;
+function _factComentLargo(n, l){
+  var a=String(n||'').replace(/\r\n?/g,'\n').trim(), b=String(l||'').replace(/\r\n?/g,'\n').trim();
+  return (a&&b&&a.indexOf(b)<0&&b.indexOf(a)<0)? a.length+1+b.length : Math.max(a.length,b.length);
+}
+function _factComentTxt(n, l){
+  var k=_factComentLargo(n, l);
+  if(k>FACT_MAX_COMENT) return '<b style="color:var(--red)">⚠ Las notas y el texto al pie suman '+k+' caracteres: en la factura electrónica solo caben '+FACT_MAX_COMENT+'. Acorte el texto para que no se corte la orden de compra.</b>';
+  return '🧾 Las notas y el texto al pie salen en la factura electrónica como «Comentarios» ('+k+' de '+FACT_MAX_COMENT+' caracteres).';
+}
+function _factComentCnt(){
+  var el=document.getElementById('fact-coment-cnt'); if(!el) return;
+  el.innerHTML=_factComentTxt((document.getElementById('fact-notas-txt')||{}).value, (document.getElementById('fact-legal-txt')||{}).value);
+}
+window._factComentCnt=_factComentCnt;   // lo usa el oninput del formulario (el módulo está encerrado)
 async function emitirDesdeProforma(id){
   var prof=S.docs.find(function(x){ return x.id===id; });
   if(!prof){ _toast('No se encontró la proforma'); return; }

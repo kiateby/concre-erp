@@ -288,6 +288,19 @@ function txt(v, max) {
   const s = String(v == null ? '' : v).trim();
   return max ? s.slice(0, max) : s;
 }
+// Comentarios de un comprobante: las notas y, en la factura de venta, el texto al pie de la
+// proforma (sin repetir lo mismo dos veces). Tope de 500 caracteres, el mismo de siempre.
+const MAX_COMENTARIOS = 500;
+function textoComentarios(doc) {
+  const limpio = (v) => String(v == null ? '' : v).replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const partes = [limpio(doc.notas)];
+  const tipo = String(doc.tipo_doc || '').toUpperCase();
+  if (tipo === 'FE' || tipo === 'TE') partes.push(limpio(doc.texto_legal));
+  const vistos = [];
+  partes.forEach((t) => { if (t && !vistos.some((v) => v === t || v.indexOf(t) >= 0)) vistos.push(t); });
+  const todo = vistos.join('\n');
+  return todo ? txt(todo, MAX_COMENTARIOS) : '';
+}
 function ent(v) {
   const n = parseInt(String(v == null ? '' : v).replace(/\D/g, ''), 10);
   return isFinite(n) ? n : null;
@@ -800,7 +813,11 @@ function armar(doc, lineas, cliente, empresa, cred, extras) {
     Extra: { EsVersion4_4: true },       // obligatorio para facturar en 4.4
   };
 
-  if (doc.notas) documento.Otros = { Notas: txt(doc.notas, 500) };
+  // «Comentarios» de la factura (GTI los imprime en el PDF y van en Otros/OtroTexto del XML).
+  // En la factura de venta van las notas y el texto al pie que se escribieron en la proforma:
+  // ahí el equipo pone la orden de compra del cliente y lo que pide para tramitar el pago.
+  const comentarios = textoComentarios(doc);
+  if (comentarios) documento.Otros = { Notas: comentarios };
 
   const cuerpo = { NumCuenta: numCuenta, Documentos: [documento] };
 
@@ -995,7 +1012,7 @@ module.exports = {
   METODOS, TIPO_DOC, TIPO_DOC_REF, ACCION_REF, MOTIVOS_NOTA,
   COND_VENTA, MEDIO_PAGO, MONEDA, TARIFA, TARIFA_EXENTA, TARIFA_NO_SUJETO, IMP_IVA,
   ESTADO_HACIENDA,
-  codigoReferencia, tipoDocReferido, receptorDeDoc, receptor, tipoIdentPorDigitos, armarCopia, consecutivoExterno, numeroRefExterno,
+  textoComentarios, MAX_COMENTARIOS, codigoReferencia, tipoDocReferido, receptorDeDoc, receptor, tipoIdentPorDigitos, armarCopia, consecutivoExterno, numeroRefExterno,
   unidadCod, esServicio, esServicioLinea, red, fechaGTI,
   armar, leerEmision, leerEstado, leerPdf, normalizarEstado,
   simularEmision, simularEstado, simularXml, simularPdf,
