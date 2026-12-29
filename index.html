@@ -2042,7 +2042,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261229140000';
+var APP_BUILD='20261229150000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -13460,6 +13460,26 @@ function getAdminFondosPeriodData(tipoForzado){
   return {allGastos,allDepositos,type,month,year,filterUid,users};
 }
 
+// Desglose de la tarjeta «Disponible» (29-dic-2026, Kia: «el saldo anterior se ve muy pequeño y es confuso»).
+// Muestra de dónde sale el número: lo que venía del período anterior + depositado − gastado = disponible.
+function _afDesgloseDisponible(saldoAnt, dep, gast, tipo, mes, anio){
+  var MES=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','setiembre','octubre','noviembre','diciembre'];
+  var m=Number(mes), a=Number(anio), de;
+  if(tipo==='month'){ var pm=m===0?11:m-1, pa=m===0?a-1:a; de=isFinite(pm)&&MES[pm]?MES[pm]+' '+pa:'el mes anterior'; }
+  else de=isFinite(a)?String(a-1):'el período anterior';
+  var fila=function(etq, val, color, peso){
+    return '<div style="display:flex;justify-content:space-between;gap:10px;font-size:calc(12px*var(--fs,1));line-height:1.55;'+(peso?'font-weight:800;':'')+'">'
+      +'<span style="color:var(--text2)">'+etq+'</span><span style="font-variant-numeric:tabular-nums;font-weight:700;color:'+color+';white-space:nowrap">'+val+'</span></div>';
+  };
+  var disp=saldoAnt+dep-gast;
+  return '<div style="margin-top:8px;padding:7px 9px;border-radius:7px;background:var(--surface2);border:1px solid var(--border)">'
+    +fila('Saldo de '+de, (saldoAnt<0?'− ':'')+fmt(Math.abs(saldoAnt)), saldoAnt<0?'var(--red)':'var(--text)')
+    +fila('+ Depositado', fmt(dep), 'var(--blue)')
+    +fila('− Gastado', fmt(gast), 'var(--red)')
+    +'<div style="border-top:1px solid var(--border2);margin:3px 0 2px"></div>'
+    +fila('= Disponible', fmt(disp), disp>=0?'var(--green)':'var(--red)', true)
+    +'</div>';
+}
 function renderAdminFondos(){
   const mselWrap=document.getElementById('af-month-sel');
   const type=document.getElementById('af-period-type')?.value||'month';
@@ -13486,7 +13506,7 @@ function renderAdminFondos(){
   if(kpi) kpi.innerHTML=`
     <div class="kpi-card blue"><div class="kpi-label">Total depositado</div><div class="kpi-val blue">${fmt(totalDep)}</div></div>
     <div class="kpi-card red"><div class="kpi-label">Total gastado</div><div class="kpi-val red">${fmt(totalGast)}</div></div>
-    <div class="kpi-card ${disponible>=0?'green':'red'}"><div class="kpi-label">Disponible</div><div class="kpi-val ${disponible>=0?'green':'red'}">${fmt(disponible)}</div>${saldoAnt!==0?`<div class="kpi-sub">incluye saldo anterior ${fmt(saldoAnt)}</div>`:''}</div>
+    <div class="kpi-card ${disponible>=0?'green':'red'}"><div class="kpi-label">Disponible</div><div class="kpi-val ${disponible>=0?'green':'red'}">${fmt(disponible)}</div>${saldoAnt!==0?_afDesgloseDisponible(saldoAnt,totalDep,totalGast,pType,pMonth,pYear):''}</div>
     <div class="kpi-card amber"><div class="kpi-label">Alertas activas</div><div class="kpi-val amber">${alertas.length}</div><div class="kpi-sub">${alertas.length?'Requieren revisión':'Sin alertas'}</div></div>
     <div class="kpi-card gray"><div class="kpi-label">Registros</div><div class="kpi-val">${allGastos.length}</div><div class="kpi-sub">líneas de gasto</div></div>`;
 
