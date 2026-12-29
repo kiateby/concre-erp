@@ -1,7 +1,9 @@
 // ═════════════════════════════════════════════════════════════════════════════════
 // Etapa D (parte 1): leer el correo de factura@ y registrar las FACTURAS ELECTRÓNICAS RECIBIDAS.
 //
-// Solo LEE (permiso gmail.readonly): no borra, no mueve, no marca ni contesta ningún correo.
+// La lectura usa solo el permiso gmail.readonly: no borra, no marca ni contesta ningún correo.
+// Aparte (Kia 29-dic-2026), archivarTramitadas() pasa a la carpeta «Facturas tramitadas AAAA» los correos cuyas facturas
+// ya terminaron todo el proceso (permiso gmail.modify): solo les pone la etiqueta y los saca de la bandeja. Nunca borra.
 // Un correo se guarda únicamente si pasa TODO el filtro:
 //   1. trae un XML que es un comprobante electrónico (factura, nota de crédito o nota de débito) con clave de 50 dígitos
 //   2. la clave es coherente con el XML (cédula del emisor, consecutivo y tipo de documento)
@@ -202,10 +204,20 @@ function estadoPara(c) {
 async function evento(emp, id, tipo, detalle) {
   try { await G.sbInsert('fprov_eventos', [{ empresa_id: emp, tabla: 'fprov_recibidas', registro_id: id, tipo, detalle: String(detalle || '').slice(0, 300) }]); } catch (e) { /* la bitácora no frena nada */ }
 }
+// Otro correo con la misma factura (reenvío del proveedor o la respuesta de Hacienda aparte): se anota para moverlo también
+// a «Facturas tramitadas» cuando la factura termine. No cambia nada más de la factura.
+async function anotarCorreo(previa, gmailId) {
+  if (!previa || !gmailId || previa.gmail_id === gmailId) return;
+  const arch = Object.assign({}, previa.archivos || {}), extra = Array.isArray(arch.correos_extra) ? arch.correos_extra.slice() : [];
+  if (extra.indexOf(gmailId) >= 0 || extra.length >= 10) return;
+  extra.push(gmailId); arch.correos_extra = extra;
+  try { await G.sbPatch('fprov_recibidas', 'id=eq.' + encodeURIComponent(previa.id), { archivos: arch }); previa.archivos = arch; } catch (e) { /* no frena la lectura */ }
+}
 async function guardarComprobante(c, correo) {
   const previa = (await G.sbGet('fprov_recibidas', 'clave=eq.' + encodeURIComponent(c.clave) + '&limit=1'))[0];
   const emp = c.empresa.id, ruta = (n) => rutaBucket(emp, c.clave, n);
   if (previa) {
+    await anotarCorreo(previa, correo && correo.id);
     // Ya estaba: solo se aprovecha si estaba apartada y ahora llegó la aceptación de Hacienda
     if (previa.estado === ESTADO_SIN_ACEPTACION && c.hacienda && c.hacienda.aceptada) {
       const arch = Object.assign({}, previa.archivos || {});
@@ -232,10 +244,11 @@ async function guardarComprobante(c, correo) {
   return { accion: 'guardada', id: fila.id, estado: fila.estado, empresa: emp, fila: ins || fila };
 }
 // Respuesta de Hacienda que llega en un correo aparte, sin la factura
-async function guardarRespuesta(r, empresas) {
+async function guardarRespuesta(r, empresas, correo) {
   if (r.mensaje !== '1') return { accion: 'ignorada', motivo: 'Hacienda no aceptó (mensaje ' + (r.mensaje || '?') + ')' };
   const previa = (await G.sbGet('fprov_recibidas', 'clave=eq.' + encodeURIComponent(r.clave) + '&limit=1'))[0];
   if (!previa) return { accion: 'ignorada', motivo: 'respuesta de Hacienda de una factura que no tenemos' };
+  await anotarCorreo(previa, correo && correo.id);
   if (previa.estado !== ESTADO_SIN_ACEPTACION) return { accion: 'ignorada', motivo: 'la factura ya tenía su aceptación' };
   const emp = (empresas || []).find((e) => e.id === previa.empresa_id);
   const arch = Object.assign({}, previa.archivos || {});
@@ -359,7 +372,7 @@ async function revisarCorreo(opc) {
       }
       {   // respuestas de Hacienda que llegaron SIN su factura (la factura se guardó antes, o no es nuestra y ya quedó anotada arriba)
         for (const resp of ev.respuestas.filter((x) => ev.clavesVistas.indexOf(x.clave) < 0)) {
-          try { const r = await guardarRespuesta(resp, empresas); if (r.accion === 'actualizada') resumen.actualizadas++; else anotar(r.motivo); }
+          try { const r = await guardarRespuesta(resp, empresas, correo); if (r.accion === 'actualizada') resumen.actualizadas++; else anotar(r.motivo); }
           catch (e) { fallo = true; resumen.errores.push('Respuesta ' + String(resp.clave).slice(-12) + ': ' + String(e.message || e).slice(0, 160)); }
         }
       }
@@ -386,6 +399,90 @@ async function revisarCorreo(opc) {
   return resumen;
 }
 
+// ── Correos ya tramitados → carpeta «Facturas tramitadas AAAA» (Kia 29-dic-2026) ─────────────────────────
+// Una factura está tramitada cuando: Hacienda confirmó la aceptación, ya está en las carpetas (Drive → OneDrive),
+// ya se bajó la constancia de la aceptación y ya se imprimió (si le tocaba imprimirse sola). Solo entonces su correo
+// recibe la etiqueta del año en curso y sale de la bandeja principal. Si un correo trae varias facturas, se mueve cuando
+// TODAS terminaron. Nunca se borra un correo. Lo que no es factura, o lo que está «Para revisar», se queda en la bandeja.
+const nombreEtiqueta = (ahora) => 'Facturas tramitadas ' + hoyCR(ahora).slice(0, 4);
+async function gmailMod(c, ruta, metodo, cuerpo) {
+  const sub = buzon();
+  if (!sub) { const e = new Error('Falta la variable FPROV_CORREO_REMITENTE en Vercel.'); e.falta = 'FPROV_CORREO_REMITENTE'; throw e; }
+  let t; try { t = await M.token(c, sub, M.SCOPE_MODIFICAR); } catch (e) { if (e.falta === 'delegacion') e.falta = 'delegacion_modificar'; throw e; }
+  const r = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/' + ruta, { method: metodo || 'GET', headers: Object.assign({ Authorization: 'Bearer ' + t }, cuerpo ? { 'Content-Type': 'application/json' } : {}), body: cuerpo ? JSON.stringify(cuerpo) : undefined, signal: AbortSignal.timeout(20000) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const m = (j.error && (j.error.message || j.error.status)) || r.status;
+    const e = new Error(r.status === 403 || r.status === 401 ? 'Google no dejó mover el correo: falta autorizar el permiso gmail.modify en la delegación (' + m + ').' : 'Gmail respondió: ' + m);
+    e.status = r.status; if (r.status === 403 || r.status === 401) e.falta = 'delegacion_modificar'; throw e;
+  }
+  return j;
+}
+async function etiquetaId(c, nombre) {
+  const j = await gmailMod(c, 'labels');
+  const ya = (j.labels || []).find((l) => String(l.name || '').trim().toLowerCase() === nombre.toLowerCase());
+  if (ya) return ya.id;
+  const n = await gmailMod(c, 'labels', 'POST', { name: nombre, labelListVisibility: 'labelShow', messageListVisibility: 'show' });
+  return n.id;
+}
+// ¿Le toca imprimirse sola? (la misma regla del trabajo diario: impresión encendida, aceptada por el ERP después de «imprimir desde»)
+function seImprimeSola(f, cfg) {
+  const a = f.aceptacion || {};
+  if (!cfg || !cfg.imprimir_auto || !cfg.imprimir_desde || !String(cfg.correo_impresora || '').trim()) return false;
+  return !!a.confirmada_en && !a.por_portal && new Date(a.confirmada_en).getTime() >= new Date(cfg.imprimir_desde).getTime();
+}
+function tramitada(f, cfg) {
+  if (!f || f.estado !== 'Aceptada') return false;
+  const a = f.aceptacion || {}, ar = f.archivos || {};
+  if (!(ar.drive && ar.drive.copiado_en)) return false;                                                     // carpetas
+  if (a.consecutivo && !ar.aceptacion_resp && (Number(a.constancia_intentos) || 0) < 5) return false;     // constancia de la aceptación
+  if (!f.impresa && seImprimeSola(f, cfg)) return false;                                                    // impresión
+  return true;
+}
+async function archivarTramitadas(opc) {
+  opc = opc || {};
+  const t0 = opc.t0 || Date.now(), presupuesto = opc.presupuesto != null ? opc.presupuesto : 6000, tope = opc.max || 20;
+  const res = { movidos: 0, facturas: 0, pendientes: 0, etiqueta: nombreEtiqueta(opc.ahora), errores: [], falta: null };
+  const c = D.cuenta(); if (c.error) { res.errores.push(c.error); res.falta = 'GOOGLE_SERVICE_ACCOUNT_JSON'; return res; }
+  const cfgs = await G.sbGet('fprov_config', 'select=empresa_id,imprimir_auto,imprimir_desde,correo_impresora');
+  const cfgDe = (f) => cfgs.find((x) => x.empresa_id === f.empresa_id);
+  const sel = '&select=id,empresa_id,gmail_id,estado,impresa,aceptacion,archivos';
+  const listas = (await G.sbGet('fprov_recibidas', 'gmail_id=not.is.null&estado=eq.Aceptada&order=actualizado.asc&limit=400' + sel))
+    .filter((f) => !(f.archivos || {}).correo_archivado && tramitada(f, cfgDe(f)));
+  if (!listas.length) return res;
+  // Correos de esas facturas; un correo con varias facturas espera a que TODAS estén tramitadas
+  const ids = [...new Set(listas.map((f) => f.gmail_id))];
+  const todas = [];
+  for (let i = 0; i < ids.length; i += 50) (await G.sbGet('fprov_recibidas', 'gmail_id=in.(' + ids.slice(i, i + 50).map((x) => encodeURIComponent(x)).join(',') + ')' + sel)).forEach((f) => todas.push(f));
+  const porCorreo = {}; todas.forEach((f) => { (porCorreo[f.gmail_id] = porCorreo[f.gmail_id] || []).push(f); });
+  let lab = null;
+  for (const gid of ids) {
+    const grupo = porCorreo[gid] || [];
+    if (!grupo.length || !grupo.every((f) => (f.archivos || {}).correo_archivado || tramitada(f, cfgDe(f)))) continue;
+    if (res.movidos >= tope || Date.now() - t0 > presupuesto) { res.pendientes++; continue; }
+    try {
+      if (!lab) lab = await etiquetaId(c, res.etiqueta);
+      const correos = [gid];
+      grupo.forEach((f) => ((f.archivos || {}).correos_extra || []).forEach((x) => { if (correos.indexOf(x) < 0) correos.push(x); }));
+      const nota = [];
+      for (const m of correos) {
+        try { await gmailMod(c, 'messages/' + encodeURIComponent(m) + '/modify', 'POST', { addLabelIds: [lab], removeLabelIds: ['INBOX'] }); res.movidos++; }
+        catch (e) { if (e.status === 404) nota.push('el correo ' + m + ' ya no existe'); else throw e; }
+      }
+      for (const f of grupo) {
+        if ((f.archivos || {}).correo_archivado) continue;
+        const arch = Object.assign({}, f.archivos || {}, { correo_archivado: { etiqueta: res.etiqueta, en: new Date().toISOString(), correos, nota: nota.join('; ') || null } });
+        await G.sbPatch('fprov_recibidas', 'id=eq.' + encodeURIComponent(f.id), { archivos: arch });
+        await evento(f.empresa_id, f.id, 'correo_tramitado', 'Correo pasado a «' + res.etiqueta + '»' + (nota.length ? ' (' + nota.join('; ') + ')' : ''));
+        res.facturas++;
+      }
+    } catch (e) {
+      res.errores.push(String(e.message || e).slice(0, 200)); if (e.falta) { res.falta = e.falta; break; }
+    }
+  }
+  return res;
+}
+
 // Prueba SIN guardar nada: lee los últimos correos con XML y cuenta qué haría el filtro con cada uno
 async function probarLectura(opc) {
   opc = opc || {};
@@ -404,5 +501,5 @@ async function probarLectura(opc) {
   return { ok: true, buzon: buzon(), correos: filas, nota: 'Prueba: no se guardó nada.' };
 }
 
-module.exports = { revisarCorreo, probarLectura, analizarXml, validarComprobante, evaluarAdjuntos, plazoAceptacion, habilesRestantes, esHabil, FERIADOS, ULTIMO_ANO_CON_FERIADOS, hoyCR,
+module.exports = { archivarTramitadas, tramitada, seImprimeSola, nombreEtiqueta, anotarCorreo, revisarCorreo, probarLectura, analizarXml, validarComprobante, evaluarAdjuntos, plazoAceptacion, habilesRestantes, esHabil, FERIADOS, ULTIMO_ANO_CON_FERIADOS, hoyCR,
   guardarComprobante, guardarRespuesta, copiarADrive, avisarPlazos, textoPlazo, estadoPara, partes, raiz, bloque, ESTADO_SIN_ACEPTACION, ESTADO_ESPERA, UMBRAL_AVISO_DIAS, BUCKET };

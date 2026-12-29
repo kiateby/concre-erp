@@ -21,6 +21,8 @@ function cuenta() {
 const _pases = {};
 const SCOPE_ENVIAR = 'https://www.googleapis.com/auth/gmail.send';
 const SCOPE_LEER = 'https://www.googleapis.com/auth/gmail.readonly';
+// Mover los correos ya tramitados a la carpeta «Facturas tramitadas AAAA» (Kia 29-dic-2026). Solo etiqueta y saca de la bandeja: nunca borra.
+const SCOPE_MODIFICAR = 'https://www.googleapis.com/auth/gmail.modify';
 async function token(c, sub, scope) {
   scope = scope || SCOPE_ENVIAR;
   const k = sub + '|' + scope; const p = _pases[k];
@@ -35,7 +37,7 @@ async function token(c, sub, scope) {
   if (!r.ok || !j.access_token) {
     const m = j.error_description || j.error || r.status;
     const e = new Error(/unauthorized_client|unauthorized|not authorized|delegation/i.test(String(j.error || '') + ' ' + String(j.error_description || ''))
-      ? 'Google no deja al robot ' + (scope === SCOPE_LEER ? 'leer el correo de ' : 'enviar correo como ') + sub + ': falta autorizar la delegación en todo el dominio con el permiso ' + scope.split('/').pop() + ' (' + m + ').'
+      ? 'Google no deja al robot ' + (scope === SCOPE_LEER ? 'leer el correo de ' : scope === SCOPE_MODIFICAR ? 'mover a carpetas los correos de ' : 'enviar correo como ') + sub + ': falta autorizar la delegación en todo el dominio con el permiso ' + scope.split('/').pop() + ' (' + m + ').'
       : 'Google no aceptó las claves del robot para ' + sub + ': ' + m);
     e.falta = 'delegacion'; throw e;
   }
@@ -76,4 +78,4 @@ async function enviar({ para, asunto, texto, adjuntos }) {
   }
   return { ok: true, id: j.id, para: lista };
 }
-module.exports = { enviar, armarMime, cuenta, token, SCOPE_ENVIAR, SCOPE_LEER };
+module.exports = { enviar, armarMime, cuenta, token, SCOPE_ENVIAR, SCOPE_LEER, SCOPE_MODIFICAR };

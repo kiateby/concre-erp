@@ -1914,6 +1914,7 @@ async function loadAllDataFromDB(){
         }
         if(row.clave==='cli_alias'){ window._cliAlias=(row.valor&&typeof row.valor==='object'&&!Array.isArray(row.valor))?row.valor:{}; }
         if(row.clave==='cli_merge_log'){ window._cliMergeLog=Array.isArray(row.valor)?row.valor:[]; }
+        if(row.clave==='cli_distintos'){ window._cliDistintos=(row.valor&&typeof row.valor==='object'&&!Array.isArray(row.valor))?row.valor:{}; }
         if(row.clave&&row.clave.startsWith('abonos_cliente_')){
           if(!window._abonosCache) window._abonosCache={};
           window._abonosCache[row.clave.replace('abonos_cliente_','')]=Array.isArray(row.valor)?row.valor:[];
@@ -2041,7 +2042,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261215110000';
+var APP_BUILD='20261229120000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -8155,8 +8156,9 @@ function _fpvPlazoHtml(f) {
 function _fpvChipRec(est, f) {
   var nom = est === 'Pendiente' ? 'Por aceptar' : est === 'Enviada' ? 'Aceptada en GTI' : est, a = (f && f.aceptacion) || {};
   var extra = est === 'Enviada' ? '<div class="sub" style="margin:2px 0 0;font-size:.85em' + (a.atrasada ? ';color:#7a4b00;font-weight:700' : '') + '">' + (a.atrasada ? 'Hacienda no ha respondido en más de 2 días; el sistema sigue consultando' : 'Esperando que Hacienda la confirme') + (a.consecutivo ? ' · aceptación N° ' + _fpvEsc(a.consecutivo) : '') + '</div>'
+    : (est === 'Pendiente' || est === 'Para revisar') && a.ya_cargada && !a.ya_cargada.resuelta ? '<div class="sub" style="margin:2px 0 0;font-size:.85em;color:#7a4b00;font-weight:700">🔄 GTI ya la tenía cargada (se mandó durante una falla de GTI o Hacienda). El sistema la está buscando en GTI y, cuando aparezca, termina solo la aceptación, la impresión, las carpetas y el Excel.</div>'
     : est === 'Pendiente' && a.error ? '<div class="sub" style="margin:2px 0 0;font-size:.85em;color:#7a4b00">GTI no respondió (' + _fpvEsc(String(a.error).slice(0, 120)) + '); se vuelve a intentar solo</div>'
-    : est === 'Aceptada' && a.consecutivo ? '<div class="sub" style="margin:2px 0 0;font-size:.85em">Aceptación N° ' + _fpvEsc(a.consecutivo) + ((a.por_portal ? a.enviada_en : a.confirmada_en) ? ' · ' + _fpvEsc(new Date(a.por_portal ? a.enviada_en : a.confirmada_en).toLocaleDateString('es-CR')) + (a.por_portal ? ' (en el portal)' : '') : '') + '</div>'
+    : est === 'Aceptada' && a.consecutivo ? '<div class="sub" style="margin:2px 0 0;font-size:.85em">Aceptación N° ' + _fpvEsc(a.consecutivo) + ((a.por_portal ? a.enviada_en : a.confirmada_en) ? ' · ' + _fpvEsc(new Date(a.por_portal ? a.enviada_en : a.confirmada_en).toLocaleDateString('es-CR')) + (a.por_portal ? ' (en el portal)' : '') : '') + (a.recuperada ? ' · recuperada de GTI tras una falla' : '') + '</div>'
     : est === 'Para revisar' ? '<div class="sub" style="margin:2px 0 0;font-size:.85em;color:#8a1010;font-weight:700">' + _fpvEsc(String(a.error || 'Revise la factura.').slice(0, 260)) + '</div>' : '';
   return '<span class="chip ' + (FPV_ESTADOS[est] || 'gris') + '">' + _fpvEsc(nom) + '</span>' +
     (est === 'Sin aceptación de Hacienda' ? '<div class="sub" style="margin:2px 0 0;font-size:.85em">Hacienda aún no le aceptó la factura al proveedor. Se acepta sola cuando llegue esa respuesta.</div>' : '') +
@@ -8170,13 +8172,22 @@ function _fpvArchivosRec(f) {
   if (d.respuesta) h.push(link(d.respuesta, '✔ Hacienda'));
   return h.join('<br>') || '<span style="color:#555">—</span>';
 }
+// Correos ya tramitados → carpeta «Facturas tramitadas AAAA» del correo de facturas (29-dic-2026)
+function _fpvTramitadosTxt(t) {
+  if (!t) return '<br>Cuando una factura termina todo el proceso (aceptada, en carpetas e impresa), su correo pasa a la carpeta <b>«Facturas tramitadas ' + _fpvEsc(new Date().getFullYear()) + '»</b> del correo y sale de la bandeja.';
+  if (t.falta === 'delegacion_modificar') return '<br><span style="color:#8a1010;font-weight:700">⚠ Falta autorizar en Google el permiso para mover correos (gmail.modify); mientras tanto los correos tramitados se quedan en la bandeja.</span>';
+  var et = t.etiqueta || ('Facturas tramitadas ' + new Date().getFullYear());
+  return '<br>Correos pasados a <b>«' + _fpvEsc(et) + '»</b> en la última revisión: <b>' + (t.movidos || 0) + '</b>' + (t.pendientes ? ' (' + t.pendientes + ' siguen en la próxima)' : '') +
+    ((t.errores || []).length ? ' · <span style="color:#7a4b00">' + _fpvEsc(String(t.errores[0]).slice(0, 140)) + '</span>' : '');
+}
 function _fpvRecibidasHtml(e) {
   var h = '', c = _fpv.correo, lm = _fpv.lecturaMsg;
   h += '<div class="tarj"><b>📥 Correo de facturas</b>' +
     '<div class="sub" style="margin:4px 0 8px">Se revisa solo, y aquí se puede revisar a mano. Solo se guardan los correos con una factura electrónica válida a nombre de una de nuestras empresas y con la aceptación de Hacienda; lo demás se ignora sin tocar el correo.' +
     (c ? '<br>Última revisión: <b>' + (c.revisado_en ? _fpvEsc(new Date(c.revisado_en).toLocaleString('es-CR')) : 'todavía ninguna') + '</b>' +
       (c.resumen ? ' · ' + (c.resumen.guardadas || 0) + ' guardadas, ' + (c.resumen.n_ignorados || 0) + ' ignoradas' + (c.resumen.pendientes ? ', ' + c.resumen.pendientes + ' por revisar' : '') : '') +
-      '<br>Se leen solo los correos que llegaron desde el <b>' + _fpvEsc(new Date(c.desde).toLocaleDateString('es-CR')) + '</b>.' : '') + '</div>' +
+      '<br>Se leen solo los correos que llegaron desde el <b>' + _fpvEsc(new Date(c.desde).toLocaleDateString('es-CR')) + '</b>.' +
+      _fpvTramitadosTxt(c.resumen && c.resumen.tramitados) : '') + '</div>' +
     '<button class="btn2" onclick="fpvRevisarCorreo()"' + (_fpv.ocupado === 'correo' ? ' disabled' : '') + '>' + (_fpv.ocupado === 'correo' ? 'Revisando…' : '📥 Revisar el correo ahora') + '</button>' +
     '<div class="sub" style="margin-top:6px">No hace falta pulsarlo: el sistema revisa el correo solo cada 30 minutos. El botón es para no esperar.</div>' +
     // «🔎 Probar lectura» se quitó de la pantalla (Kia, 7-dic): era una herramienta de prueba. fpvProbarLectura() y la acción del servidor siguen existiendo.
@@ -18554,17 +18565,113 @@ function _cliScan(){
     nom(k,raw); grupo(k).crm.push(cl);
   });
   var alias=window._cliAlias||{};
-  var out=[];
+  // (29-dic-2026) Cada clave pertenece a una «identidad»: la del nombre oficial si ya se unificó, o la suya.
+  var porIdent={};
   Object.keys(porKey).forEach(function(k){
-    var g=porKey[k];
-    var nombres=Object.keys(g.nombres).map(function(r){ return g.nombres[r]; })
-      .sort(function(a,b){ return b.ventas-a.ventas || a.nombre.localeCompare(b.nombre); });
-    if(nombres.length<2 && g.crm.length<2) return;
-    out.push({key:k, nombres:nombres, crm:g.crm, alias:alias[k]||'',
-      ventas:nombres.reduce(function(s,n){ return s+n.ventas; },0),
-      subtotal:nombres.reduce(function(s,n){ return s+n.subtotal; },0)});
+    var id=alias[k]?(_cliKey(alias[k])||k):k;
+    var it=porIdent[id]||(porIdent[id]={id:id, keys:[], nombres:[], crm:[], alias:''});
+    it.keys.push(k);
+    Object.keys(porKey[k].nombres).forEach(function(r){ it.nombres.push(porKey[k].nombres[r]); });
+    porKey[k].crm.forEach(function(c){ it.crm.push(c); });
+    if(alias[k]) it.alias=alias[k];
   });
-  out.sort(function(a,b){ return (a.alias?1:0)-(b.alias?1:0) || b.subtotal-a.subtotal; });
+  var idents=Object.keys(porIdent).map(function(id){ return porIdent[id]; });
+  var suma=function(ns,c){ return ns.reduce(function(s,n){ return s+(n[c]||0); },0); };
+  var orden=function(ns){ return ns.slice().sort(function(a,b){ return b.ventas-a.ventas || a.nombre.localeCompare(b.nombre); }); };
+  // Nombres PARECIDOS (no solo puntos o mayúsculas): RAE / RAE INGENIEROS S.A., TRAESA / TRESA, misma cédula en el CRM
+  var pares=_cliPares(idents);
+  var enPar={}; pares.forEach(function(p){ enPar[p.a.id]=1; enPar[p.b.id]=1; });
+  var out=[];
+  idents.forEach(function(it){
+    if(it.nombres.length<2 && it.crm.length<2) return;
+    if(!it.alias && enPar[it.id]) return;   // se muestra dentro de su par de parecidos
+    var ns=orden(it.nombres);
+    out.push({key:it.keys[0], keys:it.keys.slice(), tipo:it.alias?'unificado':'igual', nombres:ns, crm:it.crm, alias:it.alias,
+      ventas:suma(ns,'ventas'), subtotal:suma(ns,'subtotal'), saldo:suma(ns,'credSaldo')});
+  });
+  pares.forEach(function(p){
+    var ns=orden(p.a.nombres.concat(p.b.nombres));
+    out.push({key:p.a.keys[0], keys:p.a.keys.concat(p.b.keys), tipo:'parecido', motivo:p.motivo, par:p.par, nombres:ns, crm:p.a.crm.concat(p.b.crm), alias:'',
+      ventas:suma(ns,'ventas'), subtotal:suma(ns,'subtotal'), saldo:suma(ns,'credSaldo')});
+  });
+  // Primero lo que falta decidir (con saldo pendiente arriba), al final lo ya unificado
+  out.sort(function(a,b){ return (a.alias?1:0)-(b.alias?1:0) || (b.saldo>0?1:0)-(a.saldo>0?1:0) || b.subtotal-a.subtotal; });
+  return out;
+}
+
+// ── Nombres parecidos (29-dic-2026, pedido de Kia: «hay nombres que no detecta») ──
+// Se quitan las formas legales (S.A., Sociedad Anónima, Ltda, SRL…) y las palabras genéricas (constructora, ingenieros,
+// inversiones…) y se compara lo que distingue al cliente. Lo que va entre paréntesis (proyecto) no cuenta.
+var _CLI_LEGAL={sa:1,srl:1,ltda:1,limitada:1,sociedad:1,anonima:1,responsabilidad:1,cia:1,compania:1,inc:1,rl:1,eirl:1,de:1,del:1,la:1,el:1,los:1,las:1,y:1,e:1,and:1,co:1,sociedadanonima:1};
+var _CLI_GENERICAS={constructora:1,construcciones:1,constructores:1,construccion:1,inversiones:1,grupo:1,desarrollos:1,desarrolladora:1,ingenieria:1,ingenieros:1,ingeniero:1,servicios:1,
+  comercial:1,comercializadora:1,corporacion:1,corporativo:1,inmobiliaria:1,proyectos:1,condominio:1,consultores:1,consultora:1,arquitectos:1,arquitectura:1,empresa:1,empresas:1,industrial:1,
+  industrias:1,soluciones:1,materiales:1,ferreteria:1,transportes:1,internacional:1,costa:1,rica:1,cr:1,centroamerica:1,global:1,general:1,generales:1,asociados:1,hermanos:1,hnos:1,hijos:1};
+function _cliTokens(n){
+  var t=String(n==null?'':n).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\([^)]*\)/g,' ').replace(/[^a-z0-9]+/g,' ').trim();
+  if(!t) return [];
+  var w=t.split(/\s+/), out=[], letras='';
+  w.forEach(function(x){ if(x.length===1){ letras+=x; return; } if(letras){ out.push(letras); letras=''; } out.push(x); });
+  if(letras) out.push(letras);
+  return out.filter(function(x){ return !_CLI_LEGAL[x]; });
+}
+function _cliDistintivo(n){ return _cliTokens(n).filter(function(x){ return !_CLI_GENERICAS[x]; }); }
+function _cliLev(a,b,max){
+  if(Math.abs(a.length-b.length)>max) return max+1;
+  var prev=[], cur, i, j;
+  for(j=0;j<=b.length;j++) prev[j]=j;
+  for(i=1;i<=a.length;i++){
+    cur=[i]; var mejor=i;
+    for(j=1;j<=b.length;j++){ cur[j]=Math.min(prev[j]+1, cur[j-1]+1, prev[j-1]+(a.charAt(i-1)===b.charAt(j-1)?0:1)); if(cur[j]<mejor) mejor=cur[j]; }
+    if(mejor>max) return max+1;
+    prev=cur;
+  }
+  return prev[b.length];
+}
+// ¿Son parecidos dos nombres? Devuelve el motivo (texto) o ''.
+function _cliParecido(a,b){
+  var da=_cliDistintivo(a), db=_cliDistintivo(b);
+  if(!da.length||!db.length) return '';
+  var sa=da.join(''), sb=db.join('');
+  if(sa===sb) return sa.length>=3?'mismo nombre sin «S.A.», palabras como «constructora» o lo que va entre paréntesis':'';
+  var m=Math.min(sa.length,sb.length);
+  var d=_cliLev(sa,sb,2);
+  if((d<=1&&m>=5)||(d<=2&&m>=9)) return 'se escriben casi igual («'+da.join(' ')+'» / «'+db.join(' ')+'»)';
+  var corto=da.length<=db.length?da:db, largo=corto===da?db:da;
+  if(corto.join('').length>=6 && corto.every(function(x){ return largo.indexOf(x)>=0; })) return 'un nombre contiene al otro';
+  return '';
+}
+// Pares de identidades parecidas que el superadmin todavía no ha decidido
+function _cliPares(idents){
+  var dist=window._cliDistintos||{}, out=[], visto={};
+  var rep=function(it){ var t=it.alias||((it.nombres[0]&&it.nombres[0].nombre)||(it.crm[0]&&it.crm[0].nombreEmpresa)||''); return t; };
+  var info=idents.map(function(it){
+    var ns=it.nombres.map(function(n){ return n.nombre; }).concat(it.crm.map(function(c){ return c.nombreEmpresa; })); if(it.alias) ns.push(it.alias);
+    var ds=ns.map(function(n){ return _cliDistintivo(n).join(''); }).filter(function(x){ return x; });
+    var ced=it.crm.map(function(c){ return String(c.cedula||'').replace(/\D/g,''); }).filter(function(x){ return x.length>=9; });
+    return {it:it, ns:ns, ds:ds, ced:ced};
+  });
+  var cubetas={};
+  var meter=function(clave,i){ (cubetas[clave]=cubetas[clave]||[]).push(i); };
+  info.forEach(function(x,i){
+    var cl={}; x.ds.forEach(function(d){ cl['n:'+d.slice(0,2)]=1; }); x.ced.forEach(function(c){ cl['c:'+c]=1; });
+    Object.keys(cl).forEach(function(c){ meter(c,i); });
+  });
+  Object.keys(cubetas).forEach(function(c){
+    var L=cubetas[c]; if(L.length<2||L.length>400) return;
+    for(var p=0;p<L.length;p++) for(var q=p+1;q<L.length;q++){
+      var A=info[L[p]], B=info[L[q]];
+      var par=[A.it.id,B.it.id].sort().join('|');
+      if(visto[par]||dist[par]) continue;
+      var motivo='';
+      if(c.charAt(0)==='c') motivo='misma cédula en el CRM';
+      else {
+        for(var x=0;x<A.ns.length&&!motivo;x++) for(var y=0;y<B.ns.length&&!motivo;y++) motivo=_cliParecido(A.ns[x],B.ns[y]);
+      }
+      if(!motivo) continue;
+      visto[par]=1;
+      out.push({a:A.it, b:B.it, motivo:motivo, par:par});
+    }
+  });
   return out;
 }
 
@@ -18632,11 +18739,14 @@ function abrirClientesDuplicados(){
       +'<button class="modal-close" onclick="document.getElementById(\'cliDupModal\').remove()">✕</button></div>'
     +'<div class="modal-body">'
       +'<div style="font-size:calc(11.5px*var(--fs,1));color:var(--text3);line-height:1.6;margin-bottom:10px">'
-        +'Aquí aparecen los nombres que solo se diferencian en <b>mayúsculas, minúsculas, acentos, puntos, comas o espacios</b> (por ejemplo «Acme S.A.» y «ACME SA»). '
+        +'Aquí aparecen los nombres que solo se diferencian en <b>mayúsculas, minúsculas, acentos, puntos, comas o espacios</b> (por ejemplo «Acme S.A.» y «ACME SA») '
+        +'y también los <b>parecidos</b>: «RAE» y «RAE INGENIEROS S.A.», «TRAESA» y «TRESA», o dos fichas del CRM con la misma cédula. Si dos parecidos son clientes distintos, pulse «Son clientes distintos» y no vuelven a salir. '
+        +'La lista se arma de nuevo cada vez que abre esta ventana. '
         +'<b>Nada se unifica solo</b>: usted decide grupo por grupo. Al unificar, las tablas de Cuentas por cobrar los tratan como un solo cliente; no se borra ni se cambia ninguna venta. '
         +'Lo aprobado se puede deshacer.</div>'
       +'<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">'
         +'<button class="modal-btn" onclick="cliDupCSV()" style="font-weight:800">⬇ Descargar la lista (Excel/CSV)</button>'
+        +'<button class="modal-btn" onclick="cliDupManual()" style="font-weight:800">➕ Unir dos nombres a mano</button>'
       +'</div>'
       +'<div id="cliDup-cuenta" style="font-size:calc(11px*var(--fs,1));color:var(--text3);margin-bottom:6px"></div>'
       +'<div id="cliDup-body" style="max-height:62vh;overflow-y:auto"></div>'
@@ -18667,10 +18777,12 @@ function cliDupPintar(){
     var estado=g.alias
       ? '<span style="color:var(--green);font-weight:800">✔ Unificado como «'+escHtml(g.alias)+'»</span> '
         +'<button class="modal-btn cancel" style="padding:3px 10px" onclick="cliDupDeshacer('+i+')">Deshacer</button>'
-      : '<button class="modal-btn" style="padding:4px 12px;background:var(--blue);color:#fff;font-weight:800" onclick="cliDupUnificar('+i+')">Unificar…</button>';
+      : (g.tipo==='parecido'?'<button class="modal-btn cancel" style="padding:4px 12px;margin-right:6px" onclick="cliDupDistintos('+i+')">Son clientes distintos</button>':'')
+        +'<button class="modal-btn" style="padding:4px 12px;background:var(--blue);color:#fff;font-weight:800" onclick="cliDupUnificar('+i+')">Unificar…</button>';
+    var tipoTxt=g.tipo==='parecido'?' · <span style="color:#7a4b00">parecidos: '+escHtml(g.motivo||'')+'</span>':'';
     return '<div style="border:1px solid var(--border);border-radius:8px;margin-bottom:10px;overflow:hidden">'
       +'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--surface2);padding:7px 12px;flex-wrap:wrap">'
-        +'<span style="font-weight:800">Grupo '+(i+1)+' · '+g.nombres.length+' forma(s) de escribirlo'+(g.crm.length>1?' · '+g.crm.length+' registros en el CRM':'')+'</span>'+'<span>'+estado+'</span></div>'
+        +'<span style="font-weight:800">Grupo '+(i+1)+' · '+g.nombres.length+' forma(s) de escribirlo'+(g.crm.length>1?' · '+g.crm.length+' registros en el CRM':'')+tipoTxt+'</span>'+'<span>'+estado+'</span></div>'
       +'<div style="overflow-x:auto"><table class="atbl" style="min-width:820px"><thead><tr><th>Nombre tal como está</th><th>Ventas</th><th style="text-align:right">Subtotal s/IVA</th><th>Créditos pend.</th><th style="text-align:right">Saldo pend.</th><th>Colaboradores</th><th>CRM</th></tr></thead><tbody>'+filas+'</tbody></table></div>'
       +'</div>';
   }).join('');
@@ -18700,11 +18812,63 @@ function cliDupCSV(){
 function cliDupDeshacer(i){
   var g=(window._cliDup.grupos||[])[i]; if(!g) return;
   if(!confirm('¿Deshacer la unificación de «'+g.alias+'»?\n\nLas tablas vuelven a tratar los nombres por separado. Los abonos que se hayan registrado después de unificar quedan bajo el nombre oficial. Los registros del CRM que se enviaron a la papelera no se restauran solos.')) return;
-  if(window._cliAlias) delete window._cliAlias[g.key];
+  if(window._cliAlias) (g.keys||[g.key]).forEach(function(k){ if(window._cliAlias[k]===g.alias) delete window._cliAlias[k]; });
   _cliAliasGuardar();
   try{ renderCXCTab(); }catch(e){}
   cliDupPintar();
   toast('↩ Unificación deshecha');
+}
+// «Son clientes distintos» (29-dic-2026): el par parecido no vuelve a salir. Se guarda en configuracion.cli_distintos (se puede quitar desde la consola si hiciera falta).
+function cliDupDistintos(i){
+  var g=(window._cliDup.grupos||[])[i]; if(!g||!g.par) return;
+  if(!confirm('¿«'+g.nombres.map(function(n){ return n.nombre; }).join('» y «')+'» son clientes DISTINTOS?\n\nNo se cambia nada; solo deja de mostrarse este par como parecido.')) return;
+  window._cliDistintos=window._cliDistintos||{};
+  window._cliDistintos[g.par]={fecha:new Date().toISOString(), por:(SESSION&&(SESSION.nombre||SESSION.id))||'', nombres:g.nombres.map(function(n){ return n.nombre; }).slice(0,6)};
+  _saveToSupabase('cli_distintos', window._cliDistintos, '');
+  toast('✓ Quedan como clientes distintos');
+  cliDupPintar();
+}
+// «Unir dos nombres a mano»: para los casos que la búsqueda no encuentra
+function cliDupManual(){
+  var ex=document.getElementById('cliDupMan'); if(ex) ex.remove();
+  var todos={};
+  getUsers().forEach(function(u){ var vd=getVentasData(u.id)||{}; Object.keys(vd).forEach(function(mk){ ((vd[mk]&&vd[mk].ventas)||[]).forEach(function(v){ var n=String(v.cliente||'').trim(); if(n) todos[n]=1; }); }); });
+  (getCRMClients()||[]).forEach(function(c){ var n=String(c.nombreEmpresa||'').trim(); if(n) todos[n]=1; });
+  var ops=Object.keys(todos).sort(function(a,b){ return a.localeCompare(b); }).map(function(n){ return '<option value="'+escHtml(n)+'"></option>'; }).join('');
+  var mm=document.createElement('div'); mm.id='cliDupMan'; mm.className='modal-overlay'; mm.style.zIndex='10000';
+  mm.innerHTML='<div class="modal" style="width:620px;max-width:96vw"><div class="modal-hdr"><span class="modal-title">➕ Unir dos nombres a mano</span>'
+    +'<button class="modal-close" onclick="document.getElementById(\'cliDupMan\').remove()">✕</button></div>'
+    +'<div class="modal-body"><datalist id="cliDupManLista">'+ops+'</datalist>'
+    +'<div style="font-size:calc(11.5px*var(--fs,1));color:var(--text3);margin-bottom:8px">Escriba y elija los dos nombres tal como aparecen en las ventas o en el CRM. En el paso siguiente elige el nombre oficial. No se borra ninguna venta.</div>'
+    +'<input id="cliDupMan1" class="form-inp" list="cliDupManLista" style="width:100%;margin-bottom:8px" placeholder="Primer nombre">'
+    +'<input id="cliDupMan2" class="form-inp" list="cliDupManLista" style="width:100%" placeholder="Segundo nombre"></div>'
+    +'<div class="modal-footer"><button class="modal-btn cancel" onclick="document.getElementById(\'cliDupMan\').remove()">Cancelar</button>'
+    +'<button class="modal-btn" style="background:var(--blue);color:#fff;font-weight:800" onclick="cliDupManualSeguir()">Seguir…</button></div></div>';
+  document.body.appendChild(mm);
+}
+function cliDupManualSeguir(){
+  var a=String((document.getElementById('cliDupMan1')||{}).value||'').trim(), b=String((document.getElementById('cliDupMan2')||{}).value||'').trim();
+  if(!a||!b){ toast('Elija los dos nombres'); return; }
+  var ka=_cliKey(a), kb=_cliKey(b); if(!ka||!kb){ toast('Nombre no válido'); return; }
+  var alias=window._cliAlias||{};
+  var idA=alias[ka]?_cliKey(alias[ka]):ka, idB=alias[kb]?_cliKey(alias[kb]):kb;
+  if(idA===idB){ toast('Esos dos nombres ya son el mismo cliente'); return; }
+  var gs=_cliScan(); window._cliDup.grupos=gs;
+  // claves de cada identidad (incluye las variantes ya unificadas con cada uno)
+  var keysDe=function(id){ var ks={}; ks[id]=1; Object.keys(alias).forEach(function(k){ if(_cliKey(alias[k])===id) ks[k]=1; }); return Object.keys(ks); };
+  var keys=keysDe(idA).concat(keysDe(idB));
+  var nombres={}, crm=[];
+  getUsers().forEach(function(u){ var vd=getVentasData(u.id)||{}; Object.keys(vd).forEach(function(mk){ ((vd[mk]&&vd[mk].ventas)||[]).forEach(function(v){
+    var raw=String(v.cliente||'').trim(); if(keys.indexOf(_cliKey(raw))<0) return;
+    var o=nombres[raw]||(nombres[raw]={nombre:raw,ventas:0,subtotal:0,credPend:0,credSaldo:0,usuarios:{}});
+    o.ventas++; o.subtotal+=Number(v.subtotal)||0; o.usuarios[u.nombre||u.id]=1;
+  }); }); });
+  (getCRMClients()||[]).forEach(function(c){ var raw=String(c.nombreEmpresa||'').trim(); if(keys.indexOf(_cliKey(raw))<0) return; crm.push(c); if(!nombres[raw]) nombres[raw]={nombre:raw,ventas:0,subtotal:0,credPend:0,credSaldo:0,usuarios:{}}; });
+  var ns=Object.keys(nombres).map(function(r){ return nombres[r]; }).sort(function(x,y){ return y.ventas-x.ventas; });
+  if(ns.length<2&&crm.length<2){ toast('No se encontraron esos nombres'); return; }
+  gs.push({key:keys[0], keys:keys, tipo:'manual', nombres:ns, crm:crm, alias:'', ventas:0, subtotal:0, saldo:0});
+  var m=document.getElementById('cliDupMan'); if(m) m.remove();
+  cliDupUnificar(gs.length-1);
 }
 function cliDupUnificar(i){
   var g=(window._cliDup.grupos||[])[i]; if(!g) return;
@@ -18837,29 +19001,36 @@ async function cliDupAplicar(i){
     // 2) Cuentas por cobrar: lo ya registrado bajo cada variante pasa a la clave del nombre oficial
     var offL=oficial.trim().toLowerCase();
     var vistos={};
+    var gKeys=g.keys||[g.key];
+    var actuales={};   // nombres con los que hoy se agrupan (el oficial anterior si alguno ya estaba unificado)
     getUsers().forEach(function(u){
       var vd=getVentasData(u.id)||{};
       Object.keys(vd).forEach(function(mk){
         ((vd[mk]&&vd[mk].ventas)||[]).forEach(function(v){
-          if(_cliKey(v.cliente)!==g.key) return;
+          if(gKeys.indexOf(_cliKey(v.cliente))<0) return;
+          var raw=String(v.cliente||'').trim().toLowerCase(), cur=_cliCanon(v.cliente).toLowerCase();
+          actuales[raw]=1; actuales[cur]=1;
           if(typeof _cxcFacturaVacia==='function'&&_cxcFacturaVacia(v.factura)) return;
-          var raw=String(v.cliente||'').trim().toLowerCase();
-          var kOld='F::'+String(v.factura).trim().toLowerCase()+'::'+raw;
           var kNew='F::'+String(v.factura).trim().toLowerCase()+'::'+offL;
-          if(kOld===kNew||vistos[kOld]) return; vistos[kOld]=1;
-          var ov=_cxcOv();
-          if(ov[kOld]){
-            var viejo=ov[kOld], nuevo=ov[kNew]||{};
-            var patch=Object.assign({}, viejo, nuevo, {abonos:_cliUnirAbonos(viejo.abonos, nuevo.abonos)});
-            delete patch.__key;
-            _cxcSetOv(kNew, patch); resumen.cxcMovidos++;
-          }
+          [raw, cur].forEach(function(nm){
+            var kOld='F::'+String(v.factura).trim().toLowerCase()+'::'+nm;
+            if(kOld===kNew||vistos[kOld]) return; vistos[kOld]=1;
+            var ov=_cxcOv();
+            if(ov[kOld]){
+              var viejo=ov[kOld], nuevo=ov[kNew]||{};
+              var patch=Object.assign({}, viejo, nuevo, {abonos:_cliUnirAbonos(viejo.abonos, nuevo.abonos)});
+              delete patch.__key;
+              _cxcSetOv(kNew, patch); resumen.cxcMovidos++;
+            }
+          });
         });
       });
     });
     // 3) Abonos por cliente (clave: nombre en minúscula)
     window._abonosCache=window._abonosCache||{};
-    g.nombres.forEach(function(n){
+    g.nombres.forEach(function(n){ actuales[n.nombre.trim().toLowerCase()]=1; });
+    if(g.alias) actuales[String(g.alias).trim().toLowerCase()]=1;
+    Object.keys(actuales).map(function(x){ return {nombre:x}; }).forEach(function(n){
       var kv=n.nombre.trim().toLowerCase();
       if(kv===offL) return;
       var lst=window._abonosCache[kv];
@@ -18871,7 +19042,8 @@ async function cliDupAplicar(i){
     });
     // 4) La equivalencia y el registro de lo hecho
     window._cliAlias=window._cliAlias||{};
-    window._cliAlias[g.key]=oficial;
+    gKeys.forEach(function(k){ window._cliAlias[k]=oficial; });
+    var kOf=_cliKey(oficial); if(kOf&&gKeys.indexOf(kOf)<0&&!window._cliAlias[kOf]) window._cliAlias[kOf]=oficial;
     _cliAliasGuardar();
     try{
       var logKey='cli_merge_log';
@@ -19307,7 +19479,7 @@ function _cxcHTML(){
     +'<div style="display:flex;gap:6px;margin-bottom:12px;border-bottom:2px solid var(--border);padding-bottom:0">'
     +'<button class="cxc-subtab on" data-sub="pend" onclick="cxcSwitchSub(\'pend\',this)" style="padding:9px 18px;border:none;background:none;font-family:Barlow,sans-serif;font-size:calc(13px*var(--fs,1));font-weight:800;color:var(--text2);cursor:pointer;border-bottom:3px solid transparent">⏳ Créditos pendientes de cobro</button>'
     +'<button class="cxc-subtab" data-sub="cobr" onclick="cxcSwitchSub(\'cobr\',this)" style="padding:9px 18px;border:none;background:none;font-family:Barlow,sans-serif;font-size:calc(13px*var(--fs,1));font-weight:800;color:var(--text2);cursor:pointer;border-bottom:3px solid transparent">✅ Créditos cobrados</button>'
-    +((SESSION&&SESSION.rol==='superadmin')?'<button onclick="abrirClientesDuplicados()" title="Nombres de clientes que solo cambian en mayúsculas, puntos o acentos" style="margin-left:auto;align-self:center;padding:6px 12px;border:1.5px solid var(--border2);border-radius:8px;background:var(--surface);cursor:pointer;font-family:Barlow,sans-serif;font-size:calc(11.5px*var(--fs,1));font-weight:800">👥 Clientes repetidos</button>':'')
+    +((SESSION&&SESSION.rol==='superadmin')?'<button onclick="abrirClientesDuplicados()" title="Nombres de clientes repetidos o parecidos (mayúsculas, puntos, S.A., o casi iguales)" style="margin-left:auto;align-self:center;padding:6px 12px;border:1.5px solid var(--border2);border-radius:8px;background:var(--surface);cursor:pointer;font-family:Barlow,sans-serif;font-size:calc(11.5px*var(--fs,1));font-weight:800">👥 Clientes repetidos</button>':'')
     +'</div>'
     +'<div id="cxc-readonly-note" style="display:none;background:rgba(217,119,6,.08);border:1px solid rgba(217,119,6,.3);border-radius:8px;padding:8px 14px;margin-bottom:12px;font-size:calc(12px*var(--fs,1));color:var(--amber);font-weight:700">👁 Modo consulta — puede filtrar las tablas y generar informes en PDF y Excel. Solo el superadmin puede registrar abonos, marcar cobros o editar datos.</div>'
     +'<div id="cxc-sub-pend">'
@@ -24842,6 +25014,7 @@ function saveCRMDynClient(editId){
   }
   var errEl=document.getElementById('cdyn-contact-err');
   if(!contactos.length){if(errEl)errEl.style.display='block';toast('Se requiere al menos un contacto');return;}
+  if(!editId&&!_cliConfirmarNuevo(nombre, cedula)){ toast('No se creó el cliente'); return; }
   var clients=getCRMClients();
   var reg={id:editId||('cli'+Date.now()),nombreEmpresa:nombre,cedula:cedula,tipoCedula:tipoCed,
     tipoCliente:tipo,tipoClienteOtro:tipo==='otro'?tipoOtro:'',direccion:dir,contactos:contactos,
@@ -24918,6 +25091,36 @@ function onCRMRolChange(sel,idx){
   if(wrap) wrap.style.display=sel.value==='Otro'?'block':'none';
 }
 
+// ── Aviso al crear un cliente parecido a uno que ya existe (Kia 29-dic-2026) ──
+// Busca en el CRM y en los nombres usados en las ventas: mismo nombre con otra forma de escribirlo, nombre parecido o misma cédula.
+function _cliSimilares(nombre, cedula, excluirId){
+  var out=[], vistos={}, k=_cliKey(nombre), ced=String(cedula||'').replace(/\D/g,'');
+  var probar=function(otro, donde){
+    var n=String(otro||'').trim(); if(!n) return '';
+    if(vistos[n.toLowerCase()]) return ''; 
+    var m=(k&&_cliKey(n)===k)?'es el mismo nombre escrito de otra forma':_cliParecido(nombre,n);
+    if(m){ vistos[n.toLowerCase()]=1; out.push({nombre:n, donde:donde, motivo:m}); }
+    return m;
+  };
+  (getCRMClients()||[]).forEach(function(c){
+    if(excluirId&&c.id===excluirId) return;
+    var cc=String(c.cedula||'').replace(/\D/g,'');
+    if(ced.length>=9&&cc===ced&&!vistos[String(c.nombreEmpresa||'').trim().toLowerCase()]){ vistos[String(c.nombreEmpresa||'').trim().toLowerCase()]=1; out.push({nombre:c.nombreEmpresa, donde:'CRM', motivo:'tiene la misma cédula ('+cedula+')'}); return; }
+    probar(c.nombreEmpresa,'CRM');
+  });
+  try{
+    getUsers().forEach(function(u){ var vd=getVentasData(u.id)||{}; Object.keys(vd).forEach(function(mk){ ((vd[mk]&&vd[mk].ventas)||[]).forEach(function(v){ if(out.length<8) probar(v.cliente,'ventas'); }); }); });
+  }catch(e){}
+  return out.slice(0,8);
+}
+// true = se puede crear. Si hay parecidos, pregunta; solo crea si el usuario confirma que es un cliente DIFERENTE.
+function _cliConfirmarNuevo(nombre, cedula){
+  var L=_cliSimilares(nombre, cedula);
+  if(!L.length) return true;
+  return confirm('⚠ Ya existe un cliente muy parecido a «'+nombre+'»:\n\n'
+    +L.map(function(x){ return '• '+x.nombre+'  ('+(x.donde==='CRM'?'en el CRM':'usado en ventas')+': '+x.motivo+')'; }).join('\n')
+    +'\n\n¿Es realmente un cliente DIFERENTE?\n\nAceptar = sí, es otro cliente: crearlo.\nCancelar = no crearlo (use el que ya existe).');
+}
 function saveCRMClient(){
   var nombre=document.getElementById('crm-nombre-empresa').value.trim();
   var tipo=document.getElementById('crm-tipo-cliente').value;
@@ -24992,6 +25195,7 @@ function saveCRMClient(){
     if(dupCliente){
       toast('⚠ Ya existe un cliente similar: "'+dupCliente.nombreEmpresa+'" — verifique antes de duplicar'); return;
     }
+    if(!_cliConfirmarNuevo(nombre, reg.cedula)){ toast('No se creó el cliente'); return; }
     clients.push(reg);
     // Try to link unmatched ventas
     tryMatchClientVentas(reg);

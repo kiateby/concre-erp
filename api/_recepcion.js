@@ -113,6 +113,9 @@ function procesarPendiente(cred, o) {
     NumCuenta: String(cred.cuenta), Numcuenta: String(cred.cuenta), UsuarioLogin: String(cred.usuario), ClaveLogin: String(cred.clave),
     AccionAceptacion: accion, DetalleAceptacion: String(o.detalle || '').slice(0, 160),
     NumRegistro: o.idRegistro, ClaveDocumento: String(o.clave || '').replace(/\D/g, ''),
+    // Cómo se trata el IVA (29-dic-2026): igual que en ProcesaDocumentoDirecto, para que la aceptación de una factura
+    // que GTI ya tenía cargada lleve el mismo «Genera crédito IVA» que decidió finanzas.
+    ...(o.condImpuesto ? { CondImpuesto: Number(o.condImpuesto) } : {}),
   } });
 }
 

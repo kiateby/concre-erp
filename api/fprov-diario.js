@@ -3,6 +3,7 @@
 //
 //   GET|POST /api/fprov-diario?llave=…          (el reloj externo, 7:00 am y 3:00 pm de Costa Rica)
 //   POST     /api/fprov-diario {accion:'correr'}  (superadmin, botón «Correr ahora»)
+//   Ambas corridas (correr y recibir) pasan al final los correos ya tramitados a «Facturas tramitadas AAAA» (29-dic-2026).
 //        → por cada empresa activa:
 //          1. copia a Drive los archivos de las FEC aceptadas (XML, respuesta de Hacienda y PDF)
 //          2. manda a imprimir el PDF de cada FEC aceptada (una sola vez) al correo de la impresora Epson
@@ -373,6 +374,8 @@ async function handler(req, res) {
       if (!esReloj && ses.erp_rol !== 'superadmin') return res.status(403).json({ ok: false, error: 'Solo el superadmin.' });
       const todo = await correrTodo();
       if (process.env.FPROV_ACEPTAR_AUTO === '1') { try { todo.aceptacion = await A.correr({}); } catch (e) { todo.aceptacion = { errores: [String(e.message || e).slice(0, 200)] }; } }
+      // Correos ya tramitados → carpeta «Facturas tramitadas AAAA» (Kia 29-dic-2026). Nunca frena lo demás.
+      try { todo.correos_tramitados = await R.archivarTramitadas({}); } catch (e) { todo.correos_tramitados = { errores: [String(e.message || e).slice(0, 200)] }; }
       return res.status(200).json(todo);
     }
     if (accion === 'recibir') {   // Etapa D: lee el correo de factura@ y registra las facturas electrónicas recibidas
@@ -382,7 +385,11 @@ async function handler(req, res) {
         // Aceptación automática (decisión de Kia 7-dic): solo si FPROV_ACEPTAR_AUTO = 1 en Vercel. Antes de eso, solo con el botón del superadmin.
         let aceptacion = null;
         if (process.env.FPROV_ACEPTAR_AUTO === '1') { try { aceptacion = await A.correr({}); } catch (e) { aceptacion = { errores: [String(e.message || e).slice(0, 200)] }; } }
-        return res.status(200).json({ ok: !r.falta || r.revisados > 0, resultado: r, aceptacion, falta: r.falta || null });
+        // Correos ya tramitados → carpeta «Facturas tramitadas AAAA» (Kia 29-dic-2026). Nunca frena lo demás.
+        let tramitados = null;
+        try { tramitados = await R.archivarTramitadas({}); } catch (e) { tramitados = { errores: [String(e.message || e).slice(0, 200)] }; }
+        try { if (tramitados) await G.sbPatch('fprov_correo_estado', 'id=eq.principal', { resumen: Object.assign({}, r, { tramitados }) }); } catch (e) { /* solo informativo */ }
+        return res.status(200).json({ ok: !r.falta || r.revisados > 0, resultado: r, aceptacion, tramitados, falta: r.falta || null });
       }
       catch (e) { return res.status(200).json({ ok: false, error: String(e.message || e), falta: e.falta || null }); }
     }
