@@ -2042,7 +2042,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261229120000';
+var APP_BUILD='20261229140000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -18760,6 +18760,7 @@ function cliDupPintar(){
   var body=document.getElementById('cliDup-body'); if(!body) return;
   var gs=_cliScan(); window._cliDup.grupos=gs;
   var pend=gs.filter(function(g){ return !g.alias; }).length;
+  window._cliDupPend=pend; window._cliDupPendEn=Date.now(); try{ _cliDupContador(); }catch(e){}
   var cu=document.getElementById('cliDup-cuenta');
   if(cu) cu.textContent=gs.length+' grupo(s) · '+pend+' por decidir · '+(gs.length-pend)+' ya unificado(s)';
   if(!gs.length){ body.innerHTML='<div style="padding:18px;text-align:center;color:var(--text3)">No se encontraron nombres repetidos. 👍</div>'; return; }
@@ -19589,6 +19590,7 @@ function renderCXCTab(){
     if(CXC_SUBTAB==='pend'){ renderCXCPendientes(); renderCXCSaldosCliente(); }
     else { renderCXCCobradas(); }
   }catch(e){ console.error('renderCXCTab:',e); }
+  try{ _cliDupContador(); }catch(e){}
 }
 
 // ── TABLA 1: Créditos pendientes de cobro ──
@@ -24757,6 +24759,7 @@ function renderCRMInactiveAlert(){
 // ── Directory ──
 function renderCRMDirectory(){
   try{ var _bd=document.getElementById('crm-dup-btn'); if(_bd) _bd.style.display=(SESSION&&SESSION.rol==='superadmin')?'':'none'; }catch(e){}
+  try{ _cliDupContador(); }catch(e){}
   var tbody=document.getElementById('crm-directory-tbody'); if(!tbody) return;
   var clients=getCRMClients();
   var search=(document.getElementById('crm-search')||{}).value||'';
@@ -25014,7 +25017,7 @@ function saveCRMDynClient(editId){
   }
   var errEl=document.getElementById('cdyn-contact-err');
   if(!contactos.length){if(errEl)errEl.style.display='block';toast('Se requiere al menos un contacto');return;}
-  if(!editId&&!_cliConfirmarNuevo(nombre, cedula)){ toast('No se creó el cliente'); return; }
+  if(!editId&&!_cliConfirmarNuevo(nombre, cedula, function(){ saveCRMDynClient(editId); })) return;
   var clients=getCRMClients();
   var reg={id:editId||('cli'+Date.now()),nombreEmpresa:nombre,cedula:cedula,tipoCedula:tipoCed,
     tipoCliente:tipo,tipoClienteOtro:tipo==='otro'?tipoOtro:'',direccion:dir,contactos:contactos,
@@ -25113,13 +25116,66 @@ function _cliSimilares(nombre, cedula, excluirId){
   }catch(e){}
   return out.slice(0,8);
 }
-// true = se puede crear. Si hay parecidos, pregunta; solo crea si el usuario confirma que es un cliente DIFERENTE.
-function _cliConfirmarNuevo(nombre, cedula){
+// true = se puede crear ya. Si hay parecidos, abre una ventana y devuelve false: solo se crea si el usuario pulsa
+// «Es otro cliente: crearlo» (entonces se vuelve a llamar a reintentar). Si se está creando desde una venta, cada cliente
+// del CRM parecido trae «Usar este en la venta» (29-dic-2026: los colaboradores solo ven en el buscador sus propios
+// clientes; por eso creaban de nuevo un cliente que ya existía con otro colaborador).
+function _cliConfirmarNuevo(nombre, cedula, reintentar){
+  var firma=_cliKey(nombre)+'|'+String(cedula||'').replace(/\D/g,'');
+  if(window._cliForzarNuevo===firma){ window._cliForzarNuevo=null; return true; }
   var L=_cliSimilares(nombre, cedula);
   if(!L.length) return true;
-  return confirm('⚠ Ya existe un cliente muy parecido a «'+nombre+'»:\n\n'
-    +L.map(function(x){ return '• '+x.nombre+'  ('+(x.donde==='CRM'?'en el CRM':'usado en ventas')+': '+x.motivo+')'; }).join('\n')
-    +'\n\n¿Es realmente un cliente DIFERENTE?\n\nAceptar = sí, es otro cliente: crearlo.\nCancelar = no crearlo (use el que ya existe).');
+  var enVenta=(window._crmAfterSave==='venta'||window._crmAfterSave==='adminVenta')&&typeof window._crmPickerCallback==='function';
+  var crm=getCRMClients()||[];
+  window._cliAvisoReintentar=function(){ window._cliForzarNuevo=firma; _cliAvisoCerrar(); if(typeof reintentar==='function') reintentar(); };
+  var filas=L.map(function(x){
+    var c=x.donde==='CRM'?crm.find(function(cc){ return String(cc.nombreEmpresa||'').trim()===String(x.nombre).trim(); }):null;
+    return '<div style="border:1px solid var(--border);border-radius:8px;padding:8px 12px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">'
+      +'<div><b>'+escHtml(x.nombre)+'</b><div style="font-size:calc(11px*var(--fs,1));color:var(--text3)">'+(x.donde==='CRM'?'En el CRM':'Usado en ventas')+(c&&c.cedula?' · cédula '+escHtml(c.cedula):'')+' · '+escHtml(x.motivo)+'</div></div>'
+      +(enVenta&&c?'<button class="modal-btn" style="background:var(--blue);color:#fff;font-weight:800;padding:5px 12px" onclick="_cliUsarEnVenta(\''+escHtml(c.id)+'\')">Usar este en la venta</button>':'')
+      +'</div>';
+  }).join('');
+  var ex=document.getElementById('cliAvisoNuevo'); if(ex) ex.remove();
+  var m=document.createElement('div'); m.id='cliAvisoNuevo'; m.className='modal-overlay'; m.style.zIndex='30000';
+  m.innerHTML='<div class="modal" style="width:620px;max-width:96vw"><div class="modal-hdr"><span class="modal-title">⚠ Este cliente parece que ya existe</span>'
+    +'<button class="modal-close" onclick="_cliAvisoCerrar()">✕</button></div>'
+    +'<div class="modal-body"><div style="margin-bottom:10px">Usted quiere crear <b>«'+escHtml(nombre)+'»</b>, pero ya existe uno muy parecido:</div>'+filas
+    +'<div style="font-size:calc(11.5px*var(--fs,1));color:var(--text3);margin-top:8px">Crear el mismo cliente dos veces separa sus facturas y saldos en Cuentas por cobrar. '
+    +(enVenta?'Si es el mismo, pulse «Usar este en la venta».':'Si es el mismo, cancele y use el que ya existe.')+' Solo si de verdad es otro cliente, pulse «Es otro cliente: crearlo».</div></div>'
+    +'<div class="modal-footer"><button class="modal-btn cancel" onclick="_cliAvisoCerrar()">Cancelar (no crear)</button>'
+    +'<button class="modal-btn" style="font-weight:800" onclick="window._cliAvisoReintentar()">Es otro cliente: crearlo</button></div></div>';
+  document.body.appendChild(m);
+  return false;
+}
+function _cliAvisoCerrar(){ var m=document.getElementById('cliAvisoNuevo'); if(m) m.remove(); }
+// Usa en la venta el cliente del CRM que ya existía (en vez de crear uno nuevo)
+function _cliUsarEnVenta(clienteId){
+  var cl=(getCRMClients()||[]).find(function(c){ return c.id===clienteId; }); if(!cl) return;
+  var ct=(cl.contactos&&cl.contactos[0])||{};
+  var cb=window._crmPickerCallback;
+  _cliAvisoCerrar();
+  var d=document.getElementById('crmDynModal'); if(d) d.remove();
+  try{ closeCRMClientModal(); }catch(e){}
+  window._crmAfterSave=null;
+  if(typeof cb==='function') cb({clienteId:cl.id, contactoId:ct.id||'', nombreEmpresa:cl.nombreEmpresa, contactoNombre:ct.nombre||'', displayName:cl.nombreEmpresa+(ct.nombre?' / '+ct.nombre:'')});
+  toast('✓ Se usó el cliente que ya existía: '+cl.nombreEmpresa);
+}
+// Contador del botón «👥 Clientes repetidos»: cuántos grupos quedan por decidir (solo superadmin; se recalcula cada 2 min)
+function _cliDupContador(forzar){
+  if(!SESSION||SESSION.rol!=='superadmin') return;
+  var pintar=function(){
+    var n=window._cliDupPend;
+    document.querySelectorAll('button[onclick="abrirClientesDuplicados()"]').forEach(function(b){
+      b.textContent='👥 Clientes repetidos'+(n>0?' · '+n+' por decidir':'');
+      b.style.color=n>0?'#b45309':''; b.style.borderColor=n>0?'#f59e0b':'';
+    });
+  };
+  if(!forzar&&window._cliDupPendEn&&Date.now()-window._cliDupPendEn<120000){ pintar(); return; }
+  clearTimeout(window._cliDupPendT);
+  window._cliDupPendT=setTimeout(function(){
+    try{ window._cliDupPend=_cliScan().filter(function(g){ return !g.alias; }).length; window._cliDupPendEn=Date.now(); }catch(e){ return; }
+    pintar();
+  },400);
 }
 function saveCRMClient(){
   var nombre=document.getElementById('crm-nombre-empresa').value.trim();
@@ -25195,7 +25251,7 @@ function saveCRMClient(){
     if(dupCliente){
       toast('⚠ Ya existe un cliente similar: "'+dupCliente.nombreEmpresa+'" — verifique antes de duplicar'); return;
     }
-    if(!_cliConfirmarNuevo(nombre, reg.cedula)){ toast('No se creó el cliente'); return; }
+    if(!_cliConfirmarNuevo(nombre, reg.cedula, function(){ saveCRMClient(); })) return;
     clients.push(reg);
     // Try to link unmatched ventas
     tryMatchClientVentas(reg);
