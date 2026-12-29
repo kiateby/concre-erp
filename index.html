@@ -2042,7 +2042,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261229150000';
+var APP_BUILD='20261229170000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -4432,8 +4432,50 @@ var PLV = (function () {
   }
 
   // 3 ── grupos por trazo y largo parecido (±12 %); sin el marco, la franja del cajetín ni el contorno de la losa
+  // Junta dibujada con DOS rayas paralelas pegadas (p. ej. a 2 pt = 7 cm a 1:100): es UNA junta (CCSS, 29-dic-2026).
+  // Se emparejan de a dos (la más cercana, ≤ 3,5 pt, mismo trazo, casi el mismo tramo); tres o más seguidas (un rayado) no se tocan.
+  function unirDobles(runs) {
+    var porK = {}, quitar = [];
+    runs.forEach(function (r) { if (r.cadena || claro(r.pen)) return; var k = r.o + '|' + r.pen; (porK[k] = porK[k] || []).push(r); });
+    Object.keys(porK).forEach(function (k) {
+      var L = porK[k].sort(function (x, y) { return x.p - y.p || x.a - y.a; });
+      function ov(x, y) { return Math.min(x.b, y.b) - Math.max(x.a, y.a); }
+      function par(x, y) { var lx = x.b - x.a, ly = y.b - y.a; return y.p - x.p > 0.3 && y.p - x.p <= 3.5 && ov(x, y) >= 0.8 * Math.min(lx, ly) && Math.abs(lx - ly) <= 0.15 * Math.max(lx, ly); }
+      for (var i = 0; i < L.length; i++) {
+        var x = L[i]; if (x.dobleDe || x.esDoble) continue;
+        var j = -1;
+        for (var t = i + 1; t < L.length && L[t].p - x.p <= 3.5; t++) if (!L[t].dobleDe && !L[t].esDoble && par(x, L[t])) { j = t; break; }
+        if (j < 0) continue;
+        var y = L[j];
+        // ¿un rayado? (otra línea igual a la misma distancia por arriba o por abajo): no se empareja
+        var d = y.p - x.p, rayado = L.some(function (z) { return z !== x && z !== y && (Math.abs(z.p - (x.p - d)) < 0.4 || Math.abs(z.p - (y.p + d)) < 0.4) && ov(z, x) >= 0.8 * Math.min(z.b - z.a, x.b - x.a); });
+        if (rayado) continue;
+        x.esDoble = true; y.dobleDe = x; quitar.push(y);
+      }
+    });
+    return runs.filter(function (r) { return !r.dobleDe; });
+  }
+
+  // Ejes del plano: líneas finas que van de lado a lado (todas con el mismo inicio y fin) y sobre las que va dibujada una
+  // línea más gruesa y más corta (la junta). No son juntas: si la IA las elige, se mide la línea gruesa que va encima.
+  function marcarEjes(grupos) {
+    function grosor(pen) { return parseFloat(String(pen).split('|')[0]) || 0; }
+    grupos.forEach(function (g) {
+      if (g.claro || g.n < 3) return;
+      var a0 = g.runs[0][1], b0 = g.runs[0][2];
+      if (!g.runs.every(function (r) { return Math.abs(r[1] - a0) <= 3 && Math.abs(r[2] - b0) <= 3; })) return;
+      var conEncima = 0;
+      g.runs.forEach(function (r) {
+        var hay = grupos.some(function (h) { return h !== g && !h.claro && h.o === g.o && grosor(h.pen) > grosor(g.pen) && h.runs.some(function (q) { return Math.abs(q[0] - r[0]) <= 3 && q[2] - q[1] < (r[2] - r[1]) * 0.95 && Math.min(q[2], r[2]) - Math.max(q[1], r[1]) >= 0.8 * (q[2] - q[1]); }); });
+        if (hay) conEncima++;
+      });
+      if (conEncima >= Math.max(2, 0.5 * g.n)) g.eje = true;
+    });
+  }
+
   function analizar(segs, w, h) {
     var U = unirTramos(segs, w, h), mayor = Math.max(w, h), runs = U.runs;
+    var nAntes = runs.length; runs = unirDobles(runs); var dobles = nAntes - runs.length;
     var margen = 0.03;
     function enMarco(r) {
       var dim = r.o === 'H' ? w : h, otro = r.o === 'H' ? h : w;
@@ -4479,15 +4521,78 @@ var PLV = (function () {
       return { o: g.o, pen: g.pen, n: g.runs.length, totalPt: tot, minPt: mn, maxPt: mx, runs: g.runs, peso: tot * (ds === g.runs.length ? 1 : 0.15) * (claro(g.pen) ? 0.4 : 1) };
     });
     // solo grupos con ≥ 2 líneas o una línea larga (≥ 25 % de la lámina); los 10 de mayor largo total
-    grupos = grupos.filter(function (g) { return g.n >= 2 || g.maxPt >= 0.25 * mayor; }).sort(function (a, b) { return b.peso - a.peso; }).slice(0, 10);
+    // los rayados y ejes de trazo claro no pueden ser juntas: no les quitan lugar a las líneas que sí pueden serlo (CCSS, 29-dic-2026)
+    grupos = grupos.filter(function (g) { return g.n >= 2 || g.maxPt >= 0.25 * mayor; }).sort(function (a, b) { return b.peso - a.peso; });
+    var gOsc = grupos.filter(function (g) { return !claro(g.pen); }).slice(0, 16), gCla = grupos.filter(function (g) { return claro(g.pen) && g.maxPt >= 0.15 * Math.min(w, h); }).slice(0, 4);
+    grupos = gOsc.concat(gCla).sort(function (a, b) { return b.peso - a.peso; });
     var truncado = false;
     grupos = grupos.map(function (g, i) {
       var rs = g.runs.sort(function (a, b) { return a.p - b.p || a.a - b.a; });
       if (rs.length > 90) truncado = true;
       return { id: 'G' + (i + 1), o: g.o, pen: g.pen, claro: claro(g.pen), n: g.n, totalPt: Math.round(g.totalPt * 10) / 10, minPt: r1(g.minPt), maxPt: r1(g.maxPt), ext: g.runs.filter(function (r) { return r.ext; }).length,
+        dobles: g.runs.filter(function (r) { return r.esDoble; }).length,
         runs: rs.slice(0, 90).map(function (r) { return [r1(r.p), r1(r.a), r1(r.b)]; }) };
     });
-    return { w: Math.round(w), h: Math.round(h), grupos: grupos, cadenas: cadenas, contorno: contorno, truncado: truncado };
+    marcarEjes(grupos);
+    return { w: Math.round(w), h: Math.round(h), grupos: grupos, cadenas: cadenas, contorno: contorno, truncado: truncado, dobles: dobles };
+  }
+
+  // ── ZONA DE LA LOSA POR EJES (29-dic-2026) ──
+  // Los rótulos de los ejes (A, B, C… / 1, 2, 3…) vienen como texto dentro de las burbujas: dan la posición de cada eje en el dibujo.
+  // Con los ejes de la losa («A-E / 1-7») se sabe qué parte del dibujo es esa losa: las líneas de otra zona (un entrepiso de viguetas al lado)
+  // no se cuentan como juntas. tc = page.getTextContent(), vp = viewport a escala 1.
+  function ejesDeTexto(tc, vp) {
+    var W = vp.width, H = vp.height, L = [];
+    ((tc && tc.items) || []).forEach(function (it) {
+      var t = String(it.str || '').trim(); if (!/^([A-Z]{1,2}|\d{1,2})'?$/.test(t)) return;
+      var tr = it.transform, q = vp.convertToViewportPoint(tr[4], tr[5]), fs = Math.hypot(tr[2], tr[3]) || it.height || 8;
+      var cx = q[0] + (it.width || fs * 0.6) / 2, cy = q[1] - fs * 0.35;
+      if (cx < 0.04 * W || cx > 0.96 * W || cy < 0.04 * H || cy > 0.96 * H) return;
+      L.push({ t: t.replace("'", ''), let: /[A-Z]/.test(t), cx: cx, cy: cy, fs: Math.round(fs * 2) / 2 });
+    });
+    var out = { x: {}, y: {} }, acc = { x: {}, y: {} };
+    // rótulos alineados (misma fila o columna), del mismo tamaño y tipo, ≥ 3 distintos y en ORDEN (A, B, C… o 1, 2, 3… a lo largo de la fila).
+    // Se queda la fila con más ejes; otras filas solo si dicen lo mismo (la fila de arriba y la de abajo). Así no se confunden con burbujas de detalles.
+    function orden(t) { return /^\d+$/.test(t) ? Number(t) : t.split('').reduce(function (s, c) { return s * 27 + (c.charCodeAt(0) - 64); }, 0); }
+    function filas(coord, otra, eje) {
+      var cands = [], usados = {};
+      L.forEach(function (a, i) {
+        if (usados[i]) return;
+        var grp = L.filter(function (b) { return b.let === a.let && b.fs === a.fs && Math.abs(b[coord] - a[coord]) <= 4; });
+        grp.forEach(function (b) { usados[L.indexOf(b)] = 1; });
+        var porT = {}; grp.forEach(function (b) { if (porT[b.t] == null) porT[b.t] = b[otra]; });
+        var ts = Object.keys(porT); if (ts.length < 3) return;
+        var srt = ts.slice().sort(function (p, q) { return porT[p] - porT[q]; }), o = srt.map(orden), sube = true, baja = true;
+        for (var k = 1; k < o.length; k++) { if (o[k] <= o[k - 1]) sube = false; if (o[k] >= o[k - 1]) baja = false; }
+        if (!sube && !baja) return;
+        cands.push(porT);
+      });
+      if (!cands.length) return;
+      cands.sort(function (p, q) { return Object.keys(q).length - Object.keys(p).length; });
+      var best = cands[0];
+      Object.keys(best).forEach(function (t) { acc[eje][t] = [best[t]]; });
+      cands.slice(1).forEach(function (c) { var com = Object.keys(c).filter(function (t) { return best[t] != null; }); if (com.length >= 2 && com.every(function (t) { return Math.abs(c[t] - best[t]) <= 4; })) Object.keys(c).forEach(function (t) { (acc[eje][t] = acc[eje][t] || []).push(c[t]); }); });
+    }
+    filas('cy', 'cx', 'x');   // una fila de burbujas da la posición X de cada eje vertical
+    filas('cx', 'cy', 'y');   // una columna de burbujas da la posición Y de cada eje horizontal
+    ['x', 'y'].forEach(function (e) { Object.keys(acc[e]).forEach(function (k) { var v = acc[e][k].sort(function (a, b) { return a - b; }); out[e][k] = Math.round(v[Math.floor(v.length / 2)] * 10) / 10; }); });
+    return (Object.keys(out.x).length >= 2 || Object.keys(out.y).length >= 2) ? out : null;
+  }
+  // «A-E / 1-7» → límites en puntos del dibujo; cada lado llega hasta el eje vecino de afuera (la losa puede tener volados), o sin límite si no hay
+  function zonaEjes(rot, ejes) {
+    if (!rot || !ejes) return null;
+    var z = {}, rx = /([A-Z]{1,2}|\d{1,2})'?\s*(?:-|–|a|al|hasta)\s*([A-Z]{1,2}|\d{1,2})'?/gi, m;
+    var txt = String(ejes).toUpperCase().replace(/EJES?\s*/g, '');
+    while ((m = rx.exec(txt))) {
+      var a = m[1], b = m[2];
+      ['x', 'y'].forEach(function (e) {
+        if (z[e] || rot[e][a] == null || rot[e][b] == null) return;
+        var p0 = Math.min(rot[e][a], rot[e][b]), p1 = Math.max(rot[e][a], rot[e][b]), todos = Object.keys(rot[e]).map(function (k) { return rot[e][k]; });
+        var antes = todos.filter(function (v) { return v < p0 - 3; }), despues = todos.filter(function (v) { return v > p1 + 3; });
+        z[e] = { lo: antes.length ? Math.max.apply(null, antes) + 2 : -Infinity, hi: despues.length ? Math.min.apply(null, despues) - 2 : Infinity, txt: a + '-' + b };
+      });
+    }
+    return (z.x || z.y) ? z : null;
   }
 
   // ¿vale la pena mandar la imagen con las líneas marcadas? (hay algo que parece una planta con líneas repetidas)
@@ -4531,6 +4636,18 @@ var PLV = (function () {
     var cs = {}; (cotas || []).forEach(function (c) { c = Number(c); if (c >= 0.5 && c <= 120) cs[Math.round(c * 100)] = c; });
     var cv = Object.keys(cs).map(function (k) { return cs[k]; });
     if (!vec || !vec.grupos || cv.length < 1) return null;
+    // 1º los EJES (líneas de lado a lado bajo las juntas): sus separaciones son las cotas entre ejes. Si la escala impresa las
+    //    reproduce, es la buena aunque otras líneas (viguetas, rayados) «calcen» más veces con otra escala (CCSS nivel 2, 29-dic-2026)
+    var sepEje = [];
+    vec.grupos.forEach(function (g) { if (!g.eje) return; var ps = g.runs.map(function (r) { return r[0]; }).sort(function (a, b) { return a - b; }); for (var i = 1; i < ps.length; i++) if (ps[i] - ps[i - 1] > 8) sepEje.push(ps[i] - ps[i - 1]); });
+    if (sepEje.length >= 3) {
+      var mejorEje = null;
+      (kImpresas || []).forEach(function (ki) {
+        var h = sepEje.filter(function (d) { var m = d * ki.k / 1000; return cv.some(function (c) { return Math.abs(m - c) / c <= 0.012; }); }).length;
+        if (!mejorEje || h > mejorEje.h) mejorEje = { k: ki.k, escala: ki.escala, h: h };
+      });
+      if (mejorEje && mejorEje.h >= 3 && mejorEje.h >= 0.6 * sepEje.length) return { mmPorPt: mejorEje.k, fuente: 'cotas-dibujo', coinciden: mejorEje.h, de: sepEje.length, cotasUsadas: 0, impresaConfirmada: mejorEje.escala, porEjes: true };
+    }
     var pos = { H: [], V: [] };
     var minL = 0.15 * Math.min(vec.w || 1e9, vec.h || 1e9);   // solo líneas largas (ejes y juntas): se ignoran sombreados, textos y símbolos
     vec.grupos.forEach(function (g) { if (g.maxPt < minL) return; g.runs.forEach(function (r) { if (r[2] - r[1] >= minL) pos[g.o].push(r[0]); }); });
@@ -4555,6 +4672,8 @@ var PLV = (function () {
     var base = [0.88, 0.92, 0.95, 1.05, 1.08, 1.12].reduce(function (t, f) { return t + puntaje(mejor.k * f).hit; }, 0) / 6;
     var imp = null;   // las escalas impresas en la lámina (puede haber varias: planta 1:150, detalles 1:20…): cuál de ellas concuerda con las cotas
     (kImpresas || []).forEach(function (ki) { var r = puntaje(ki.k); if (!imp || r.hit > imp.hit) imp = { k: ki.k, escala: ki.escala, hit: r.hit, nu: r.nu }; });
+    // ¿la impresa calza por algo más que el azar? (con la escala corrida ±5-12 % se compara cuántas calzan igual)
+    if (imp) imp.base = [0.88, 0.92, 0.95, 1.05, 1.08, 1.12].reduce(function (t, f) { return t + puntaje(imp.k * f).hit; }, 0) / 6;
     if (mejor.hit < 8 || (mejor.nu < 2 && mejor.hit < 12) || mejor.hit < 2.5 * base + 2) return imp && imp.hit >= 6 ? { mmPorPt: imp.k, fuente: 'cotas-dibujo', coinciden: imp.hit, de: sep.length, cotasUsadas: imp.nu, impresaConfirmada: imp.escala } : null;
     return { mmPorPt: mejor.k, fuente: 'cotas-dibujo', coinciden: mejor.hit, de: sep.length, cotasUsadas: mejor.nu, impresa: imp };
   }
@@ -4576,11 +4695,14 @@ var PLV = (function () {
     }
     var es = (escalasImpresas || []).map(Number).filter(function (n, i, a) { return n > 0 && a.indexOf(n) === i; }), ec = escalaPorCotas(vec, cotas, es.map(function (x) { return { k: PT_MM * x, escala: x }; }));
     if (ec && ec.impresaConfirmada) {   // una de las escalas impresas concuerda con las cotas del dibujo → confirmada
-      return { mmPorPt: ec.mmPorPt, fuente: 'cota', concuerdan: ec.coinciden, total: ec.de, origen: 'la escala impresa 1:' + ec.impresaConfirmada + ' concuerda con las cotas del plano' };
+      return { mmPorPt: ec.mmPorPt, fuente: 'cota', concuerdan: ec.coinciden, total: ec.de, origen: 'la escala impresa 1:' + ec.impresaConfirmada + ' concuerda con las cotas ' + (ec.porEjes ? 'entre ejes' : 'del plano') };
     }
     if (ec) {
       var im = ec.impresa;
-      if (im && im.hit >= 6 && im.hit >= 0.6 * ec.coinciden) return { mmPorPt: im.k, fuente: 'cota', concuerdan: im.hit, total: ec.de, origen: 'la escala impresa 1:' + im.escala + ' concuerda con las cotas del plano' };
+      // la escala que el diseñador imprimió manda cuando las cotas la confirman (≥ 6 separaciones con ≥ 2 cotas distintas):
+      // con ejes de 6,00 y 7,50 m otra escala «calza» por casualidad (CCSS nivel 2: 1:126 en vez de 1:100, +26 % en todo)
+      // (un entrepiso de viguetas a 34 pt calzaba 1,50 y 3,00 m con otra escala muchas más veces que los ejes reales)
+      if (im && im.hit >= 6 && ((im.nu >= 3 && im.hit >= 2 * (im.base || 0) + 2) || im.hit >= 0.6 * ec.coinciden)) return { mmPorPt: im.k, fuente: 'cota', concuerdan: im.hit, total: ec.de, origen: 'la escala impresa 1:' + im.escala + ' concuerda con las cotas del plano' };
       if (!es.length || ec.coinciden >= 12) return { mmPorPt: ec.mmPorPt, fuente: 'cota', concuerdan: ec.coinciden, total: ec.de, origen: 'las cotas del plano' + (es.length ? ' (la escala impresa 1:' + es.join(' / 1:') + ' no concuerda con el dibujo)' : ''), escalaImpresaFalsa: es.length > 0 };
     }
     if (es.length) return { mmPorPt: PT_MM * es[0], fuente: 'escala', escala: es[0] };
@@ -4592,12 +4714,19 @@ var PLV = (function () {
   // (misma posición), se mide la junta: así pasa cuando la junta se dibuja sobre un eje y el eje la tapa en la imagen.
   function medir(vec, ids, esc) {
     if (!vec || !esc) return null;
-    var vistos = {}, n = 0, pt = 0, partes = [], hechoGrupo = {}, omitidos = [], contada = {}, mapeadas = [], ya = [], duplicadas = 0, recortadas = 0;
+    var vistos = {}, n = 0, pt = 0, partes = [], hechoGrupo = {}, omitidos = [], contada = {}, mapeadas = [], ya = [], duplicadas = 0, recortadas = 0, fueraZona = 0;
     var tope = esc.topeM ? { H: esc.topeM.H ? esc.topeM.H * 1000 / esc.mmPorPt : 0, V: esc.topeM.V ? esc.topeM.V * 1000 / esc.mmPorPt : 0 } : null;
     function porId(gid) { return (vec.grupos || []).filter(function (x) { return x.id === gid; })[0]; }
     function suma(g, k) {   // cuenta la línea k (0..n-1) de g una sola vez
       var cl = g.id + '.' + (k + 1); if (contada[cl]) return 0; contada[cl] = 1;
       var r = g.runs[k], len = r[2] - r[1];
+      // fuera de la zona de la losa (otra parte del dibujo: un entrepiso, otra losa): no es de esta losa
+      var Z = esc.zona;
+      if (Z) {
+        var zp = g.o === 'H' ? Z.y : Z.x, za = g.o === 'H' ? Z.x : Z.y, mid = (r[1] + r[2]) / 2;
+        if ((zp && (r[0] < zp.lo || r[0] > zp.hi)) || (za && (mid < za.lo || mid > za.hi))) { fueraZona++; return 0; }
+        if (za) { var a1 = Math.max(r[1], za.lo), b1 = Math.min(r[2], za.hi); if (b1 - a1 < len - 0.5) { len = Math.max(0, b1 - a1); r = [r[0], a1, b1]; } }
+      }
       // la misma línea dibujada dos veces (posición a menos de 0,8 pt y mismo tramo) es UNA junta
       for (var i = 0; i < ya.length; i++) { var q = ya[i]; if (q.o === g.o && Math.abs(q.p - r[0]) <= 0.8 && Math.min(q.b, r[2]) - Math.max(q.a, r[1]) >= 0.5 * Math.min(q.b - q.a, len)) { duplicadas++; return 0; } }
       ya.push({ o: g.o, p: r[0], a: r[1], b: r[2] });
@@ -4610,20 +4739,35 @@ var PLV = (function () {
       var r = gClaro.runs[k]; if (!r) return null; var mejor = null;
       (vec.grupos || []).forEach(function (g) {
         if (g.claro || g.o !== gClaro.o) return;
+        if (g.eje) return;
         g.runs.forEach(function (q, i) {
-          if (Math.abs(q[0] - r[0]) > 2.5) return;
+          if (Math.abs(q[0] - r[0]) > 3) return;
           var ov = Math.min(q[2], r[2]) - Math.max(q[1], r[1]); if (ov < 0.5 * Math.min(q[2] - q[1], r[2] - r[1])) return;
           if (!mejor) mejor = { g: g, k: i };
         });
       });
       return mejor;
     }
+    function todasEncima(gc) {   // todo un grupo de ejes: cada eje se cambia por las juntas que van encima de él (puede haber varias en una misma fila)
+      var hubo = false;
+      gc.runs.forEach(function (r, k0) {
+        (vec.grupos || []).forEach(function (g) {
+          if (g.claro || g.eje || g.o !== gc.o) return;
+          g.runs.forEach(function (q, i) {
+            if (Math.abs(q[0] - r[0]) > 3) return;
+            var ov = Math.min(q[2], r[2]) - Math.max(q[1], r[1]); if (ov < 0.8 * (q[2] - q[1])) return;
+            if (suma(g, i)) { hubo = true; mapeadas.push(gc.id + '.' + (k0 + 1) + '→' + g.id + '.' + (i + 1)); }
+          });
+        });
+      });
+      return hubo;
+    }
     (ids || []).forEach(function (raw) {
       var id = String(raw || '').toUpperCase().replace(/\s/g, ''), m = /^(G\d+)(?:\.(\d+))?$/.exec(id);
       if (!m || vistos[id]) return; vistos[id] = 1;
       var g = porId(m[1]); if (!g) return;
-      if (g.claro) {   // trazo fino y claro = ejes o relleno: no son juntas, salvo que una junta gruesa vaya justo encima
-        if (!m[2]) { omitidos.push(id); return; }
+      if (g.claro || g.eje) {   // trazo fino y claro = ejes o relleno, o líneas de ejes: no son juntas, salvo que una junta gruesa vaya justo encima
+        if (!m[2]) { if (!(g.eje && todasEncima(g))) omitidos.push(id); return; }
         var k0 = parseInt(m[2], 10) - 1, enc = encima(g, k0);
         if (enc) { if (suma(enc.g, enc.k)) mapeadas.push(id + '→' + enc.g.id + '.' + (enc.k + 1)); } else omitidos.push(id);
         return;
@@ -4642,7 +4786,7 @@ var PLV = (function () {
     var porG = {}; partes.forEach(function (x) { var q = /^(G\d+)\.\d+$/.exec(x.id); if (q) (porG[q[1]] = porG[q[1]] || []).push(x); });
     var etiquetas = [], vis = {};
     partes.forEach(function (x) { var q = /^(G\d+)\.\d+$/.exec(x.id); if (q) { var g = porId(q[1]); if (g && porG[q[1]].length === g.runs.length && g.runs.length === g.n) { if (!vis[q[1]]) { vis[q[1]] = 1; etiquetas.push(q[1]); } return; } } etiquetas.push(x.id); });
-    return { n: n, m: pt * esc.mmPorPt / 1000, partes: etiquetas.map(function (e) { return { id: e }; }), lineas: partes, omitidos: omitidos, mapeadas: mapeadas, duplicadas: duplicadas, recortadas: recortadas };
+    return { n: n, m: pt * esc.mmPorPt / 1000, partes: etiquetas.map(function (e) { return { id: e }; }), lineas: partes, omitidos: omitidos, mapeadas: mapeadas, duplicadas: duplicadas, recortadas: recortadas, fueraZona: fueraZona, zona: esc.zona ? [esc.zona.x && esc.zona.x.txt, esc.zona.y && esc.zona.y.txt].filter(Boolean).join(' / ') : '' };
   }
 
   // dibujo de las líneas marcadas sobre una imagen (para la IA): se usa en el navegador con un canvas 2D ya con la lámina pintada
@@ -4655,7 +4799,7 @@ var PLV = (function () {
       ctx.fillStyle = c; ctx.fillRect(x - tw / 2, y - th / 2, tw, th); ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText(txt, x, y);
     }
     (vec.grupos || []).forEach(function (g, i) {
-      if (g.claro) return;   // los ejes (trazo fino y claro) no se marcan: tapaban a las juntas dibujadas encima
+      if (g.claro || g.eje) return;   // los ejes (trazo fino y claro, o de lado a lado bajo las juntas) no se marcan: tapaban a las juntas dibujadas encima
       var c = COLORES[i % COLORES.length]; ctx.strokeStyle = c; ctx.lineWidth = Math.max(3, 2.2 * e);
       ctx.globalAlpha = 0.85;
       g.runs.forEach(function (r) { trazo(g.o, r[0], r[1], r[2]); });
@@ -4675,14 +4819,14 @@ var PLV = (function () {
     if (!vec) return '';
     var lin = [], mayor = Math.max(vec.w, vec.h);
     (vec.grupos || []).forEach(function (g) {
-      lin.push(g.id + (g.n <= 12 ? ' (líneas ' + g.id + '.1 a ' + g.id + '.' + g.n + ')' : '') + (g.claro ? ' [trazo fino y claro = ejes: NO son juntas, no los uses; si una junta va dibujada encima de un eje, la junta aparece en su propio grupo]' : '') + ': ' + g.n + ' línea(s) ' + (g.o === 'H' ? 'horizontales' : 'verticales') + ', largo ' + (g.minPt === g.maxPt ? Math.round(g.maxPt / mayor * 100) + ' % de la lámina' : 'entre ' + Math.round(g.minPt / mayor * 100) + ' y ' + Math.round(g.maxPt / mayor * 100) + ' % de la lámina'));
+      lin.push(g.id + (g.n <= 12 ? ' (líneas ' + g.id + '.1 a ' + g.id + '.' + g.n + ')' : '') + (g.claro ? ' [trazo fino y claro = ejes: NO son juntas, no los uses; si una junta va dibujada encima de un eje, la junta aparece en su propio grupo]' : g.eje ? ' [líneas de EJES (de lado a lado, con la junta dibujada encima): NO son juntas, no los uses; la junta de encima aparece en su propio grupo]' : '') + (g.dobles ? ' [cada línea de este grupo venía dibujada con dos rayas paralelas pegadas: ya se cuenta como una sola]' : '') + ': ' + g.n + ' línea(s) ' + (g.o === 'H' ? 'horizontales' : 'verticales') + ', largo ' + (g.minPt === g.maxPt ? Math.round(g.maxPt / mayor * 100) + ' % de la lámina' : 'entre ' + Math.round(g.minPt / mayor * 100) + ' y ' + Math.round(g.maxPt / mayor * 100) + ' % de la lámina'));
     });
     if (vec.contorno) lin.push('El contorno de la losa (rectángulo cerrado) ya se descartó solo y no aparece en los grupos; las juntas que el dibujo corta a poca distancia del borde se extendieron hasta él.');
     (vec.cadenas || []).forEach(function (c) { lin.push(c.id + ': cadena de ' + c.n + ' tramos iguales seguidos (' + (c.o === 'H' ? 'horizontal' : 'vertical') + ', línea de cotas)'); });
     return lin.join('\n');
   }
 
-  return { extraerSegmentos: extraerSegmentos, unirTramos: unirTramos, analizar: analizar, sirve: sirve, esMalla: esMalla, escalaPorCotas: escalaPorCotas, pareceTabla: pareceTabla, escalaMm: escalaMm, medir: medir, marcar: marcar, resumenTexto: resumenTexto, COLORES: COLORES };
+  return { extraerSegmentos: extraerSegmentos, unirTramos: unirTramos, unirDobles: unirDobles, analizar: analizar, sirve: sirve, esMalla: esMalla, escalaPorCotas: escalaPorCotas, pareceTabla: pareceTabla, escalaMm: escalaMm, medir: medir, ejesDeTexto: ejesDeTexto, zonaEjes: zonaEjes, marcar: marcar, resumenTexto: resumenTexto, COLORES: COLORES };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = PLV;
 /* PLANOS:VECTOR:FIN */
@@ -4789,11 +4933,15 @@ var PLM = (function () {
   // ── agrupar valores iguales (o casi) ──
   // dos descripciones casi iguales («Base en lastre compactado, 95% Proctor M» / «…al 95% Proctor»): mismas palabras significativas
   var STOP_T = { en: 1, al: 1, de: 1, del: 1, la: 1, el: 1, los: 1, las: 1, y: 1, con: 1, un: 1, una: 1, para: 1, por: 1, a: 1, m: 1 };
-  function palabrasT(t) { var o = {}, n = 0; String(t).split(/[^a-z0-9]+/).forEach(function (w) { if (w && !STOP_T[w]) { o[w] = 1; n++; } }); return { o: o, n: n }; }
+  // «compactada»/«compactado», «mínimo»/«mínima»: misma palabra (CCSS 29-dic-2026: dos redacciones de la misma base de lastre salían como diferencia)
+  function raizT(w) { return w.length >= 5 ? w.replace(/(as|os|a|o|es|s)$/, '') : w; }
+  function palabrasT(t) { var o = {}, n = 0, nums = {}; String(t).split(/[^a-z0-9]+/).forEach(function (w) { if (w && !STOP_T[w]) { var r = raizT(w); if (!o[r]) n++; o[r] = 1; if (/^\d+$/.test(w)) nums[w] = 1; } }); return { o: o, n: n, nums: nums }; }
   function mismoTexto(a, b) {
     var A = palabrasT(a), B = palabrasT(b); if (A.n < 3 || B.n < 3) return false;
     var com = 0; Object.keys(A.o).forEach(function (w) { if (B.o[w]) com++; });
-    return com / (A.n + B.n - com) >= 0.75 || (Math.min(A.n, B.n) >= 8 && com / Math.min(A.n, B.n) >= 0.75);   // la descripción corta cabe casi entera dentro de la larga
+    var mismosNum = Object.keys(A.nums).sort().join(',') === Object.keys(B.nums).sort().join(',');
+    return com / (A.n + B.n - com) >= 0.75 || (Math.min(A.n, B.n) >= 8 && com / Math.min(A.n, B.n) >= 0.75)   // la descripción corta cabe casi entera dentro de la larga
+      || (Math.min(A.n, B.n) >= 5 && mismosNum && Object.keys(A.nums).length > 0 && com / Math.min(A.n, B.n) >= 0.85);   // corta casi entera dentro de la larga y con las mismas cifras
   }
   function grupos(obs, tolRel) {
     var g = [];
@@ -4860,6 +5008,8 @@ var PLM = (function () {
   function claseSello(t) {
     var n = norm(t);
     if (/semi ?rr?ig|epox|poliurea|shore/.test(n)) return 'semirrigido';
+    // «sellador de junta según especificaciones» no dice qué sello: no es una indicación de flexible (regla de Kia: el normal es el epóxico semirrígido)
+    if (/^(relleno con )?sellador( de juntas?)?( segun (las )?especificaciones( tecnicas)?)?$/.test(n.replace(/\s+/g, ' ').trim())) return null;
     if (/flexib|elastomer|poliuret|silicon|polisulf|sellador|masilla/.test(n)) return 'flexible';
     return n ? 'otro' : null;
   }
@@ -5055,7 +5205,16 @@ var PLM = (function () {
           else L.acabados.push({ k: k, tipo: String(a.tipo), descripcion: a.descripcion || '', area: am2, cita: a.cita || '', laminas: [lam] });
         });
       });
-      (d.juntas || []).forEach(function (j) { if (j) juntasObs.push({ j: j, lamina: lam, vec: vecP, esc: escV }); });
+      (d.juntas || []).forEach(function (j) {
+        if (!j) return;
+        var escJ = escV;
+        if (escV && vecP && vecP.rotEjes && PLV_ && PLV_.zonaEjes) {   // las líneas de esta junta solo cuentan dentro de los ejes de su losa
+          var ls = (d.losas || []).filter(function (x) { return x && x.ejes; }), sl = ls.filter(function (x) { return norm(x.nombre) === norm(j.losa); })[0] || (ls.length === 1 ? ls[0] : null);
+          var zn = sl ? PLV_.zonaEjes(vecP.rotEjes, sl.ejes) : null;
+          if (zn) escJ = Object.assign({}, escV, { zona: zn });
+        }
+        juntasObs.push({ j: j, lamina: lam, vec: vecP, esc: escJ });
+      });
       arr(d.columnas_estructurales).forEach(function (x) { if (x) colEstObs.push({ x: x, lamina: lam }); });
       (d.dovelas || []).forEach(function (j) { if (j) dovelasObs.push({ j: j, lamina: lam }); });
       if (d.texto_juntas) {   // lo que el texto de la lámina dice, leído sin IA: respaldo si la IA no lo registró
@@ -5198,6 +5357,10 @@ var PLM = (function () {
       losas.splice(losas.indexOf(src), 1);
       vinculos.push({ tipo: tipo, destino: dest.nombre, origen: src.nombre, razon: razon, laminas: src.laminas.filter(function (l, i, a) { return a.indexOf(l) === i; }) });
     }
+    // códigos de junta que cada «losa» usa (CCSS 29-dic-2026: el detalle «Juntas en losa de piso JP1/JP2» define el tipo de las plantas que usan JP1/JP2)
+    var codJLosa = {};
+    juntasObs.forEach(function (o) { var j = o.j; if (!j || !j.losa || !j.codigo) return; var k = norm(j.losa), c = codKey(j.codigo); (codJLosa[k] = codJLosa[k] || []).indexOf(c) < 0 && codJLosa[k].push(c); });
+    function codsDe(L) { var r = []; [L.nombreN].concat(L.aliasN || []).forEach(function (n) { (codJLosa[n] || []).forEach(function (c) { if (r.indexOf(c) < 0) r.push(c); }); }); return r; }
     (function () {
       losas.forEach(function (L) { L.cod = codigoLosa(L.nombre); });
       var guard = 0, cambio = true;
@@ -5219,6 +5382,24 @@ var PLM = (function () {
               else { elegidas.forEach(function (S) { copiarObs(S, D, false, true); }); vinculos.push({ tipo: 'tipo', destino: elegidas.map(function (S) { return S.nombre; }).join(' + '), origen: D.nombre, razon: 'El código «' + D.cod + '» define el tipo (espesor, refuerzo, acabado) de ' + elegidas.length + ' zonas; «' + D.nombre + '» no trae área propia, sus datos pasan a cada zona.', laminas: D.laminas.filter(function (l, i2, a) { return a.indexOf(l) === i2; }) }); D.aliasN = D.aliasN || []; elegidas.forEach(function (S) { S.aliasN = (S.aliasN || []).concat([D.nombreN]); }); losas.splice(losas.indexOf(D), 1); cambio = true; }
               continue;
             }
+          }
+          // (1c) lámina de DETALLES sin área que define el tipo por los CÓDIGOS DE JUNTA que usan las plantas (CCSS: «Detalle de juntas en losa de piso
+          //      JP1/JP2» → las plantas de nivel 1 y 2 con juntas JP1/JP2): sus datos (espesor, refuerzo, subbase) pasan a cada planta, con menos peso
+          if (areaProv(D) == null && !D.cod && !D.ejes) {
+            var cD = codsDe(D);
+            var herJ = cD.length ? conA.filter(function (S) { return S !== D && codsDe(S).some(function (c) { return cD.indexOf(c) >= 0; }); }) : [];
+            if (herJ.length) {
+              herJ.forEach(function (S) { copiarObs(S, D, false, true); S.aliasN = (S.aliasN || []).concat([D.nombreN]); (D.refDet || []).forEach(function (q) { S.refDet.push(q); }); });
+              vinculos.push({ tipo: 'tipo', destino: herJ.map(function (S) { return S.nombre; }).join(' + '), origen: D.nombre, razon: '«' + D.nombre + '» define las juntas ' + cD.map(function (c) { return c.toUpperCase(); }).join(', ') + ' que usan ' + (herJ.length === 1 ? 'esta planta' : 'estas ' + herJ.length + ' plantas') + '; no trae área propia: su espesor, refuerzo y base pasan a ' + (herJ.length === 1 ? 'ella' : 'cada una') + '.', laminas: D.laminas.filter(function (l, i2, a) { return a.indexOf(l) === i2; }) });
+              losas.splice(losas.indexOf(D), 1); cambio = true; continue;
+            }
+          }
+          // (2c) detalle típico general (contrapiso típico, losa de piso típica) sin área, ejes ni código, con VARIAS losas medidas: aplica a todas
+          //      (con menos peso que sus propios datos). Si otro detalle dice otro espesor, queda como diferencia a elegir, que es lo correcto.
+          if (areaProv(D) == null && !D.cod && !D.ejes && conA.length > 1 && /t[ií]pic|contrapiso|losa de piso|piso t/i.test(D.nombre + ' ' + (D.ubicacion || '')) && !/tabla|cuadro|carga|fosa|tanque|equipo/i.test(D.nombre) && conA.every(function (S) { return nivelCompat(D.nivel, S.nivel) || !D.nivel || /n\.?\s*p\.?\s*t/i.test(D.nivel); })) {
+            conA.forEach(function (S) { copiarObs(S, D, false, true); S.aliasN = (S.aliasN || []).concat([D.nombreN]); });
+            vinculos.push({ tipo: 'general', destino: conA.map(function (S) { return S.nombre; }).join(' + '), origen: D.nombre, razon: '«' + D.nombre + '» es un detalle típico sin área, zona ni código: aplica a todas las losas medidas (con menos peso que sus propios datos).', laminas: D.laminas.filter(function (l, i2, a) { return a.indexOf(l) === i2; }) });
+            losas.splice(losas.indexOf(D), 1); cambio = true; continue;
           }
           // (2) datos generales de «la» losa del proyecto: nombre genérico (Losa de contrapiso, tabla de espesores…), sin área, ejes ni código, y solo hay una losa con área
           if (areaProv(D) == null && !D.cod && !D.ejes && !tokensNombre(D.nombre).length && !/tabla|cuadro|vrs|carga/i.test(D.nombre) && conA.length === 1 && nivelCompat(D.nivel, conA[0].nivel)) {
@@ -5339,6 +5520,7 @@ var PLM = (function () {
       if (!J.ubicacion && j.ubicacion) J.ubicacion = j.ubicacion;
       if (ck && J.losaId === 'GEN' && L) { J.losaId = L.id; J.losa = L.nombre; }
       J.laminas.push(o.lamina);
+      if (L && (vm || lt)) { J.lamLosa = J.lamLosa || {}; if (!J.lamLosa[o.lamina]) J.lamLosa[o.lamina] = L; }
       if (vm) { var VI = J.vecIds[o.lamina] = J.vecIds[o.lamina] || { vec: o.vec, esc: o.esc, ids: [] }; gr.forEach(function (g) { VI.ids.push(g); }); }
       var rv = num(j.rotulos_vistos); if (rv != null && rv > 0) J.rotulos += rv;
       if (lt && !(vm && !ck)) {
@@ -5349,10 +5531,11 @@ var PLM = (function () {
       if (pr != null) J.obs.prof.push({ valor: pr, lamina: o.lamina, cita: C(j.profundidad_cm) || j.cita || '' });
       if (prF != null && prF > 0 && prF <= 1) J.obs.profF.push({ valor: prF, lamina: o.lamina, cita: C(j.profundidad_espesor_fraccion) || j.cita || '' });
       if (an != null) J.obs.ancho.push({ valor: an, lamina: o.lamina, cita: C(j.ancho_mm) || j.cita || '' });
-      if (sp != null && sp > 0) J.obs.sep.push({ valor: sp, lamina: o.lamina, cita: C(j.separacion_m) || j.cita || '' });
+      if (sp != null && sp > 0) J.obs.sep.push({ valor: sp, lamina: o.lamina, cita: C(j.separacion_m) || j.cita || '', maxima: /m[aá]x/i.test(String(C(j.separacion_m) || '')) });
     });
     juntas.forEach(function (J) {
       var lams = {}; Object.keys(J.seg || {}).forEach(function (k) { lams[k] = 1; }); Object.keys(J.vecIds || {}).forEach(function (k) { lams[k] = 1; });
+      var obsAntes = J.obs.ml.length;
       Object.keys(lams).forEach(function (lam) {
         var SG = J.seg[lam], VI = J.vecIds[lam], vm = (VI && PLV_) ? PLV_.medir(VI.vec, VI.ids, VI.esc) : null;
         var cotOp = SG ? (SG.ops.length > 1 ? SG.ops.join(' + ') : SG.ops[0]) + ' = ' + fx(SG.sum, 2) + ' ml' + (SG.ops.length > 1 ? ' (' + SG.ops.length + ' tramos de ' + J.codigo + ')' : '') : '';
@@ -5360,13 +5543,34 @@ var PLM = (function () {
           var E = VI.esc, porCota = E.fuente === 'cota';
           J.nLineas += vm.n; if (!porCota) J.escalaSupuesta = true;
           J.obs.ml.push({ valor: vm.m, metodo: 'lineas', lamina: lam, cita: '',
-            op: vm.n + ' línea(s) medidas en el dibujo (' + vm.partes.map(function (x) { return x.id; }).join(', ') + ') × ' + fx(E.mmPorPt, 2) + ' mm por punto' + (porCota ? ' (' + (E.origen ? 'escala calibrada: ' + E.origen : 'calibrado con una cota del plano') + ')' : ' (escala impresa 1:' + E.escala + '; supone que el PDF está a tamaño de papel)') + (vm.duplicadas ? '; ' + vm.duplicadas + ' línea(s) dibujada(s) dos veces se contó(aron) una sola vez' : '') + (vm.recortadas ? '; ' + vm.recortadas + ' línea(s) sobresalían de la losa y se recortaron a lo que miden las cotas' : '') + ' = ' + fx(vm.m, 2) + ' ml' });
+            op: vm.n + ' línea(s) medidas en el dibujo (' + vm.partes.map(function (x) { return x.id; }).join(', ') + ') × ' + fx(E.mmPorPt, 2) + ' mm por punto' + (porCota ? ' (' + (E.origen ? 'escala calibrada: ' + E.origen : 'calibrado con una cota del plano') + ')' : ' (escala impresa 1:' + E.escala + '; supone que el PDF está a tamaño de papel)') + (vm.duplicadas ? '; ' + vm.duplicadas + ' línea(s) dibujada(s) dos veces se contó(aron) una sola vez' : '') + (vm.recortadas ? '; ' + vm.recortadas + ' línea(s) sobresalían de la losa y se recortaron a lo que miden las cotas' : '') + (vm.fueraZona ? '; ' + vm.fueraZona + ' línea(s) fuera de los ejes de la losa (' + vm.zona + ') no se contaron' : '') + ' = ' + fx(vm.m, 2) + ' ml' });
           if (SG) {
             if (Math.abs(SG.sum - vm.m) / Math.max(vm.m, 1e-9) <= TOL_AREA) J.obs.ml.push({ valor: SG.sum, metodo: 'cotas', lamina: lam, op: cotOp, cita: SG.cita });
             else J.avisos.push({ lamina: lam, valor: SG.sum, op: cotOp, lineas: vm.n, medido: vm.m });
           }
         } else if (SG) J.obs.ml.push({ valor: SG.sum, metodo: 'cotas', lamina: lam, op: cotOp, cita: SG.cita });
       });
+      // CCSS (29-dic-2026): la misma junta JP1 en la planta del nivel 1 y en la del nivel 2 son metros DISTINTOS que se suman, no dos lecturas a elegir
+      var LL = J.lamLosa || {}, nuevas = J.obs.ml.slice(obsAntes), idsL = {};
+      nuevas.forEach(function (ob) { var Lx = LL[ob.lamina]; if (Lx) idsL[Lx.id] = Lx; });
+      if (Object.keys(idsL).length >= 2 && nuevas.every(function (ob) { return LL[ob.lamina]; })) {
+        var porL = {};
+        nuevas.forEach(function (ob) { var Lx = LL[ob.lamina], P = porL[Lx.id] = porL[Lx.id] || { L: Lx, obs: [] }; P.obs.push(ob); });
+        var partes = [], tot = 0, mets = {};
+        Object.keys(porL).forEach(function (k) {
+          var P = porL[k], b = P.obs.filter(function (x) { return x.metodo === 'lineas'; })[0] || P.obs[0];
+          // dos láminas de la MISMA losa: se toma la del dibujo; si difieren, queda el aviso para revisar
+          P.obs.forEach(function (x) { if (x !== b && Math.abs(x.valor - b.valor) / Math.max(b.valor, 1e-9) > TOL_AREA) J.avisos.push({ lamina: x.lamina, valor: x.valor, op: x.op, lineas: 0, medido: b.valor }); });
+          mets[b.metodo] = 1; tot += b.valor; partes.push({ losaId: P.L.id, losa: P.L.nombre, valor: b.valor, lamina: b.lamina, op: b.op });
+        });
+        J.obs.ml.splice(obsAntes);
+        J.obs.ml.push({ valor: tot, metodo: Object.keys(mets).length === 1 ? Object.keys(mets)[0] : 'lineas', lamina: partes[0].lamina, cita: '', op: partes.map(function (q) { return '«' + q.losa + '»: ' + fx(q.valor, 2) + ' ml (' + q.op + ')'; }).join(' + ') + ' = ' + fx(tot, 2) + ' ml (suma de ' + partes.length + ' losas)' });
+        J.porLosa = partes;
+        J.losa = partes.map(function (q) { return q.losa; }).join(' + ');
+      }
+      // separación «máxima» del detalle (3,9 m) contra la real del plano (3,00 m): no es una diferencia; manda la real y se comprueba que no pase la máxima
+      var mx = J.obs.sep.filter(function (x) { return x.maxima; }), re = J.obs.sep.filter(function (x) { return !x.maxima; });
+      if (mx.length && re.length) { J.sepMax = Math.min.apply(null, mx.map(function (x) { return x.valor; })); J.obs.sep = re; }
     });
     var especR = {};
     Object.keys(espec).forEach(function (T) {
@@ -5686,14 +5890,18 @@ var PLM = (function () {
         tiposJunta_.forEach(function (t) { var mm = /tipo\s*0*(\d+)\s*$/i.exec(String(t.cod || '').trim()); if (mm && lst.indexOf(mm[1]) >= 0 && t.tipo) { cls[t.tipo === 'contraccion' ? 'contraccion' : 'construccion'] = 1; if (t.tipo !== 'contraccion') cls.blindada = 1; porDetalle = true; } });
       }
       tiposJunta_.forEach(function (t) { if (/dovela|pasador|dowel/.test(norm(t.desc + ' ' + t.cita)) && (D.juntas || D.aplica) && !Object.keys(cls).length) { cls[t.tipo === 'contraccion' ? 'contraccion' : 'construccion'] = 1; if (t.tipo !== 'contraccion') cls.blindada = 1; porDetalle = true; } });
+      // la dovela nombra un CÓDIGO de junta («Junta JP1, junta de construcción»): va solo en esa junta (CCSS 29-dic-2026: Ø16 en JP1, Ø9,5 en JP2; antes ambas se ponían en todas)
+      var codsD = juntas.filter(function (J) { return J.codigo && new RegExp('(^|[^a-z0-9])' + codKey(J.codigo).replace(/([a-z]+)(\d+)/, '$1\\s*-?\\s*0*$2') + '($|[^0-9])', 'i').test(norm(String(D.juntas || '') + ' ' + String(D.cita || ''))); }).map(function (J) { return J.key; });
       var objetivo = juntas.filter(function (J) {
         if (J.ml.valor == null) return false;
+        if (codsD.length) return codsD.indexOf(J.key) >= 0;
         if (esLosa) return (J.tipo === 'construccion' || J.tipo === 'blindada') && norm(J.losa) === nlD;
         return !!cls[J.tipo];
       });
-      var claro = esLosa || Object.keys(cls).length > 0;
+      if (codsD.length) { D.porCodigo = juntas.filter(function (J) { return codsD.indexOf(J.key) >= 0; }).map(function (J) { return J.codigo; }); }
+      var claro = esLosa || Object.keys(cls).length > 0 || !!D.porCodigo;
       var nomC = []; if (cls.construccion) nomC.push('construcción'); if (cls.blindada && !cls.construccion) nomC.push('blindadas'); if (cls.contraccion) nomC.push('control/contracción');
-      D.dondeTxt = esLosa ? 'En las juntas de la losa ' + D.aplica.replace(/^losa\s*:\s*/i, '') : claro ? 'En las juntas de ' + nomC.join(' y ') + (porDetalle ? ' (según el detalle de la junta)' : ' (según lo que dice el detalle)') : 'El plano no dice en qué juntas va';
+      D.dondeTxt = D.porCodigo ? 'En las juntas ' + D.porCodigo.join(', ') + ' (según su detalle)' : esLosa ? 'En las juntas de la losa ' + D.aplica.replace(/^losa\s*:\s*/i, '') : claro ? 'En las juntas de ' + nomC.join(' y ') + (porDetalle ? ' (según el detalle de la junta)' : ' (según lo que dice el detalle)') : 'El plano no dice en qué juntas va';
       if (!claro) { D.noClaro = true; return; }
       if (D.sep == null || D.sep <= 0) return;
       objetivo.forEach(function (J) {
@@ -5782,8 +5990,9 @@ var PLM = (function () {
       var sepC = especR.contraccion && especR.contraccion.sep && especR.contraccion.sep.valor, conA = losas.filter(function (L) { return L.area && L.area.valor > 0; }), unica = conA.length === 1;
       conA.forEach(function (L) {
         if (L.area.valor < 150) return;
-        var js = juntas.filter(function (J) { return (J.losaId === L.id || (unica && J.losaId === 'GEN')) && J.ml.valor != null; });
-        var mlC = sum(js.filter(function (J) { return J.tipo === 'contraccion'; }).map(function (J) { return J.ml.valor; })), mlT = sum(js.map(function (J) { return J.ml.valor; })), nom = L.nombre.length > 40 ? L.nombre.slice(0, 40) + '…' : L.nombre;
+        function mlDe(J) { if (J.porLosa && J.ml.estado === 'ok') { var q = J.porLosa.filter(function (x) { return x.losaId === L.id; })[0]; return q ? q.valor : 0; } return J.ml.valor; }
+        var js = juntas.filter(function (J) { return (J.porLosa ? J.porLosa.some(function (x) { return x.losaId === L.id; }) : (J.losaId === L.id || (unica && J.losaId === 'GEN'))) && J.ml.valor != null; });
+        var mlC = sum(js.filter(function (J) { return J.tipo === 'contraccion'; }).map(mlDe)), mlT = sum(js.map(mlDe)), nom = L.nombre.length > 40 ? L.nombre.slice(0, 40) + '…' : L.nombre;
         if (sepC > 0 && sepC <= 12) {
           var esp = 2 * L.area.valor / sepC;   // cuadrícula de lado «sep»: 2 ml por cada sep m² de área
           if (mlC === 0) avisosGen.push('«' + nom + '» tiene ' + fx(L.area.valor, 0) + ' m² y el plano pide juntas de control cada ' + fx(sepC, 1) + ' m (unos ' + fx(esp, 0) + ' ml), pero no se midió ninguna: ¿se pasaron por alto las juntas aserradas? Relea la lámina de juntas o escriba el largo.');
@@ -5871,7 +6080,12 @@ var PLM = (function () {
     var hUni = espDe(null);
     juntas.forEach(function (J) {
       if (J.tipo !== 'contraccion' && J.tipo !== 'construccion') return;
-      var h = espDe(J.losaId);
+      var h = espDe(J.porLosa ? J.porLosa[0].losaId : J.losaId);
+      if (J.sepMax && J.sep.valor != null) {
+        var cod0 = J.codigo || J.id || 'la junta';
+        if (J.sep.valor <= J.sepMax + 1e-9) nota('ok', 'Separación de ' + cod0 + ': ' + fx(J.sep.valor, 2) + ' m en la planta, dentro de la máxima de ' + fx(J.sepMax, 2) + ' m que pide su detalle.', 'Detalle de la junta en los planos');
+        else nota('aviso', 'Separación de ' + cod0 + ': ' + fx(J.sep.valor, 2) + ' m en la planta, MAYOR que la máxima de ' + fx(J.sepMax, 2) + ' m que pide su detalle. Revisar con el diseñador.', 'Detalle de la junta en los planos');
+      }
       if (J.prof.valor != null && h != null) {
         var min = Math.max(h / 4, 2.5);
         if (J.prof.valor + 1e-9 >= min) nota('ok', 'Profundidad de corte ' + fx(J.prof.valor, 1) + ' cm en losa de ' + fx(h, 1) + ' cm: cumple el mínimo de ¼ del espesor (' + fx(min, 1) + ' cm).', 'ACI 302.1R: ¼ del espesor, no menos de 25 mm');
@@ -5961,7 +6175,7 @@ var PL_BUCKET = 'documentos';
 var PL_PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js';
 var PL_WORKER = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
 var PL_CONCURRENCIA = 3;
-var PL_VERSION = 6;           // sube cuando cambia lo que se lee de cada lámina: las láminas leídas con una versión vieja se releen
+var PL_VERSION = 7;           // sube cuando cambia lo que se lee de cada lámina: las láminas leídas con una versión vieja se releen
 var PL_MAX_TEXTO = 30000;     // caracteres de texto vectorial que se envían por lámina
 var PL_PX = 1568;             // lado mayor de cada imagen (la IA no distingue más resolución que esto)
 var PL_MM_ZONA = 265;         // lado máximo, en mm de papel, de cada zona ampliada (≈150 ppp: se leen las cotas)
@@ -6306,6 +6520,7 @@ async function _plProcesarPagina(proy, arch, n, doc) {
     try { olPag = await page.getOperatorList(); } catch (eo) { console.warn('operadores lámina ' + n + ':', eo); }
     try { if (olPag) geo.polis = await _plPoligonos(page, olPag); } catch (eg) { console.warn('polígonos lámina ' + n + ':', eg); }
     try { if (olPag) geo.vec = PLV.analizar(PLV.extraerSegmentos(olPag, pdfjsLib.OPS, vp.transform), vp.width, vp.height); } catch (ev) { console.warn('líneas lámina ' + n + ':', ev); }
+    try { if (geo.vec) { var rotE = PLV.ejesDeTexto(await page.getTextContent(), vp); if (rotE) geo.vec.rotEjes = rotE; } } catch (et) { console.warn('ejes lámina ' + n + ':', et); }
     fila.geo = geo;
     _plDetalle(key, nombre + ': preparando imágenes…');
     var imgs = await _plImagenes(page), usaLineas = false;
@@ -6438,7 +6653,10 @@ async function plCrear() {
   var st = document.getElementById('pl-estado');
   if (!nom) { st.textContent = 'Escriba el nombre del proyecto.'; return; }
   var pdfs = fs.filter(function (f) { return /\.pdf$/i.test(f.name) || f.type === 'application/pdf'; });
-  if (!pdfs.length) { st.textContent = 'Elija al menos un archivo PDF.'; return; }
+  var noPdf = fs.filter(function (f) { return pdfs.indexOf(f) < 0; });
+  if (!pdfs.length) { st.textContent = noPdf.length ? 'Los archivos de AutoCAD (.dwg/.dxf) todavía no se pueden leer. En AutoCAD use Plotear → «DWG To PDF» y suba el PDF.' : 'Elija al menos un archivo PDF.'; return; }
+  // (29-dic-2026) un .dwg junto con PDF se omitía en silencio: ahora se avisa antes de seguir
+  if (noPdf.length && !confirm('Estos archivos NO se van a leer (todavía solo se leen PDF):\n\n' + noPdf.map(function (f) { return '• ' + f.name; }).join('\n') + '\n\nExpórtelos a PDF desde AutoCAD (Plotear → «DWG To PDF») y súbalos como PDF.\n\n¿Seguir solo con los ' + pdfs.length + ' PDF?')) return;
   var ses = _plSes(); if (!ses.id) { st.textContent = 'Vuelva a iniciar sesión.'; return; }
   document.getElementById('pl-crear').disabled = true;
   try {
@@ -6555,7 +6773,7 @@ function _plPantallaNuevo(root) {
     '<div class="tarj"><label style="font-weight:800">Nombre del proyecto</label><input type="text" id="pl-nombre" placeholder="Ej.: Bodega Zona Franca — Fase 2" style="margin:4px 0 10px">' +
     '<label style="font-weight:800">Cliente (opcional)</label><input type="text" id="pl-cliente" style="margin:4px 0 10px">' +
     '<label style="font-weight:800">Planos en PDF (puede elegir varios a la vez)</label>' +
-    '<div style="margin:6px 0"><input type="file" id="pl-archivos" multiple accept=".pdf,application/pdf,.dwg,.dxf" onchange="plRevisarArchivos()"></div>' +
+    '<div style="margin:6px 0"><input type="file" id="pl-archivos" multiple accept=".pdf,application/pdf" onchange="plRevisarArchivos()"></div>' +
     '<div id="pl-lista-arch" class="fuente"></div>' +
     '<div class="fuente" style="margin-top:6px">Exporte desde AutoCAD con <b>Plotear → DWG To PDF</b> (PDF vectorial, no escaneado). Los archivos .dwg/.dxf todavía no se leen directamente: expórtelos a PDF.</div>' +
     '<div style="margin-top:12px;display:flex;gap:8px"><button class="btn" id="pl-crear" onclick="plCrear()">Subir y continuar</button><button class="btn2" onclick="plIr(\'lista\')">Cancelar</button></div>' +
