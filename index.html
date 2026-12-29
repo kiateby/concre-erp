@@ -2042,7 +2042,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261229210000';
+var APP_BUILD='20261229230000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -4597,6 +4597,26 @@ var PLV = (function () {
     });
     return n ? { m: ptB * mmPorPt / 1000, neto: pt * mmPorPt / 1000, n: n, fuera: fuera, rotulos: rj.rotulos } : null;
   }
+  // 1b) ÁREA POR LA CUADRÍCULA DE JUNTAS: las juntas rotuladas parten la losa en paños. Cada celda de la cuadrícula que toca al menos una
+  //     junta (en su lado) es losa; las celdas de afuera no tocan ninguna, porque las juntas terminan en el borde. Sirve también para losas en L.
+  function areaPorJuntas(rj, mmPorPt) {
+    if (!rj || !mmPorPt) return null;
+    var HU = 2300 / mmPorPt, H = [], Vv = [], xs = [], ys = [];
+    var gross = function (iv) { iv = iv.slice().sort(function (a, b) { return a[0] - b[0]; }); var g = []; iv.forEach(function (x) { var l = g[g.length - 1]; if (l && x[0] - l[1] <= HU) l[1] = Math.max(l[1], x[1]); else g.push([x[0], x[1]]); }); return g; };
+    Object.keys(rj).forEach(function (c) { rj[c].filas.forEach(function (f) { (rj[c].o === 'H' ? H : Vv).push({ p: f[0], g: gross(f[1]) }); }); });
+    if (H.length < 2 || Vv.length < 2) return null;
+    H.forEach(function (r) { ys.push(r.p); r.g.forEach(function (x) { xs.push(x[0], x[1]); }); });
+    Vv.forEach(function (r) { xs.push(r.p); r.g.forEach(function (x) { ys.push(x[0], x[1]); }); });
+    var cl = function (a) { a.sort(function (x, y) { return x - y; }); var o = []; a.forEach(function (v) { if (!o.length || v - o[o.length - 1] > 6) o.push(v); }); return o; };
+    var X = cl(xs), Y = cl(ys), A = 0, celdas = 0;
+    var cubre = function (rows, p, m) { return rows.some(function (r) { return Math.abs(r.p - p) <= 6 && r.g.some(function (x) { return m >= x[0] - 1 && m <= x[1] + 1; }); }); };
+    for (var i = 0; i + 1 < X.length; i++) for (var j = 0; j + 1 < Y.length; j++) {
+      var mx = (X[i] + X[i + 1]) / 2, my = (Y[j] + Y[j + 1]) / 2;
+      if (cubre(H, Y[j], mx) || cubre(H, Y[j + 1], mx) || cubre(Vv, X[i], my) || cubre(Vv, X[i + 1], my)) { A += (X[i + 1] - X[i]) * (Y[j + 1] - Y[j]); celdas++; }
+    }
+    var k = mmPorPt / 1000;
+    return A > 0 ? { m2: A * k * k, ancho: (X[X.length - 1] - X[0]) * k, largo: (Y[Y.length - 1] - Y[0]) * k, celdas: celdas } : null;
+  }
   // 2) ROMBOS POR SUS DIAGONALES: los lados de los rombos son rectas a 45°. Cada lado se asigna al cruce de ejes más cercano
   //    (la columna); 4 lados = rombo completo, 2-3 = medio, 1 = cuarto. El largo de los lados se mide (no se supone 1,5 m).
   function extraerDiagonales(ol, O, base) {
@@ -4956,7 +4976,7 @@ var PLV = (function () {
     return lin.join('\n');
   }
 
-  return { extraerSegmentos: extraerSegmentos, unirTramos: unirTramos, unirDobles: unirDobles, analizar: analizar, sirve: sirve, esMalla: esMalla, escalaPorCotas: escalaPorCotas, pareceTabla: pareceTabla, escalaMm: escalaMm, ejesConfirman: ejesConfirman, medir: medir, juntasPorRotulo: juntasPorRotulo, medirRotulos: medirRotulos, extraerDiagonales: extraerDiagonales, rombosPorEjes: rombosPorEjes, ejesDeTexto: ejesDeTexto, zonaEjes: zonaEjes, marcar: marcar, resumenTexto: resumenTexto, COLORES: COLORES };
+  return { extraerSegmentos: extraerSegmentos, unirTramos: unirTramos, unirDobles: unirDobles, analizar: analizar, sirve: sirve, esMalla: esMalla, escalaPorCotas: escalaPorCotas, pareceTabla: pareceTabla, escalaMm: escalaMm, ejesConfirman: ejesConfirman, medir: medir, juntasPorRotulo: juntasPorRotulo, medirRotulos: medirRotulos, areaPorJuntas: areaPorJuntas, extraerDiagonales: extraerDiagonales, rombosPorEjes: rombosPorEjes, ejesDeTexto: ejesDeTexto, zonaEjes: zonaEjes, marcar: marcar, resumenTexto: resumenTexto, COLORES: COLORES };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = PLV;
 /* PLANOS:VECTOR:FIN */
@@ -5321,6 +5341,14 @@ var PLM = (function () {
           });
           if (ac.corregida) { var K2 = ac.corregida, v2 = K2.otro * K2.ejes; ac.op = ac.op + ' → a esa cadena de cotas le falta un tramo: ' + K2.txt + ' no llega a la distancia entre los ejes (' + fx(K2.ejes, 2) + ' m, medida en el dibujo) y las juntas del plano cubren todo ese largo; se usa ' + fx(K2.otro, 2) + ' × ' + fx(K2.ejes, 2) + ' = ' + fx(v2, 2) + ' m²'; ac.valor = v2; }
         })();
+        // ÁREA POR LA CUADRÍCULA DE JUNTAS (29-dic-2026): en una lámina con una sola losa y juntas rotuladas, el área se mide del dibujo.
+        // Las cotas que lee la IA cambian de una lectura a otra (CCSS N1: 1 080, 1 260…); si coinciden (±3 %) se quedan las cotas.
+        var nLosasLam = (d.losas || []).filter(function (x) { return x && !esNoLosa(x.nombre); }).length;
+        var aj = (vecP && vecP.rotJuntas && escV && escV.mmPorPt && nLosasLam === 1 && PLV_ && PLV_.areaPorJuntas) ? PLV_.areaPorJuntas(vecP.rotJuntas, escV.mmPorPt) : null;
+        if (aj && (!ac || Math.abs(ac.valor - aj.m2) > 0.03 * aj.m2)) {
+          obs(L, 'area', { valor: aj.m2, metodo: 'rotulos', lamina: lam, op: 'medida en el dibujo: los paños que forman las juntas rotuladas (' + Object.keys(vecP.rotJuntas).join(', ') + '), ' + aj.celdas + ' paños o partes de paño, con sus entrantes y huecos = ' + fx(aj.m2, 2) + ' m²' + (ac ? '. Las cotas leídas daban ' + fx(ac.valor, 2) + ' m² (' + ac.op + '): no cubren toda la losa dibujada' : ''), cita: '' });
+          ac = null;
+        }
         if (ac) obs(L, 'area', { valor: ac.valor, metodo: 'cotas', lamina: lam, op: ac.op, cita: (s.rectangulos || []).map(function (r) { return r && r.cita; }).filter(Boolean).join(' / ') });
         if (ar != null && ar > 0) obs(L, 'area', { valor: ar, metodo: 'rotulo', lamina: lam, cita: C(s.area_declarada_m2) });
         var ref = ac ? ac.valor : (ar != null && ar > 0 ? ar : null);
@@ -5631,7 +5659,8 @@ var PLM = (function () {
 
     // ── juntas: cada junta dibujada (con su tipo, ubicación y metros); las «especificaciones generales» no son juntas ──
     var juntas = [], nuj = 0, espec = {};
-    function losaPorNombre(nombre) { if (!nombre) return null; var n = norm(nombre); return losas.filter(function (L) { return L.nombreN === n || (L.aliasN && L.aliasN.indexOf(n) >= 0); })[0] || null; }
+    // si dos losas se llaman igual (las plantas de cada nivel suelen tener el mismo título), manda la de la MISMA lámina que la junta
+    function losaPorNombre(nombre, lam) { if (!nombre) return null; var n = norm(nombre); var c = losas.filter(function (L) { return L.nombreN === n || (L.aliasN && L.aliasN.indexOf(n) >= 0); }); if (lam && c.length > 1) { var m = c.filter(function (L) { return L.laminas.indexOf(lam) >= 0; })[0]; if (m && m.ejesN && m.ejesN !== c[0].ejesN) return m; /* mismo título pero otros ejes: es otra losa (otro nivel) */ } return c[0] || null; }
     // ── leyenda de códigos de junta (JT-01, JT-02…): el DETALLE del plano define el tipo, no cómo se ve la línea ──
     function codKey(c) { var n = norm(c).replace(/ /g, ''); var m = n.match(/^([a-z]+)0*(\d+)([a-z]*)$/); return m ? m[1] + m[2] + m[3] : n; }
     function tipoFinal(x) {
@@ -5664,7 +5693,7 @@ var PLM = (function () {
       if (!D) [j.id, j.descripcion, j.ubicacion, j.tipo].some(function (t) { if (!t || String(t).length > 40) return false; var k2 = codKey(t); if (leyenda[k2]) { ck = k2; cod = leyenda[k2].cod; D = leyenda[k2]; return true; } return false; });
       var T = tipoFinal(j);
       if (D && D.T) T = D.T;
-      var L = losaPorNombre(j.losa), idL = L ? L.id : 'GEN';
+      var L = losaPorNombre(j.losa, o.lamina), idL = L ? L.id : 'GEN';
       var lt = largoTramos(j.tramos_m, j.repeticiones), dec = num(V(j.longitud_declarada_m));
       var gr = Array.isArray(j.grupos) ? j.grupos.map(String) : (typeof j.grupos === 'string' ? j.grupos.split(/[,;\s]+/).filter(Boolean) : []);
       var vm = (o.vec && o.esc && PLV_ && gr.length) ? PLV_.medir(o.vec, gr, o.esc) : null;   // líneas del dibujo que la IA dice que son de esta junta
