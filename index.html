@@ -2042,7 +2042,7 @@ async function loadAllDataFromDB(){
 // ── VERSIÓN DE LA APP — detección de deploys nuevos ─────────────────────────
 // APP_BUILD cambia con cada archivo entregado. El chequeo periódico compara
 // contra el archivo servido por Vercel y avisa si hay una versión más nueva.
-var APP_BUILD='20261230010000';
+var APP_BUILD='20261230020000';
 function checkForNewVersion(){
   // Chequeo LIGERO: petición HEAD (solo headers, sin descargar el archivo).
   // Compara el ETag/Last-Modified del servidor; si cambió, confirma con un GET
@@ -26449,30 +26449,37 @@ function _pulidosSetPct(grupo,k,v){
 
 // ── 📋 LISTA AJUSTADA (la que se publica) ───────────────────────────────────
 function _ajustadaData(){ return _pGet('ajustada', JSON.parse(JSON.stringify(PRECIOS_SEED.ajustada))); }
+// ── columnas de las listas (29-dic-2026): se pueden agregar, quitar, renombrar y ocultar (una columna oculta no sale publicada) ──
+function _pcBtn(txt,fn,tit,col){ return '<button title="'+escHtml(tit||'')+'" onclick="'+fn+'" style="background:none;border:1px solid var(--border);border-radius:5px;padding:1px 6px;cursor:pointer;font-size:calc(11px*var(--fs,1));color:'+(col||'var(--text)')+'">'+txt+'</button>'; }
+function _ajCols(s){ if(!s.columnas) s.columnas=[]; if(!s.ocultas) s.ocultas=[]; return s.columnas; }
 function renderPreciosAjustada(body){
   var d=_ajustadaData();
   var html='<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">'
-    +'<div style="font-size:calc(11px*var(--fs,1));color:var(--text3)">Esta es la lista curada que se publica a los usuarios. Edite valores y nombres a mano; use la calculadora como referencia.</div>'
+    +'<div style="font-size:calc(11px*var(--fs,1));color:var(--text3)">Esta es la lista curada que se publica a los usuarios. Edite valores y nombres a mano; use la calculadora como referencia.<br>Columnas: ➕ agrega · 👁 se publica / 🙈 oculta (no sale publicada) · ✕ la borra con sus valores. Después de cambiar algo, pulse «Publicar».</div>'
     +'<div style="display:flex;gap:8px">'
     +'<button onclick="_ajustadaAddSeccion()" style="background:var(--surface2);border:1.5px solid var(--border);border-radius:8px;padding:8px 14px;font-weight:700;cursor:pointer;font-size:calc(12px*var(--fs,1))">➕ Sección</button>'
     +'<button onclick="publicarLista(\'coloc\')" style="background:var(--green);color:#fff;border:none;border-radius:8px;padding:8px 18px;font-weight:800;cursor:pointer;font-size:calc(12px*var(--fs,1))">📤 Publicar lista de colocación</button>'
     +'</div></div>';
   d.secciones.forEach(function(s,si){
+    var cols=_ajCols(s), nCol=Math.max(1,cols.length);
     html+='<div style="background:var(--surface);border:1.5px solid var(--border);border-radius:12px;margin-bottom:12px;overflow:hidden">'
       +'<div style="background:var(--gray-dark);padding:8px 12px;display:flex;gap:8px;align-items:center">'
       +'<input value="'+escHtml(s.titulo)+'" onchange="_ajustadaSet('+si+',-1,-1,\'titulo\',this.value)" style="flex:1;background:transparent;border:none;color:#fff;font-family:var(--cond);font-weight:900;font-size:calc(14px*var(--fs,1))">'
+      +'<button onclick="_ajustadaAddCol('+si+')" style="background:rgba(255,255,255,.15);border:none;color:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:calc(11px*var(--fs,1))">➕ Columna</button>'
       +'<button onclick="_ajustadaAddFila('+si+')" style="background:rgba(255,255,255,.15);border:none;color:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:calc(11px*var(--fs,1))">➕ Fila</button>'
       +'<button onclick="_ajustadaDelSeccion('+si+')" style="background:rgba(239,68,68,.3);border:none;color:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:calc(11px*var(--fs,1))">🗑</button>'
       +'</div><div style="overflow-x:auto"><table class="atbl" style="width:100%;font-size:calc(11px*var(--fs,1))"><thead><tr><th style="text-align:left;min-width:200px">Concepto</th>';
-    for(var ci2=0;ci2<6;ci2++){
-      html+='<th><input value="'+escHtml((s.columnas&&s.columnas[ci2])||'')+'" onchange="_ajustadaSetCol('+si+','+ci2+',this.value)" placeholder="Columna" style="width:110px;padding:3px;border:1px solid var(--border);border-radius:4px;font-size:calc(9px*var(--fs,1));text-align:center"></th>';
+    for(var ci2=0;ci2<nCol;ci2++){
+      var oc=!!s.ocultas[ci2];
+      html+='<th style="'+(oc?'opacity:.55;':'')+'"><input value="'+escHtml(cols[ci2]||'')+'" onchange="_ajustadaSetCol('+si+','+ci2+',this.value)" placeholder="Columna" style="width:110px;padding:3px;border:1px solid var(--border);border-radius:4px;font-size:calc(9px*var(--fs,1));text-align:center'+(oc?';text-decoration:line-through':'')+'">'
+        +'<div style="display:flex;gap:4px;justify-content:center;margin-top:3px">'+_pcBtn(oc?'🙈':'👁','_ajustadaOcultarCol('+si+','+ci2+')',oc?'Oculta: no sale publicada. Toque para mostrarla':'Se publica. Toque para ocultarla')+_pcBtn('✕','_ajustadaDelCol('+si+','+ci2+')','Borrar la columna y sus valores','var(--red)')+'</div></th>';
     }
     html+='<th></th></tr></thead><tbody>';
     s.filas.forEach(function(f,fi){
       html+='<tr><td><input value="'+escHtml(f.nombre)+'" onchange="_ajustadaSet('+si+','+fi+',-1,\'nombre\',this.value)" style="width:100%;min-width:190px;padding:4px;border:1px solid var(--border);border-radius:4px;font-weight:700;font-size:calc(11px*var(--fs,1))"></td>';
-      for(var vi2=0;vi2<6;vi2++){
+      for(var vi2=0;vi2<nCol;vi2++){
         var val=(f.valores&&f.valores[vi2]!==undefined)?f.valores[vi2]:'';
-        html+='<td><input value="'+escHtml(String(val))+'" onchange="_ajustadaSet('+si+','+fi+','+vi2+',\'valor\',this.value)" style="width:105px;padding:4px;border:1px solid var(--border);border-radius:4px;font-size:calc(11px*var(--fs,1));text-align:right"></td>';
+        html+='<td style="'+(s.ocultas[vi2]?'opacity:.55':'')+'"><input value="'+escHtml(String(val))+'" onchange="_ajustadaSet('+si+','+fi+','+vi2+',\'valor\',this.value)" style="width:105px;padding:4px;border:1px solid var(--border);border-radius:4px;font-size:calc(11px*var(--fs,1));text-align:right"></td>';
       }
       html+='<td><button onclick="_ajustadaDelFila('+si+','+fi+')" style="background:none;border:none;color:var(--red);cursor:pointer">✕</button></td></tr>';
     });
@@ -26492,19 +26499,36 @@ function _ajustadaSet(si,fi,vi,campo,v){
   _pSet('ajustada',d);
 }
 function _ajustadaSetCol(si,ci,v){
-  var d=_ajustadaData();
-  if(!d.secciones[si].columnas) d.secciones[si].columnas=[];
-  d.secciones[si].columnas[ci]=v; _pSet('ajustada',d);
+  var d=_ajustadaData(); _ajCols(d.secciones[si])[ci]=v; _pSet('ajustada',d);
+}
+function _ajustadaAddCol(si){
+  var d=_ajustadaData(), s=d.secciones[si], cols=_ajCols(s);
+  var nom=prompt('Nombre de la nueva columna:',''); if(nom===null) return;
+  cols.push(nom.trim()||'Nueva columna'); s.ocultas[cols.length-1]=false;
+  _pSet('ajustada',d); initPreciosTab(window._preciosRoot);
+}
+function _ajustadaOcultarCol(si,ci){
+  var d=_ajustadaData(), s=d.secciones[si]; _ajCols(s); s.ocultas[ci]=!s.ocultas[ci];
+  _pSet('ajustada',d); initPreciosTab(window._preciosRoot);
+  toast(s.ocultas[ci]?'🙈 Columna oculta: no saldrá al publicar':'👁 La columna volverá a salir al publicar');
+}
+function _ajustadaDelCol(si,ci){
+  var d=_ajustadaData(), s=d.secciones[si], cols=_ajCols(s);
+  if(!confirm('¿Borrar la columna «'+(cols[ci]||'sin nombre')+'» y todos sus valores de esta sección?\n\nSi solo quiere que no salga publicada, use 🙈 Ocultar.')) return;
+  cols.splice(ci,1); s.ocultas.splice(ci,1);
+  (s.filas||[]).forEach(function(f){ if(f.valores&&f.valores.length>ci) f.valores.splice(ci,1); });
+  _pSet('ajustada',d); initPreciosTab(window._preciosRoot);
 }
 function _ajustadaAddFila(si){
-  var d=_ajustadaData(); d.secciones[si].filas.push({nombre:'Nuevo concepto',valores:['','','','','','']});
+  var d=_ajustadaData(), n=Math.max(1,_ajCols(d.secciones[si]).length), v=[]; for(var i=0;i<n;i++) v.push('');
+  d.secciones[si].filas.push({nombre:'Nuevo concepto',valores:v});
   _pSet('ajustada',d); initPreciosTab(window._preciosRoot);
 }
 function _ajustadaDelFila(si,fi){
   var d=_ajustadaData(); d.secciones[si].filas.splice(fi,1); _pSet('ajustada',d); initPreciosTab(window._preciosRoot);
 }
 function _ajustadaAddSeccion(){
-  var d=_ajustadaData(); d.secciones.push({titulo:'Nueva sección',columnas:['','','','','',''],filas:[]});
+  var d=_ajustadaData(); d.secciones.push({titulo:'Nueva sección',columnas:['','','','','',''],ocultas:[],filas:[]});
   _pSet('ajustada',d); initPreciosTab(window._preciosRoot);
 }
 function _ajustadaDelSeccion(si){
@@ -26513,15 +26537,44 @@ function _ajustadaDelSeccion(si){
 }
 
 // ── 🔧 EQUIPOS ───────────────────────────────────────────────────────────────
+// Columnas de la lista de equipos. Las tres de siempre (SIN IVA, CON IVA +13 %, Tasa 0 +10 %) más las que se agreguen:
+//   «a mano» (un valor por ítem) o «porcentaje» sobre el precio SIN o CON IVA. Cada una se puede ocultar (no sale publicada).
 function _equiposData(){ return _pGet('equipos', JSON.parse(JSON.stringify(PRECIOS_SEED.equipos))); }
+var EQ_COLS_BASE=[{id:'sin',nombre:'Precio SIN IVA',tipo:'base'},{id:'con',nombre:'CON IVA (+13%)',tipo:'iva'},{id:'t0',nombre:'Tasa 0 (+10%)',tipo:'t0'}];
+function _equiposCols(d){ return (d&&d.columnas&&d.columnas.length)?d.columnas:JSON.parse(JSON.stringify(EQ_COLS_BASE)); }
+function _equiposVal(col,it){
+  var sin=parseFloat(it.sinIva)||0;
+  if(col.tipo==='base') return sin;
+  if(col.tipo==='iva') return sin*1.13;
+  if(col.tipo==='t0') return sin*1.13*1.10;
+  if(col.tipo==='pct') return (col.sobre==='con'?sin*1.13:sin)*(1+(parseFloat(col.pct)||0)/100);
+  var v=it.extra&&it.extra[col.id]; return (v===undefined||v===null)?'':v;
+}
+function _equiposValTxt(col,it,moneda){ var v=_equiposVal(col,it); return typeof v==='number'?_pFmt(v,moneda):escHtml(String(v)); }
+function _eqNomPub(c){ var L={sin:['Precio SIN IVA','Efectivo/Transf. SIN IVA'],con:['CON IVA (+13%)','CON IVA'],t0:['Tasa 0 (+10%)','Tasa 0 (6 meses)']}[c.id]; return L&&c.nombre===L[0]?L[1]:c.nombre; }   // nombres de siempre en la lista publicada
+function _equiposDescCol(c){ return c.tipo==='base'?'se escribe a mano':c.tipo==='iva'?'SIN IVA + 13 %':c.tipo==='t0'?'CON IVA + 10 %':c.tipo==='pct'?((+c.pct>=0?'+':'')+c.pct+' % sobre '+(c.sobre==='con'?'CON IVA':'SIN IVA')):'valor a mano por ítem'; }
 function renderPreciosEquipos(body){
-  var d=_equiposData();
+  var d=_equiposData(), cols=_equiposCols(d);
   var html='<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">'
-    +'<div style="font-size:calc(11px*var(--fs,1));color:var(--text3)">Precio SIN IVA editable — CON IVA (+13%) y Tasa 0 (CON IVA +10%) se calculan solos.</div>'
-    +'<div style="display:flex;gap:8px">'
+    +'<div style="font-size:calc(11px*var(--fs,1));color:var(--text3)">Precio SIN IVA editable — las demás columnas se calculan solas (o se escriben a mano si así se crearon).<br>Columnas: 👁 se publica / 🙈 oculta (no sale publicada) · ✕ la borra. Después de cambiar algo, pulse «Publicar».</div>'
+    +'<div style="display:flex;gap:8px;flex-wrap:wrap">'
+    +'<button onclick="_equiposColForm()" style="background:var(--surface2);border:1.5px solid var(--border);border-radius:8px;padding:8px 14px;font-weight:700;cursor:pointer;font-size:calc(12px*var(--fs,1))">➕ Columna</button>'
     +'<button onclick="_equiposAddCat()" style="background:var(--surface2);border:1.5px solid var(--border);border-radius:8px;padding:8px 14px;font-weight:700;cursor:pointer;font-size:calc(12px*var(--fs,1))">➕ Categoría</button>'
     +'<button onclick="publicarLista(\'equipos\')" style="background:var(--green);color:#fff;border:none;border-radius:8px;padding:8px 18px;font-weight:800;cursor:pointer;font-size:calc(12px*var(--fs,1))">📤 Publicar lista de equipos</button>'
-    +'</div></div>';
+    +'</div></div>'
+    +'<div id="eq-colform"></div>'
+    // las columnas de toda la lista, en una sola franja
+    +'<div style="background:var(--surface);border:1.5px solid var(--border);border-radius:12px;padding:10px 12px;margin-bottom:12px"><div style="font-weight:900;font-size:calc(12px*var(--fs,1));margin-bottom:6px">Columnas de la lista</div><div style="display:flex;gap:8px;flex-wrap:wrap">'
+    +cols.map(function(c,k){
+      var oc=!!c.oculta;
+      return '<div style="border:1.5px solid '+(oc?'var(--border)':'var(--green)')+';background:'+(oc?'var(--surface2)':'#effaf2')+';border-radius:8px;padding:6px 8px;'+(oc?'opacity:.7':'')+'">'
+        +'<input value="'+escHtml(c.nombre)+'" onchange="_equiposSetCol('+k+',\'nombre\',this.value)" style="width:150px;padding:3px 5px;border:1px solid var(--border);border-radius:4px;font-weight:800;font-size:calc(11px*var(--fs,1))'+(oc?';text-decoration:line-through':'')+'">'
+        +'<div style="display:flex;gap:4px;align-items:center;margin-top:4px;font-size:calc(10px*var(--fs,1));color:#444">'
+        +_pcBtn(oc?'🙈 Oculta':'👁 Se publica','_equiposSetCol('+k+',\'oculta\','+(!oc)+')',oc?'Toque para que vuelva a salir publicada':'Toque para que no salga publicada')
+        +(c.tipo==='base'?'':_pcBtn('✕','_equiposDelCol('+k+')','Borrar la columna','var(--red)'))
+        +(k>0?_pcBtn('◀','_equiposMoverCol('+k+',-1)','Mover a la izquierda'):'')+(k<cols.length-1?_pcBtn('▶','_equiposMoverCol('+k+',1)','Mover a la derecha'):'')
+        +'</div><div style="font-size:calc(9.5px*var(--fs,1));color:#555;margin-top:2px">'+escHtml(_equiposDescCol(c))+'</div></div>';
+    }).join('')+'</div></div>';
   d.categorias.forEach(function(cat,ci){
     html+='<div style="background:var(--surface);border:1.5px solid var(--border);border-radius:12px;margin-bottom:12px;overflow:hidden">'
       +'<div style="background:var(--gray-dark);padding:8px 12px;display:flex;gap:8px;align-items:center">'
@@ -26529,18 +26582,62 @@ function renderPreciosEquipos(body){
       +'<select onchange="_equiposSetCat('+ci+',\'moneda\',this.value)" style="border-radius:6px;padding:3px 6px;font-size:calc(11px*var(--fs,1))"><option value="CRC"'+(cat.moneda==='CRC'?' selected':'')+'>₡ Colones</option><option value="USD"'+(cat.moneda==='USD'?' selected':'')+'>$ Dólares</option></select>'
       +'<button onclick="_equiposAddItem('+ci+')" style="background:rgba(255,255,255,.15);border:none;color:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:calc(11px*var(--fs,1))">➕ Ítem</button>'
       +'<button onclick="_equiposDelCat('+ci+')" style="background:rgba(239,68,68,.3);border:none;color:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:calc(11px*var(--fs,1))">🗑</button>'
-      +'</div><div style="overflow-x:auto"><table class="atbl" style="width:100%;font-size:calc(11px*var(--fs,1))"><thead><tr><th style="text-align:left">Ítem ('+cat.items.length+')</th><th>Precio SIN IVA</th><th>CON IVA (+13%)</th><th>Tasa 0 (+10%)</th><th></th></tr></thead><tbody>';
+      +'</div><div style="overflow-x:auto"><table class="atbl" style="width:100%;font-size:calc(11px*var(--fs,1))"><thead><tr><th style="text-align:left">Ítem ('+cat.items.length+')</th>'
+      +cols.map(function(c){ return '<th style="'+(c.oculta?'opacity:.5;text-decoration:line-through':'')+'" title="'+(c.oculta?'Oculta: no sale publicada':'')+'">'+escHtml(c.nombre)+(c.oculta?' 🙈':'')+'</th>'; }).join('')+'<th></th></tr></thead><tbody>';
     cat.items.forEach(function(it,ii){
-      var sin=parseFloat(it.sinIva)||0, con=sin*1.13, t0=con*1.10;
       html+='<tr><td><input value="'+escHtml(it.nombre)+'" onchange="_equiposSetItem('+ci+','+ii+',\'nombre\',this.value)" style="width:100%;min-width:240px;padding:4px;border:1px solid var(--border);border-radius:4px;font-size:calc(11px*var(--fs,1))"></td>'
-        +'<td><input type="number" step="0.01" value="'+sin+'" onchange="_equiposSetItem('+ci+','+ii+',\'sinIva\',this.value)" style="width:110px;padding:4px;border:1px solid var(--border);border-radius:4px;text-align:right"></td>'
-        +'<td style="font-family:var(--cond);font-weight:800;color:var(--blue)">'+_pFmt(con,cat.moneda)+'</td>'
-        +'<td style="font-family:var(--cond);font-weight:800;color:var(--amber,#d97706)">'+_pFmt(t0,cat.moneda)+'</td>'
+        +cols.map(function(c){
+          var op=c.oculta?'opacity:.5;':'';
+          if(c.tipo==='base') return '<td style="'+op+'"><input type="number" step="0.01" value="'+(parseFloat(it.sinIva)||0)+'" onchange="_equiposSetItem('+ci+','+ii+',\'sinIva\',this.value)" style="width:110px;padding:4px;border:1px solid var(--border);border-radius:4px;text-align:right"></td>';
+          if(c.tipo==='manual') return '<td style="'+op+'"><input value="'+escHtml(String(_equiposVal(c,it)))+'" onchange="_equiposSetExtra('+ci+','+ii+',\''+c.id+'\',this.value)" style="width:110px;padding:4px;border:1px solid var(--border);border-radius:4px;text-align:right"></td>';
+          return '<td style="'+op+'font-family:var(--cond);font-weight:800;color:'+(c.tipo==='t0'?'var(--amber,#d97706)':'var(--blue)')+'">'+_equiposValTxt(c,it,cat.moneda)+'</td>';
+        }).join('')
         +'<td><button onclick="_equiposDelItem('+ci+','+ii+')" style="background:none;border:none;color:var(--red);cursor:pointer">✕</button></td></tr>';
     });
     html+='</tbody></table></div></div>';
   });
   body.innerHTML=html;
+}
+function _equiposGuardarCols(d,cols){ d.columnas=cols; _pSet('equipos',d); initPreciosTab(window._preciosRoot); }
+function _equiposSetCol(k,campo,v){
+  var d=_equiposData(), cols=_equiposCols(d); if(!cols[k]) return;
+  cols[k][campo]=v; d.columnas=cols; _pSet('equipos',d);
+  if(campo==='oculta'){ initPreciosTab(window._preciosRoot); toast(v?'🙈 «'+cols[k].nombre+'» oculta: no saldrá al publicar':'👁 «'+cols[k].nombre+'» volverá a salir al publicar'); }
+}
+function _equiposDelCol(k){
+  var d=_equiposData(), cols=_equiposCols(d), c=cols[k]; if(!c||c.tipo==='base') return;
+  if(!confirm('¿Borrar la columna «'+c.nombre+'»?'+(c.tipo==='manual'?' Se borran los valores escritos en ella.':'')+'\n\nSi solo quiere que no salga publicada, use 🙈 Ocultar.')) return;
+  cols.splice(k,1);
+  if(c.tipo==='manual') (d.categorias||[]).forEach(function(cat){ (cat.items||[]).forEach(function(it){ if(it.extra) delete it.extra[c.id]; }); });
+  _equiposGuardarCols(d,cols);
+}
+function _equiposMoverCol(k,dir){
+  var d=_equiposData(), cols=_equiposCols(d), j=k+dir; if(j<0||j>=cols.length) return;
+  var t=cols[k]; cols[k]=cols[j]; cols[j]=t; _equiposGuardarCols(d,cols);
+}
+function _equiposColForm(){
+  var el=document.getElementById('eq-colform'); if(!el) return;
+  if(el.innerHTML){ el.innerHTML=''; return; }
+  el.innerHTML='<div style="background:var(--surface);border:2px solid var(--red);border-radius:12px;padding:12px;margin-bottom:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">'
+    +'<label style="font-size:calc(11px*var(--fs,1));font-weight:700">Nombre de la columna<br><input id="eqc-nom" placeholder="Ej.: Precio contado" style="width:200px;padding:6px;border:1.5px solid var(--border);border-radius:6px"></label>'
+    +'<label style="font-size:calc(11px*var(--fs,1));font-weight:700">Cómo se llena<br><select id="eqc-tipo" onchange="document.getElementById(\'eqc-pct-w\').style.display=this.value===\'manual\'?\'none\':\'\'" style="padding:6px;border:1.5px solid var(--border);border-radius:6px"><option value="pct_con">Porcentaje sobre el precio CON IVA</option><option value="pct_sin">Porcentaje sobre el precio SIN IVA</option><option value="manual">Lo escribo a mano en cada ítem</option></select></label>'
+    +'<label id="eqc-pct-w" style="font-size:calc(11px*var(--fs,1));font-weight:700">Porcentaje (use − para descuento)<br><input id="eqc-pct" type="number" step="0.5" value="10" style="width:90px;padding:6px;border:1.5px solid var(--border);border-radius:6px"> %</label>'
+    +'<button onclick="_equiposAddCol()" style="background:var(--red);color:#fff;border:none;border-radius:8px;padding:8px 16px;font-weight:800;cursor:pointer">Agregar columna</button>'
+    +'<button onclick="document.getElementById(\'eq-colform\').innerHTML=\'\'" style="background:var(--surface2);border:1.5px solid var(--border);border-radius:8px;padding:8px 12px;cursor:pointer">Cancelar</button></div>';
+  var n=document.getElementById('eqc-nom'); if(n) n.focus();
+}
+function _equiposAddCol(){
+  var nom=(document.getElementById('eqc-nom').value||'').trim(), tipo=document.getElementById('eqc-tipo').value, pct=parseFloat(document.getElementById('eqc-pct').value);
+  if(!nom){ toast('Escriba el nombre de la columna'); return; }
+  if(tipo!=='manual'&&isNaN(pct)){ toast('Escriba el porcentaje'); return; }
+  var d=_equiposData(), cols=_equiposCols(d), c={id:'c'+Date.now().toString(36),nombre:nom,oculta:false};
+  if(tipo==='manual') c.tipo='manual'; else { c.tipo='pct'; c.pct=pct; c.sobre=tipo==='pct_con'?'con':'sin'; }
+  cols.push(c); _equiposGuardarCols(d,cols); toast('➕ Columna «'+nom+'» agregada');
+}
+function _equiposSetExtra(ci,ii,id,v){
+  var d=_equiposData(), it=d.categorias[ci].items[ii]; if(!it.extra) it.extra={};
+  var num=parseFloat(String(v).replace(/[^0-9.\-]/g,'')); it.extra[id]=(v===''?'':(isNaN(num)||/[a-z]/i.test(v)?v:num));
+  _pSet('equipos',d);
 }
 function _equiposSetCat(ci,campo,v){ var d=_equiposData(); d.categorias[ci][campo]=v; _pSet('equipos',d); if(campo==='moneda') initPreciosTab(window._preciosRoot); }
 function _equiposSetItem(ci,ii,campo,v){
@@ -26570,12 +26667,12 @@ function _pubHtml(cual){
     d.secciones.forEach(function(s){
       h+='<div style="margin-bottom:14px"><div style="background:#E31837;color:#fff;padding:7px 12px;font-family:var(--cond);font-weight:900;border-radius:8px 8px 0 0">'+escHtml(s.titulo)+'</div>'
         +'<table style="width:100%;border-collapse:collapse;font-size:calc(11px*var(--fs,1));border:1px solid #ddd"><thead><tr><th style="text-align:left;padding:5px 8px;border:1px solid #ddd;background:#e8e8e8;color:#111;font-weight:800">Concepto</th>';
-      (s.columnas||[]).forEach(function(col){ if(col) h+='<th style="padding:5px 8px;border:1px solid #ddd;background:#e8e8e8;color:#111;font-weight:800;font-size:calc(9px*var(--fs,1))">'+escHtml(col)+'</th>'; });
+      (s.columnas||[]).forEach(function(col,i){ if(col&&!(s.ocultas&&s.ocultas[i])) h+='<th style="padding:5px 8px;border:1px solid #ddd;background:#e8e8e8;color:#111;font-weight:800;font-size:calc(9px*var(--fs,1))">'+escHtml(col)+'</th>'; });
       h+='</tr></thead><tbody>';
       s.filas.forEach(function(f){
         h+='<tr><td style="padding:5px 8px;border:1px solid #ddd;font-weight:700">'+escHtml(f.nombre)+'</td>';
         (s.columnas||[]).forEach(function(col,i){
-          if(!col) return;
+          if(!col||(s.ocultas&&s.ocultas[i])) return;
           var v=(f.valores&&f.valores[i]!==undefined&&f.valores[i]!=='')?f.valores[i]:'';
           h+='<td style="padding:5px 8px;border:1px solid #ddd;text-align:right;font-weight:700">'+(typeof v==='number'?_pFmt(v):escHtml(String(v)))+'</td>';
         });
@@ -26587,14 +26684,12 @@ function _pubHtml(cual){
     var de=pub.data;
     h+='<div style="font-family:var(--cond);font-weight:900;font-size:calc(18px*var(--fs,1));margin-bottom:10px">Lista de precios — Equipos e insumos</div>';
     de.categorias.forEach(function(cat){
+      var vis=_equiposCols(de).filter(function(c){ return !c.oculta; }), th='padding:5px 8px;border:1px solid #ddd;background:#e8e8e8;color:#111;font-weight:800';
       h+='<div style="margin-bottom:14px"><div style="background:#E31837;color:#fff;padding:7px 12px;font-family:var(--cond);font-weight:900;border-radius:8px 8px 0 0">'+escHtml(cat.nombre)+(cat.moneda==='USD'?' (US$)':'')+'</div>'
-        +'<table style="width:100%;border-collapse:collapse;font-size:calc(11px*var(--fs,1));border:1px solid #ddd"><thead><tr><th style="text-align:left;padding:5px 8px;border:1px solid #ddd;background:#e8e8e8;color:#111;font-weight:800">Ítem</th><th style="padding:5px 8px;border:1px solid #ddd;background:#e8e8e8;color:#111;font-weight:800">Efectivo/Transf. SIN IVA</th><th style="padding:5px 8px;border:1px solid #ddd;background:#e8e8e8;color:#111;font-weight:800">CON IVA</th><th style="padding:5px 8px;border:1px solid #ddd;background:#e8e8e8;color:#111;font-weight:800">Tasa 0 (6 meses)</th></tr></thead><tbody>';
+        +'<table style="width:100%;border-collapse:collapse;font-size:calc(11px*var(--fs,1));border:1px solid #ddd"><thead><tr><th style="text-align:left;'+th+'">Ítem</th>'+vis.map(function(c){ return '<th style="'+th+'">'+escHtml(_eqNomPub(c))+'</th>'; }).join('')+'</tr></thead><tbody>';
       cat.items.forEach(function(it){
-        var sin=parseFloat(it.sinIva)||0;
         h+='<tr><td style="padding:5px 8px;border:1px solid #ddd">'+escHtml(it.nombre)+'</td>'
-          +'<td style="padding:5px 8px;border:1px solid #ddd;text-align:right">'+_pFmt(sin,cat.moneda)+'</td>'
-          +'<td style="padding:5px 8px;border:1px solid #ddd;text-align:right;font-weight:700">'+_pFmt(sin*1.13,cat.moneda)+'</td>'
-          +'<td style="padding:5px 8px;border:1px solid #ddd;text-align:right;font-weight:700">'+_pFmt(sin*1.13*1.10,cat.moneda)+'</td></tr>';
+          +vis.map(function(c){ return '<td style="padding:5px 8px;border:1px solid #ddd;text-align:right;'+(c.tipo==='base'?'':'font-weight:700')+'">'+_equiposValTxt(c,it,cat.moneda)+'</td>'; }).join('')+'</tr>';
       });
       h+='</tbody></table></div>';
     });
@@ -26712,10 +26807,10 @@ function _pubFilas(cual){
   if(!pub||!pub.data) return out;
   if(cual==='coloc'){
     (pub.data.secciones||[]).forEach(function(s){ (s.filas||[]).forEach(function(f){
-      out.push({tipo:'coloc',nombre:f.nombre||'',grupo:s.titulo||'',cols:s.columnas||[],vals:f.valores||[]}); }); });
+      out.push({tipo:'coloc',nombre:f.nombre||'',grupo:s.titulo||'',cols:(s.columnas||[]).map(function(c,i){ return s.ocultas&&s.ocultas[i]?'':c; }),vals:f.valores||[]}); }); });
   } else {
     (pub.data.categorias||[]).forEach(function(c){ (c.items||[]).forEach(function(it){
-      out.push({tipo:'equipos',nombre:it.nombre||'',grupo:c.nombre||'',moneda:c.moneda,sin:parseFloat(it.sinIva)||0}); }); });
+      out.push({tipo:'equipos',nombre:it.nombre||'',grupo:c.nombre||'',moneda:c.moneda,sin:parseFloat(it.sinIva)||0,it:it,colsEq:_equiposCols(pub.data).filter(function(k){ return !k.oculta; })}); }); });
   }
   return out;
 }
@@ -26733,7 +26828,7 @@ function _pubTarjeta(h,q,pos){
       cajas+=_pubCaja(col, typeof v==='number'?_pFmt(v):escHtml(String(v)));
     });
   } else {
-    cajas=_pubCaja('SIN IVA',_pFmt(f.sin,f.moneda))+_pubCaja('CON IVA (+13%)',_pFmt(f.sin*1.13,f.moneda))+_pubCaja('Tasa 0 (+10%)',_pFmt(f.sin*1.13*1.10,f.moneda));
+    (f.colsEq||[]).forEach(function(c){ var v=_equiposVal(c,f.it); if(v===''||v===null||v===undefined) return; cajas+=_pubCaja(c.tipo==='base'&&c.nombre==='Precio SIN IVA'?'SIN IVA':c.nombre,_equiposValTxt(c,f.it,f.moneda)); });
   }
   var g=String(f.grupo||''), gc=g.length>70?g.slice(0,68)+'…':g;
   return '<div style="background:var(--surface);border:1.5px solid '+(pos===0?'var(--red)':'var(--border)')+';border-radius:10px;padding:10px 12px;margin-bottom:8px;display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start">'
